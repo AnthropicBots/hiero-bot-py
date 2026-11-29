@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, get_args
+from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -127,6 +127,9 @@ class ProgressionConfig(BaseModel):
         )
     )
     celebrate_milestones: bool = True
+    milestone_thresholds: list[Annotated[int, Field(gt=0)]] = Field(
+        default_factory=lambda: [1, 5, 10, 25, 50],
+    )
 
 
 # Issue Management

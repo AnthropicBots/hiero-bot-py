@@ -14,6 +14,13 @@ from app.db.models import AuditLog, ContributorSnapshot
 from app.github.client import GitHubClient
 from app.utils import audit
 from app.utils.logger import get_logger
+from app.workflows.counters import (
+    backfill_complete,
+    contribution_counts,
+    contributor_id,
+    first_merge_time,
+    merge_rank,
+)
 from app.workflows.onboarding import BoundedLockRegistry, looks_like_bot
 
 log = get_logger("workflow.progression")
@@ -42,6 +49,7 @@ PERMISSION_ROLES = {
     "maintain": "maintainer",
     "write": "committer",
 }
+MILESTONE_ROLES = frozenset({"none", "read", "triage", "admin"})
 
 
 # Serialises the eligibility-notice check per (owner, repo, login).
@@ -102,16 +110,28 @@ class ProgressionWorkflow:
         if not login or looks_like_bot(login, author.get("type") or ""):
             log.info("Skipping progression for bot-authored PR #%s (@%s)", pr_number, login)
             return
+        user_id = contributor_id(author)
+        if user_id is not None and ctx.get("new_contribution") is False:
+            return
 
         # A merge must see fresh counts: cached stats would repeat or miss
         # milestone celebrations when merges land close together.
-        stats = await self._collect_stats(
-            owner, repo, login, inst, use_cache=False, merged_pr=pr
-        )
+        stats = await self._stored_stats(ctx, author)
+        if stats is None:
+            stats = await self._collect_stats(owner, repo, login, inst, use_cache=False, merged_pr=pr)
 
-        # Milestone celebration
-        if cfg.celebrate_milestones and stats["merged_prs"] in MILESTONES:
-            msg = MILESTONES[stats["merged_prs"]]
+        permission = await self._repository_role(owner, repo, login, inst)
+        current_role = PERMISSION_ROLES.get(permission or "", "contributor")
+        merge_count = stats["merged_prs"]
+        stored = stats.get("source") == "stored"
+        counts_complete = stored or (
+            getattr(ctx.get("account"), "id", None) is None and not stats.get("partial")
+        )
+        if stored and user_id is not None:
+            merge_count = await merge_rank(db, owner, repo, user_id, pr_number, datetime.fromisoformat(pr["merged_at"]))
+        if (cfg.celebrate_milestones and counts_complete and permission in MILESTONE_ROLES
+                and merge_count in cfg.milestone_thresholds):
+            msg = MILESTONES.get(merge_count, f"🎉 **{merge_count} merged PRs** in this repository!")
             await self._gh.post_comment(owner, repo, pr_number,
                                         f"@{login} {msg}", inst)
 
@@ -121,8 +141,7 @@ class ProgressionWorkflow:
 
         # Check & announce role eligibility — only for a role above the one the
         # contributor already holds, and only once per login and role.
-        current_role = await self._current_role(owner, repo, login, inst)
-        eligible_for = self._check_eligibility(stats, cfg)
+        eligible_for = self._check_eligibility(stats, cfg) if permission is not None else None
         if eligible_for and ROLE_ORDER.index(eligible_for) <= ROLE_ORDER.index(current_role):
             eligible_for = None
 
@@ -169,13 +188,16 @@ class ProgressionWorkflow:
         if not cfg.enabled:
             return
 
-        login = (payload.get("comment") or {}).get("user", {}).get("login", "")
+        user = (payload.get("comment") or {}).get("user") or {}
+        login = user.get("login", "")
         issue_number = (payload.get("issue") or {}).get("number")
         if not login or not issue_number:
             return
 
         owner, repo, inst = ctx["owner"], ctx["repo"], ctx["installation_id"]
-        stats = await self._collect_stats(owner, repo, login, inst)
+        stats = await self._stored_stats(ctx, user)
+        if stats is None:
+            stats = await self._collect_stats(owner, repo, login, inst)
 
         report = self._build_full_report(login, stats, cfg)
         await self._gh.post_comment(owner, repo, issue_number, report, inst)
@@ -192,6 +214,28 @@ class ProgressionWorkflow:
         await ctx["db"].commit()
 
     # ── Helpers ───────────────────────────────────────────────
+
+    @staticmethod
+    async def _stored_stats(ctx: dict, user: dict) -> dict | None:
+        user_id = contributor_id(user)
+        account_id = getattr(ctx.get("account"), "id", None)
+        if user_id is None or account_id is None:
+            return None
+
+        db: AsyncSession = ctx["db"]
+        owner, repo = ctx["owner"], ctx["repo"]
+        if not await backfill_complete(db, account_id, repo):
+            return None
+        merges, reviews = await contribution_counts(db, owner, repo, user_id)
+        first_merge = await first_merge_time(db, owner, repo, user_id)
+        return {
+            "merged_prs": merges,
+            "reviews_given": reviews,
+            "months_active": _months_since(first_merge),
+            "login": user["login"],
+            "source": "stored",
+            "partial": False,
+        }
 
     async def _collect_stats(
         self,
@@ -480,18 +524,15 @@ class ProgressionWorkflow:
         counts = list(await asyncio.gather(*(count(n) for n in pr_numbers)))
         return counts, incomplete
 
-    async def _current_role(
+    async def _repository_role(
         self, owner: str, repo: str, login: str, inst: int
-    ) -> str:
-        """The role the contributor already holds, judged by repo permission."""
+    ) -> str | None:
+        """Return the current GitHub role, withholding recognition on a failed lookup."""
         try:
-            permission = await self._gh.get_collaborator_permission(
-                owner, repo, login, inst
-            )
+            return await self._gh.get_collaborator_role(owner, repo, login, inst)
         except Exception as exc:
             log.warning("Could not read repo permission for @%s: %s", login, exc)
-            return "contributor"
-        return PERMISSION_ROLES.get(permission, "contributor")
+            return None
 
     @staticmethod
     async def _already_suggested(

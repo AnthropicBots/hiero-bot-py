@@ -21,7 +21,7 @@ def _isolate_progression(mock_gh):
     clear_stats_cache()
     # The shared fixture grants write access, which now means "already a
     # committer". Progression tests default to an ordinary contributor.
-    mock_gh.get_collaborator_permission = AsyncMock(return_value="read")
+    mock_gh.get_collaborator_role = AsyncMock(return_value="read")
     yield
     clear_stats_cache()
 
@@ -746,7 +746,7 @@ async def test_existing_role_holder_is_not_told_they_are_eligible(
 
     from app.db.models import ContributorSnapshot
 
-    mock_gh.get_collaborator_permission = AsyncMock(return_value=permission)
+    mock_gh.get_collaborator_role = AsyncMock(return_value=permission)
     stats = {"merged_prs": 20, "reviews_given": 12, "months_active": 8, "login": "alice"}
     wf = ProgressionWorkflow(mock_gh)
     with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
@@ -759,14 +759,15 @@ async def test_existing_role_holder_is_not_told_they_are_eligible(
 
 
 @pytest.mark.asyncio
-async def test_permission_lookup_failure_treats_author_as_contributor(mock_gh, ctx):
-    mock_gh.get_collaborator_permission = AsyncMock(side_effect=RuntimeError("404"))
+async def test_permission_lookup_failure_skips_recognition(mock_gh, ctx):
+    mock_gh.get_collaborator_role = AsyncMock(side_effect=RuntimeError("404"))
     stats = {"merged_prs": 5, "reviews_given": 3, "months_active": 3, "login": "alice"}
     wf = ProgressionWorkflow(mock_gh)
     with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
         await wf.handle_merged_pr(ctx, merged_pr_payload())
 
-    assert len(eligibility_notices(mock_gh)) == 1
+    assert eligibility_notices(mock_gh) == []
+    assert not any("5 merged PRs" in comment for comment in all_comments(mock_gh))
 
 
 # ── Review feedback on #122 ───────────────────────────────────
@@ -1004,3 +1005,41 @@ async def test_already_suggested_matches_login_case_insensitively(mock_gh, ctx):
         await wf.handle_merged_pr(ctx, merged_pr_payload(login="alice"))
 
     assert eligibility_notices(mock_gh) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role, celebrates", [
+    ("read", True), ("none", True), ("triage", True), ("admin", True),
+    ("maintain", False), ("write", False), (None, False),
+])
+async def test_stored_counts_drive_configurable_milestones(mock_gh, ctx, role, celebrates):
+    from app.db.models import Account, AccountRepo
+    from app.workflows.counters import record_merge, record_review
+
+    db = ctx["db"]
+    account = Account(
+        github_installation_id=42, github_account_id=23, org_login="hiero", account_type="Organization",
+    )
+    db.add(account)
+    await db.flush()
+    db.add(AccountRepo(account_id=account.id, repo_name="sdk-js", contribution_backfill_page=0))
+    merged_at = datetime(2025, 1, 10, 12, tzinfo=UTC)
+    for number in (2, 5):
+        await record_merge(db, "hiero", "sdk-js", number, 101, merged_at)
+    await record_review(db, "hiero", "sdk-js", 9, 101)
+    await db.commit()
+    ctx.update(account=account, new_contribution=True)
+    ctx["config"].workflows.progression.milestone_thresholds = [2]
+    ctx["config"].workflows.progression.recommend_issues_after_merge = False
+    mock_gh.get_collaborator_role.return_value = role
+    payload = merged_pr_payload(login="alice-renamed")
+    payload["pull_request"]["user"]["id"] = 101
+
+    workflow = ProgressionWorkflow(mock_gh)
+    with patch.object(workflow, "_collect_stats", AsyncMock()) as fallback:
+        await workflow.handle_merged_pr(ctx, payload)
+        ctx["new_contribution"] = False
+        await workflow.handle_merged_pr(ctx, payload)
+
+    fallback.assert_not_awaited()
+    assert sum("2 merged PRs" in comment for comment in all_comments(mock_gh)) == int(celebrates)

@@ -336,9 +336,10 @@ class CountedMerge(Base):
     owner: Mapped[str] = mapped_column(String(128), primary_key=True)
     repo: Mapped[str] = mapped_column(String(128), primary_key=True)
     pr_number: Mapped[int] = mapped_column(Integer, primary_key=True)
-    author: Mapped[str] = mapped_column(String(128), nullable=False)
+    author_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    merged_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
 
-    __table_args__ = (Index("ix_counted_merge_author", "owner", "repo", "author"),)
+    __table_args__ = (Index("ix_counted_merge_author", "owner", "repo", "author_id"),)
 
 
 class CountedReview(Base):
@@ -347,6 +348,6 @@ class CountedReview(Base):
     owner: Mapped[str] = mapped_column(String(128), primary_key=True)
     repo: Mapped[str] = mapped_column(String(128), primary_key=True)
     pr_number: Mapped[int] = mapped_column(Integer, primary_key=True)
-    reviewer: Mapped[str] = mapped_column(String(128), primary_key=True)
+    reviewer_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
 
-    __table_args__ = (Index("ix_counted_review_reviewer", "owner", "repo", "reviewer"),)
+    __table_args__ = (Index("ix_counted_review_reviewer", "owner", "repo", "reviewer_id"),)

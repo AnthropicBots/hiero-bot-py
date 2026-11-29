@@ -1,40 +1,52 @@
-"""Persist distinct contributions inside the caller's transaction."""
+"""Persist distinct human contributions inside the caller's transaction."""
 
-from sqlalchemy import func, select
+from datetime import datetime
+
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import CountedMerge, CountedReview
+from app.db.models import AccountRepo, CountedMerge, CountedReview
+from app.workflows.onboarding import looks_like_bot
 
 
-async def _record(db: AsyncSession, model, **values: str | int) -> None:
+def contributor_id(user: dict) -> int | None:
+    user_id = user.get("id")
+    if type(user_id) is not int or user_id < 1:
+        return None
+    if looks_like_bot(user.get("login") or "", user.get("type") or ""):
+        return None
+    return user_id
+
+
+async def _record(db: AsyncSession, model, **values: str | int | datetime) -> bool:
     dialect = db.get_bind().dialect.name
-    if dialect == "postgresql":
-        insert = postgresql_insert
-    elif dialect == "sqlite":
-        insert = sqlite_insert
-    else:
+    if dialect not in {"postgresql", "sqlite"}:
         raise ValueError(f"Unsupported contribution-counter database: {dialect}")
     table = model.__table__
-    await db.execute(
-        insert(table).values(**values).on_conflict_do_nothing(
+    statement = postgresql_insert(table) if dialect == "postgresql" else sqlite_insert(table)
+    inserted = await db.scalar(
+        statement.values(**values).on_conflict_do_nothing(
             index_elements=list(table.primary_key.columns),
-        )
+        ).returning(table.c.pr_number)
     )
+    return inserted is not None
 
 
-async def record_merge(db: AsyncSession, owner: str, repo: str, number: int, author: str) -> None:
-    await _record(
+async def record_merge(
+    db: AsyncSession, owner: str, repo: str, number: int, author_id: int, merged_at: datetime,
+) -> bool:
+    return await _record(
         db, CountedMerge, owner=owner.lower(), repo=repo.lower(),
-        pr_number=number, author=author.lower(),
+        pr_number=number, author_id=author_id, merged_at=merged_at,
     )
 
 
-async def record_review(db: AsyncSession, owner: str, repo: str, number: int, reviewer: str) -> None:
-    await _record(
+async def record_review(db: AsyncSession, owner: str, repo: str, number: int, reviewer_id: int) -> bool:
+    return await _record(
         db, CountedReview, owner=owner.lower(), repo=repo.lower(),
-        pr_number=number, reviewer=reviewer.lower(),
+        pr_number=number, reviewer_id=reviewer_id,
     )
 
 
@@ -48,27 +60,48 @@ async def record_contribution_event(
 
     action = payload.get("action")
     if (event, action) == ("pull_request", "closed") and pr.get("merged") is True:
-        author = (pr.get("user") or {}).get("login")
-        if author:
-            await record_merge(db, owner, repo, number, author)
-            return True
+        author_id = contributor_id(pr.get("user") or {})
+        if author_id is not None and pr.get("merged_at"):
+            return await record_merge(db, owner, repo, number, author_id, datetime.fromisoformat(pr["merged_at"]))
     elif (event, action) == ("pull_request_review", "submitted"):
         review = payload.get("review") or {}
-        reviewer = (review.get("user") or {}).get("login")
-        if reviewer:
-            await record_review(db, owner, repo, number, reviewer)
-            return True
+        reviewer_id = contributor_id(review.get("user") or {})
+        if reviewer_id is not None:
+            return await record_review(db, owner, repo, number, reviewer_id)
     return False
 
 
 async def contribution_counts(
-    db: AsyncSession, owner: str, repo: str, login: str,
+    db: AsyncSession, owner: str, repo: str, user_id: int,
 ) -> tuple[int, int]:
-    owner, repo, login = owner.lower(), repo.lower(), login.lower()
+    owner, repo = owner.lower(), repo.lower()
     merges = await db.scalar(select(func.count()).select_from(CountedMerge).where(
-        CountedMerge.owner == owner, CountedMerge.repo == repo, CountedMerge.author == login,
+        CountedMerge.owner == owner, CountedMerge.repo == repo, CountedMerge.author_id == user_id,
     ))
     reviews = await db.scalar(select(func.count()).select_from(CountedReview).where(
-        CountedReview.owner == owner, CountedReview.repo == repo, CountedReview.reviewer == login,
+        CountedReview.owner == owner, CountedReview.repo == repo, CountedReview.reviewer_id == user_id,
     ))
     return merges or 0, reviews or 0
+
+
+async def backfill_complete(db: AsyncSession, account_id: int, repo: str) -> bool:
+    page = await db.scalar(select(AccountRepo.contribution_backfill_page).where(
+        AccountRepo.account_id == account_id, func.lower(AccountRepo.repo_name) == repo.lower(),
+    ))
+    return page == 0
+
+
+async def first_merge_time(db: AsyncSession, owner: str, repo: str, user_id: int) -> datetime | None:
+    return await db.scalar(select(func.min(CountedMerge.merged_at)).where(
+        CountedMerge.owner == owner.lower(), CountedMerge.repo == repo.lower(), CountedMerge.author_id == user_id,
+    ))
+
+
+async def merge_rank(
+    db: AsyncSession, owner: str, repo: str, user_id: int, number: int, merged_at: datetime,
+) -> int:
+    return await db.scalar(select(func.count()).select_from(CountedMerge).where(
+        CountedMerge.owner == owner.lower(), CountedMerge.repo == repo.lower(), CountedMerge.author_id == user_id,
+        or_(CountedMerge.merged_at < merged_at,
+            and_(CountedMerge.merged_at == merged_at, CountedMerge.pr_number <= number)),
+    )) or 0

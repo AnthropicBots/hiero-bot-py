@@ -23,17 +23,18 @@ def upgrade() -> None:
         sa.Column("owner", sa.String(128), primary_key=True),
         sa.Column("repo", sa.String(128), primary_key=True),
         sa.Column("pr_number", sa.Integer(), primary_key=True),
-        sa.Column("author", sa.String(128), nullable=False),
+        sa.Column("author_id", sa.BigInteger(), nullable=False),
+        sa.Column("merged_at", sa.DateTime(), nullable=False),
     )
-    op.create_index("ix_counted_merge_author", "counted_merges", ["owner", "repo", "author"])
+    op.create_index("ix_counted_merge_author", "counted_merges", ["owner", "repo", "author_id"])
     op.create_table(
         "counted_reviews",
         sa.Column("owner", sa.String(128), primary_key=True),
         sa.Column("repo", sa.String(128), primary_key=True),
         sa.Column("pr_number", sa.Integer(), primary_key=True),
-        sa.Column("reviewer", sa.String(128), primary_key=True),
+        sa.Column("reviewer_id", sa.BigInteger(), primary_key=True),
     )
-    op.create_index("ix_counted_review_reviewer", "counted_reviews", ["owner", "repo", "reviewer"])
+    op.create_index("ix_counted_review_reviewer", "counted_reviews", ["owner", "repo", "reviewer_id"])
 
 
 def downgrade() -> None:

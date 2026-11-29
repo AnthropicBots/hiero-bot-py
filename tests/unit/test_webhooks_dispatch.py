@@ -103,7 +103,7 @@ async def test_review_webhook_counts_once_without_requiring_repository_config(db
         "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
         "installation": {"id": 7},
         "pull_request": {"number": 42},
-        "review": {"user": {"login": "Alice"}},
+        "review": {"user": {"login": "Alice", "id": 101}},
     }
     for delivery_id in ("review-one", "review-two"):
         request = make_request({
@@ -112,7 +112,7 @@ async def test_review_webhook_counts_once_without_requiring_repository_config(db
         assert await router.handle(request, db) == {"ok": True}
 
     loader.load.assert_not_awaited()
-    assert await contribution_counts(db, "hiero", "sdk", "alice") == (0, 1)
+    assert await contribution_counts(db, "hiero", "sdk", 101) == (0, 1)
 
 
 @pytest.mark.asyncio

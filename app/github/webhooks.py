@@ -136,9 +136,11 @@ class WebhookRouter:
         repo = repo_data["name"]
         installation_id = installation_data["id"]
 
+        new_contribution = False
         if event in {"pull_request", "pull_request_review"}:
             try:
-                if await record_contribution_event(db, owner, repo, event, payload):
+                new_contribution = await record_contribution_event(db, owner, repo, event, payload)
+                if new_contribution:
                     await db.commit()
             except Exception:
                 await db.rollback()
@@ -194,6 +196,7 @@ class WebhookRouter:
             "config": config,
             "db": db,
             "account": account,
+            "new_contribution": new_contribution,
         }
 
         await self._dispatch(event, payload, ctx)

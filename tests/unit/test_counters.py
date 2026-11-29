@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -11,32 +13,34 @@ from app.workflows.counters import (
     record_review,
 )
 
+MERGED_AT = datetime(2026, 1, 1, tzinfo=UTC)
+
 
 @pytest.mark.asyncio
 async def test_contribution_counters_deduplicate_retries_and_reviewers(db):
-    await record_merge(db, "Org", "Repo", 7, "Alice")
-    await record_merge(db, "org", "repo", 7, "alice")
-    await record_merge(db, "org", "another-repo", 7, "alice")
-    await record_review(db, "org", "repo", 8, "ALICE")
-    await record_review(db, "org", "repo", 8, "alice")
-    await record_review(db, "org", "repo", 8, "bob")
-    await record_review(db, "org", "repo", 9, "alice")
+    await record_merge(db, "Org", "Repo", 7, 101, MERGED_AT)
+    await record_merge(db, "org", "repo", 7, 101, MERGED_AT)
+    await record_merge(db, "org", "another-repo", 7, 101, MERGED_AT)
+    await record_review(db, "org", "repo", 8, 101)
+    await record_review(db, "org", "repo", 8, 101)
+    await record_review(db, "org", "repo", 8, 102)
+    await record_review(db, "org", "repo", 9, 101)
     await db.commit()
 
-    assert await contribution_counts(db, "Org", "repo", "Alice") == (1, 2)
-    assert await contribution_counts(db, "org", "repo", "bob") == (0, 1)
-    assert await contribution_counts(db, "org", "another-repo", "alice") == (1, 0)
+    assert await contribution_counts(db, "Org", "repo", 101) == (1, 2)
+    assert await contribution_counts(db, "org", "repo", 102) == (0, 1)
+    assert await contribution_counts(db, "org", "another-repo", 101) == (1, 0)
 
 
 @pytest.mark.asyncio
 async def test_contribution_event_counts_only_merged_and_submitted(db):
-    pull = {"number": 42, "user": {"login": "Alice"}, "merged": True}
-    review = {"user": {"login": "Bob"}}
-    for _ in range(2):
-        assert await record_contribution_event(
+    pull = {"number": 42, "user": {"login": "Alice", "id": 101}, "merged": True, "merged_at": MERGED_AT.isoformat()}
+    review = {"user": {"login": "Bob", "id": 102}}
+    for inserted in (True, False):
+        assert inserted is await record_contribution_event(
             db, "org", "repo", "pull_request", {"action": "closed", "pull_request": pull},
         )
-        assert await record_contribution_event(
+        assert inserted is await record_contribution_event(
             db, "org", "repo", "pull_request_review",
             {"action": "submitted", "pull_request": pull, "review": review},
         )
@@ -47,8 +51,8 @@ async def test_contribution_event_counts_only_merged_and_submitted(db):
         db, "org", "repo", "pull_request_review",
         {"action": "dismissed", "pull_request": pull, "review": review},
     )
-    assert await contribution_counts(db, "org", "repo", "alice") == (1, 0)
-    assert await contribution_counts(db, "org", "repo", "bob") == (0, 1)
+    assert await contribution_counts(db, "org", "repo", 101) == (1, 0)
+    assert await contribution_counts(db, "org", "repo", 102) == (0, 1)
 
 
 @pytest.mark.asyncio
@@ -75,32 +79,32 @@ async def test_backfill_retries_failed_page_and_resumes_without_duplicates(db, m
                 page = params["page"]
                 self.pulled_pages.append(page)
                 if page < 3:
-                    return [{"number": page, "state": "closed", "user": {"login": "Alice"}}]
+                    return [{"number": page, "state": "closed", "user": {"login": "Alice", "id": 101}}]
                 return []
             if path == "/repos/Org/Repo/pulls/1":
-                return {"merged": True}
+                return {"merged": True, "merged_at": MERGED_AT.isoformat()}
             if path == "/repos/Org/Repo/pulls/2":
-                return {"merged": False}
+                return {"merged": False, "merged_at": None}
             if path == "/repos/Org/Repo/pulls/2/reviews":
                 return []
             assert path == "/repos/Org/Repo/pulls/1/reviews"
             if params["page"] == 1:
                 return [
-                    {"user": {"login": "Alice"}, "submitted_at": "2026-01-01"},
-                    {"user": {"login": "Pending draft"}},
+                    {"user": {"login": "Alice", "id": 101}, "submitted_at": "2026-01-01"},
+                    {"user": {"login": "Pending draft", "id": 103}},
                 ]
             if self.fail_second_review_page:
                 raise RuntimeError("temporary review history error")
-            return [{"user": {"login": "ALICE"}, "submitted_at": "2026-01-02"}]
+            return [{"user": {"login": "alice-renamed", "id": 101}, "submitted_at": "2026-01-02"}]
 
     gh = GitHubHistory()
     await contribution_backfill.backfill_contribution_counts(gh, sessions)
     async with sessions() as check:
         assert await check.scalar(select(AccountRepo.contribution_backfill_page)) == 1
-        assert await contribution_counts(check, "org", "repo", "alice") == (0, 0)
+        assert await contribution_counts(check, "org", "repo", 101) == (0, 0)
 
     # A live event can race with the historical read.
-    await record_merge(db, "org", "repo", 1, "alice")
+    await record_merge(db, "org", "repo", 1, 101, MERGED_AT)
     await db.commit()
     gh.fail_second_review_page = False
     for _ in range(4):
@@ -109,5 +113,22 @@ async def test_backfill_retries_failed_page_and_resumes_without_duplicates(db, m
     assert gh.pulled_pages == [1, 1, 2, 3]
     async with sessions() as check:
         assert await check.scalar(select(AccountRepo.contribution_backfill_page)) == 0
-        assert await contribution_counts(check, "org", "repo", "alice") == (1, 1)
-        assert await contribution_counts(check, "org", "repo", "pending draft") == (0, 0)
+        assert await contribution_counts(check, "org", "repo", 101) == (1, 1)
+        assert await contribution_counts(check, "org", "repo", 103) == (0, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bot", [
+    {"id": 801, "login": "workflow", "type": "Bot"},
+    {"id": 801, "login": "github-actions[bot]"},
+])
+async def test_bot_merges_and_reviews_are_ignored(db, bot):
+    pull = {"number": 3, "user": bot, "merged": True, "merged_at": MERGED_AT.isoformat()}
+    assert not await record_contribution_event(
+        db, "org", "repo", "pull_request", {"action": "closed", "pull_request": pull},
+    )
+    assert not await record_contribution_event(
+        db, "org", "repo", "pull_request_review",
+        {"action": "submitted", "pull_request": pull, "review": {"user": bot}},
+    )
+    assert await contribution_counts(db, "org", "repo", bot["id"]) == (0, 0)

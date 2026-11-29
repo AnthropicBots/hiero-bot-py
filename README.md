@@ -161,9 +161,16 @@ review subscription is configured on the GitHub App by its owner.
 After the database migration, the scheduler starts backfilling each installed
 repository from its oldest pull requests. It processes one page per repository
 per pass and resumes from the last committed page after a restart or API
-failure. Submitted reviews count once per reviewer and pull request. Open
-and closed pull requests can both count toward a reviewer's total. Counts
-may be incomplete until the historical import finishes.
+failure. Each merged pull request counts once for its author. Each submitted
+review counts once per reviewer and pull request, including reviews of open
+pull requests. Counts use GitHub user IDs so renames do not reset them, and
+exclude bots and GitHub Actions accounts.
+
+Set `workflows.progression.milestone_thresholds` in `.github/hiero-bot.yml`
+to choose the merge counts to celebrate. The defaults are 1, 5, 10, 25 and
+50. The bot checks the current repository role before celebrating a new
+milestone for a contributor, triager or admin. Backfills and failed role
+lookups do not produce delayed celebrations.
 
 ### Docker
 
