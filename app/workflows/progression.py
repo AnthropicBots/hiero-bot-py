@@ -119,7 +119,7 @@ class ProgressionWorkflow:
             stats = await self._collect_stats(owner, repo, login, inst, use_cache=False, merged_pr=pr)
 
         role = await self._repository_role(owner, repo, login, inst)
-        current_role = role or "contributor"
+        current_role = role
         if not ctx.get("milestone_queued") and cfg.celebrate_milestones and role in MILESTONE_ROLES:
             merge_count = stats["merged_prs"]
             stored = stats.get("source") == "stored"
@@ -156,18 +156,19 @@ class ProgressionWorkflow:
                 )
                 announced = True
 
-            # Persist contributor snapshot
-            snapshot = ContributorSnapshot(
-                owner=owner,
-                repo=repo,
-                login=login,
-                merged_prs=stats["merged_prs"],
-                reviews_given=stats["reviews_given"],
-                months_active=stats["months_active"],
-                current_role=current_role,
-                eligible_for=eligible_for,
-            )
-            db.add(snapshot)
+            # Persist snapshots only when the repository role is verified.
+            if current_role is not None:
+                snapshot = ContributorSnapshot(
+                    owner=owner,
+                    repo=repo,
+                    login=login,
+                    merged_prs=stats["merged_prs"],
+                    reviews_given=stats["reviews_given"],
+                    months_active=stats["months_active"],
+                    current_role=current_role,
+                    eligible_for=eligible_for,
+                )
+                db.add(snapshot)
 
             reason = f"Post-merge check: eligible_for={eligible_for}"
             if eligible_for and not announced:

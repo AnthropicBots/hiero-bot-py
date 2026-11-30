@@ -760,7 +760,13 @@ async def test_existing_role_holder_is_not_told_they_are_eligible(
 
 @pytest.mark.asyncio
 async def test_permission_lookup_failure_skips_recognition(mock_gh, ctx):
-    mock_gh.get_collaborator_role = AsyncMock(side_effect=RuntimeError("404"))
+    from sqlalchemy import select
+
+    from app.db.models import AuditLog, ContributorSnapshot
+
+    mock_gh.get_collaborator_role = AsyncMock(
+        side_effect=RuntimeError("404")
+    )
     stats = {"merged_prs": 5, "reviews_given": 3, "months_active": 3, "login": "alice"}
     wf = ProgressionWorkflow(mock_gh)
     with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
@@ -768,6 +774,17 @@ async def test_permission_lookup_failure_skips_recognition(mock_gh, ctx):
 
     assert eligibility_notices(mock_gh) == []
     assert not any("5 merged PRs" in comment for comment in all_comments(mock_gh))
+
+    snapshots = (
+        await ctx["db"].execute(select(ContributorSnapshot))
+    ).scalars().all()
+    assert snapshots == []
+
+    audit_rows = (
+        await ctx["db"].execute(select(AuditLog))
+    ).scalars().all()
+    assert len(audit_rows) == 1
+    assert audit_rows[0].metadata_json["current_role"] is None
 
 
 # ── Review feedback on #122 ───────────────────────────────────
