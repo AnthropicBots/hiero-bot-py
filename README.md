@@ -169,18 +169,20 @@ exclude bots and GitHub Actions accounts.
 Set `workflows.progression.milestone_thresholds` in `.github/hiero-bot.yml`
 to choose the merge and distinct-review counts to celebrate. The defaults
 are 1, 5, 10, 25 and 50. The bot checks the current repository role before
-posting a milestone comment. Contributors, triagers, users with write
-access and admins can receive milestones. Maintainers' contributions are
-still counted. Live events use the committed counts during the historical
-import, with a note that those counts are still growing. Historical rows
-do not trigger celebrations. Custom GitHub roles use their base permission.
+posting a milestone comment. Contributors with no repository permission,
+read access, triage access or admin access can receive milestones.
+Contributions from users with write or maintain access still count. Live
+events use committed counts during the historical import and indicate that
+the counts are still growing. The import never posts milestone comments.
+A live webhook can still trigger a milestone for a contribution the import
+already counted. Custom GitHub roles use their base permission.
 `/check-eligibility` checks the current role and asks the user to retry if
 it cannot verify the role.
 
 Milestone comments are queued in the database with the live contribution.
-When the scheduler is enabled, it retries an unsuccessful delivery or
-role lookup. A verified ineligible role clears the notice. Before retrying
-a post, the scheduler checks for the bot's original comment.
+The bot drops a notice if the role is ineligible or cannot be verified.
+When the scheduler is enabled, it retries unsuccessful comment delivery
+and checks for the bot's original comment before posting again.
 
 ### Docker
 
