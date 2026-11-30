@@ -9,10 +9,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.db.models import Account, AccountRepo
+from app.config.schema import RepoConfig
+from app.db.models import Account, AccountRepo, PendingMilestoneNotice
 from app.github.webhooks import WebhookRouter
+from app.utils.settings import settings
+from app.workflows.counters import contribution_counts
+from app.workflows.milestone_notices import retry_milestone_notices
 
 
 def make_request(headers: dict, json_body: dict, body: bytes = b""):
@@ -93,6 +98,174 @@ async def test_unparseable_date_header_does_not_fail_the_request(db):
 
 
 # ── Top-level routing via handle() ──────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_review_webhook_counts_once_without_requiring_repository_config(db):
+    router, _, loader = make_router(config=None)
+    body = {
+        "action": "submitted",
+        "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+        "installation": {"id": 7},
+        "pull_request": {"number": 42},
+        "review": {"user": {"login": "Alice", "id": 101}},
+    }
+    for delivery_id in ("review-one", "review-two"):
+        request = make_request({
+            "X-GitHub-Event": "pull_request_review", "X-GitHub-Delivery": delivery_id,
+        }, body)
+        assert await router.handle(request, db) == {"ok": True}
+
+    loader.load.assert_not_awaited()
+    assert await contribution_counts(db, "hiero", "sdk", 101) == (0, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("permission, backfill_page, announce", [
+    ("write", 0, False),
+    ("triage", 0, True),
+    ("admin", 0, True),
+    ("maintain", 0, False),
+    (None, 0, False),
+    ("write", 1, False),
+])
+async def test_submitted_review_announces_only_new_exact_milestone(db, permission, backfill_page, announce):
+    config = RepoConfig(repo="hiero/sdk")
+    config.workflows.progression.milestone_thresholds = [2]
+    router, gh, _ = make_router(config=config)
+    gh.get_collaborator_role = AsyncMock(
+        return_value=permission,
+        side_effect=RuntimeError("GitHub unavailable") if permission is None else None,
+    )
+    gh.post_comment = AsyncMock()
+    account = Account(github_installation_id=7, github_account_id=23, org_login="hiero", account_type="Organization")
+    db.add(account)
+    await db.flush()
+    db.add(AccountRepo(account_id=account.id, repo_name="sdk", contribution_backfill_page=backfill_page))
+    await db.commit()
+
+    for i, pr_number in enumerate((41, 42, 42, 43)):
+        request = make_request(
+            {"X-GitHub-Event": "pull_request_review", "X-GitHub-Delivery": f"review-{i}"},
+            {
+                "action": "submitted",
+                "repository": {"owner": {"login": "hiero"}, "name": "SDK"},
+                "installation": {"id": 7},
+                "pull_request": {"number": pr_number},
+                "review": {"user": {"login": "Alice", "id": 101}},
+            },
+        )
+        assert await router.handle(request, db) == {"ok": True}
+
+    assert await contribution_counts(db, "hiero", "sdk", 101) == (0, 3)
+    gh.get_collaborator_role.assert_awaited_once()
+    assert gh.post_comment.await_count == int(announce)
+    if announce:
+        assert gh.post_comment.await_args.args[:3] == ("hiero", "SDK", 42)
+        message = gh.post_comment.await_args.args[3]
+        if backfill_page:
+            assert "2 distinct PR reviews recorded" in message
+            assert "Historical contributions are still importing." in message
+        else:
+            assert "2 distinct PRs reviewed" in message
+
+
+@pytest.mark.asyncio
+async def test_live_merge_during_backfill_uses_recorded_rank(db):
+    config = RepoConfig(repo="hiero/sdk")
+    config.workflows.progression.milestone_thresholds = [1]
+    config.workflows.progression.recommend_issues_after_merge = False
+    router, gh, _ = make_router(config=config)
+    gh.get_collaborator_role = AsyncMock(return_value="none")
+    gh.post_comment = AsyncMock()
+    account = Account(github_installation_id=7, github_account_id=23, org_login="hiero", account_type="Organization")
+    db.add(account)
+    await db.flush()
+    db.add(AccountRepo(account_id=account.id, repo_name="sdk", contribution_backfill_page=2))
+    await db.commit()
+    body = {
+        "action": "closed",
+        "repository": {"owner": {"login": "hiero"}, "name": "sdk"},
+        "installation": {"id": 7},
+        "pull_request": {
+            "number": 42, "merged": True, "merged_at": "2026-10-06T16:00:00Z",
+            "user": {"id": 101, "login": "Alice"},
+        },
+    }
+    fallback = AsyncMock(return_value={
+        "merged_prs": 15, "reviews_given": 0, "months_active": 0, "partial": True,
+    })
+    with patch("app.workflows.progression.ProgressionWorkflow._collect_stats", fallback):
+        for delivery in ("merge-one", "merge-two"):
+            request = make_request({"X-GitHub-Event": "pull_request", "X-GitHub-Delivery": delivery}, body)
+            assert await router.handle(request, db) == {"ok": True}
+
+    assert await contribution_counts(db, "hiero", "sdk", 101) == (1, 0)
+    gh.post_comment.assert_awaited_once()
+    assert "1 merged PR recorded" in gh.post_comment.await_args.args[3]
+    assert "Historical contributions are still importing." in gh.post_comment.await_args.args[3]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event, prior_comment_landed", [
+    ("pull_request_review", False),
+    ("pull_request_review", True),
+    ("pull_request", False),
+    ("pull_request", True),
+])
+async def test_milestone_comment_retries_without_recounting(db, monkeypatch, event, prior_comment_landed):
+    monkeypatch.setattr(settings, "github_app_id", "1234")
+    config = RepoConfig(repo="hiero/sdk")
+    config.workflows.progression.milestone_thresholds = [1]
+    config.workflows.progression.recommend_issues_after_merge = False
+    router, gh, loader = make_router(config=config)
+    gh.get_collaborator_role = AsyncMock(return_value="read")
+    gh.post_comment = AsyncMock(side_effect=[TimeoutError("GitHub reply did not arrive"), None])
+    account = Account(github_installation_id=7, github_account_id=23, org_login="hiero", account_type="Organization")
+    db.add(account)
+    await db.flush()
+    db.add(AccountRepo(account_id=account.id, repo_name="sdk", contribution_backfill_page=0))
+    await db.commit()
+
+    reviewer = {"login": "Alice", "id": 101}
+    is_review = event == "pull_request_review"
+    body = {
+        "action": "submitted" if is_review else "closed",
+        "repository": {"owner": {"login": "hiero"}, "name": "sdk"},
+        "installation": {"id": 7},
+        "pull_request": {
+            "number": 42, "user": reviewer, "merged": True, "merged_at": "2026-10-06T16:00:00Z",
+        },
+        "review": {"user": reviewer},
+    }
+    for delivery in ("first-delivery", "duplicate-contribution"):
+        request = make_request({"X-GitHub-Event": event, "X-GitHub-Delivery": delivery}, body)
+        assert await router.handle(request, db) == {"ok": True}
+
+    notices = (await db.scalars(select(PendingMilestoneNotice))).all()
+    assert len(notices) == 1 and notices[0].post_started
+    count = await contribution_counts(db, "hiero", "sdk", 101)
+    assert count == ((0, 1) if is_review else (1, 0))
+    first_body = gh.post_comment.await_args.args[3]
+    assert first_body.endswith(f"<!-- hiero-bot:milestone:{notices[0].id} -->")
+    gh.post_comment.assert_awaited_once()
+    gh.paginate = AsyncMock(return_value=[{
+        "body": first_body,
+        "user": {"type": "Bot"},
+        "performed_via_github_app": {"id": 1234 if prior_comment_landed else 9999},
+    }])
+    # The retry worker can recover via a fresh DB session after a restart.
+    await db.execute(update(PendingMilestoneNotice).values(available_at=datetime.now(UTC) - timedelta(seconds=1)))
+    await db.commit()
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+    await retry_milestone_notices(gh, loader, sessions)
+    await retry_milestone_notices(gh, loader, sessions)
+
+    gh.paginate.assert_awaited_once_with("/repos/hiero/sdk/issues/42/comments", 7, require_complete=True)
+    assert gh.post_comment.await_count == (1 if prior_comment_landed else 2)
+    assert gh.post_comment.await_args.args[3] == first_body
+    assert (await db.scalars(select(PendingMilestoneNotice))).all() == []
+    assert await contribution_counts(db, "hiero", "sdk", 101) == count
+
 
 @pytest.mark.asyncio
 async def test_installation_event_is_routed_before_repo_check(db):

@@ -152,6 +152,38 @@ uvicorn app.main:app --reload
 open http://localhost:8000
 ```
 
+### Contribution counters
+
+In the GitHub App settings, grant the app read access to pull requests and
+subscribe to both **Pull request** and **Pull request review** events. The
+review subscription is configured on the GitHub App by its owner.
+
+After the database migration, the scheduler starts backfilling each installed
+repository from its oldest pull requests. It processes one page per repository
+per pass and resumes from the last committed page after a restart or API
+failure. Each merged pull request counts once for its author. Each submitted
+review counts once per reviewer and pull request, including reviews of open
+pull requests. Counts use GitHub user IDs so renames do not reset them, and
+exclude bots and GitHub Actions accounts.
+
+Set `workflows.progression.milestone_thresholds` in `.github/hiero-bot.yml`
+to choose the merge and distinct-review counts to celebrate. The defaults
+are 1, 5, 10, 25 and 50. The bot checks the current repository role before
+posting a milestone comment. Contributors with no repository permission,
+read access, triage access or admin access can receive milestones.
+Contributions from users with write or maintain access still count. Live
+events use committed counts during the historical import and indicate that
+the counts are still growing. The import never posts milestone comments.
+A live webhook can still trigger a milestone for a contribution the import
+already counted. Custom GitHub roles use their base permission.
+`/check-eligibility` checks the current role and asks the user to retry if
+it cannot verify the role.
+
+Milestone comments are queued in the database with the live contribution.
+The bot drops a notice if the role is ineligible or cannot be verified.
+When the scheduler is enabled, it retries unsuccessful comment delivery
+and checks for the bot's original comment before posting again.
+
 ### Docker
 
 ```bash

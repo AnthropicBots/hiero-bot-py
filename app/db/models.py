@@ -322,8 +322,55 @@ class AccountRepo(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     account_id: Mapped[int] = mapped_column(Integer, ForeignKey("accounts.id", ondelete="CASCADE"), index=True)
     repo_name: Mapped[str] = mapped_column(String(128), index=True)
+    contribution_backfill_page: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
 
     __table_args__ = (
         UniqueConstraint("account_id", "repo_name", name="uq_account_repo"),
     )
+
+
+class CountedMerge(Base):
+    __tablename__ = "counted_merges"
+
+    owner: Mapped[str] = mapped_column(String(128), primary_key=True)
+    repo: Mapped[str] = mapped_column(String(128), primary_key=True)
+    pr_number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    author_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    merged_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    webhook_seen: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False,
+    )
+
+    __table_args__ = (Index("ix_counted_merge_author", "owner", "repo", "author_id"),)
+
+
+class CountedReview(Base):
+    __tablename__ = "counted_reviews"
+
+    owner: Mapped[str] = mapped_column(String(128), primary_key=True)
+    repo: Mapped[str] = mapped_column(String(128), primary_key=True)
+    pr_number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    reviewer_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    webhook_seen: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False,
+    )
+
+    __table_args__ = (Index("ix_counted_review_reviewer", "owner", "repo", "reviewer_id"),)
+
+
+class PendingMilestoneNotice(Base):
+    __tablename__ = "pending_milestone_notices"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    owner: Mapped[str] = mapped_column(String(128))
+    repo: Mapped[str] = mapped_column(String(128))
+    installation_id: Mapped[int] = mapped_column(BigInteger)
+    pr_number: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(8))
+    login: Mapped[str] = mapped_column(String(128))
+    count: Mapped[int] = mapped_column(Integer)
+    history_pending: Mapped[bool] = mapped_column(Boolean)
+    body: Mapped[str | None] = mapped_column(Text)
+    post_started: Mapped[bool] = mapped_column(Boolean, default=False)
+    available_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
