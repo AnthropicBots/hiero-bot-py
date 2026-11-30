@@ -173,13 +173,14 @@ posting a milestone comment. Contributors, triagers, users with write
 access and admins can receive milestones. Maintainers' contributions are
 still counted. Live events use the committed counts during the historical
 import, with a note that those counts are still growing. Historical rows
-and failed role lookups do not trigger celebrations. Custom GitHub roles
-use their base permission. `/check-eligibility` checks the current role and
-asks the user to retry if it cannot verify the role.
+do not trigger celebrations. Custom GitHub roles use their base permission.
+`/check-eligibility` checks the current role and asks the user to retry if
+it cannot verify the role.
 
 Milestone comments are queued in the database with the live contribution.
-When the scheduler is enabled, it retries an unsuccessful delivery and
-checks for the bot's original comment before posting again.
+When the scheduler is enabled, it retries an unsuccessful delivery or
+role lookup. A verified ineligible role clears the notice. Before retrying
+a post, the scheduler checks for the bot's original comment.
 
 ### Docker
 

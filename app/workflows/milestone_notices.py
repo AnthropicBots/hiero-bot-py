@@ -70,12 +70,10 @@ async def _qualify(
     cfg = config.workflows.progression
     if not cfg.enabled or not cfg.celebrate_milestones or notice.count not in cfg.milestone_thresholds:
         return None
-    try:
-        async with asyncio.timeout(_ATTEMPT_TIMEOUT):
-            role = await gh.get_collaborator_role(notice.owner, notice.repo, notice.login, notice.installation_id)
-    except Exception as exc:
-        log.warning("Skipping milestone for @%s after role lookup failed: %s", notice.login, exc)
-        return None
+    async with asyncio.timeout(_ATTEMPT_TIMEOUT):
+        role = await gh.get_collaborator_role(notice.owner, notice.repo, notice.login, notice.installation_id)
+    if role is None:
+        raise ValueError("GitHub did not return a verifiable repository role")
     if role not in MILESTONE_PERMISSIONS:
         return None
     return milestone_body(notice.kind, notice.count, notice.history_pending, notice.login)
