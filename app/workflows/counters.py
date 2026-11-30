@@ -7,7 +7,7 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import AccountRepo, CountedMerge, CountedReview
+from app.db.models import Account, AccountRepo, CountedMerge, CountedReview
 from app.workflows.onboarding import looks_like_bot
 
 
@@ -78,10 +78,26 @@ async def contribution_counts(
     merges = await db.scalar(select(func.count()).select_from(CountedMerge).where(
         CountedMerge.owner == owner, CountedMerge.repo == repo, CountedMerge.author_id == user_id,
     ))
+    return merges or 0, await review_count(db, owner, repo, user_id)
+
+
+async def review_count(db: AsyncSession, owner: str, repo: str, user_id: int) -> int:
     reviews = await db.scalar(select(func.count()).select_from(CountedReview).where(
-        CountedReview.owner == owner, CountedReview.repo == repo, CountedReview.reviewer_id == user_id,
+        CountedReview.owner == owner.lower(), CountedReview.repo == repo.lower(),
+        CountedReview.reviewer_id == user_id,
     ))
-    return merges or 0, reviews or 0
+    return reviews or 0
+
+
+async def lock_review_repository(db: AsyncSession, installation_id: int, repo: str) -> bool:
+    """Serialize live review totals with other deliveries and the backfill."""
+    page = await db.scalar(
+        select(AccountRepo.contribution_backfill_page)
+        .join(Account, Account.id == AccountRepo.account_id)
+        .where(Account.github_installation_id == installation_id, func.lower(AccountRepo.repo_name) == repo.lower())
+        .with_for_update(of=AccountRepo)
+    )
+    return page == 0
 
 
 async def backfill_complete(db: AsyncSession, account_id: int, repo: str) -> bool:

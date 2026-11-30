@@ -11,6 +11,7 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from app.config.schema import RepoConfig
 from app.db.models import Account, AccountRepo
 from app.github.webhooks import WebhookRouter
 from app.workflows.counters import contribution_counts
@@ -113,6 +114,51 @@ async def test_review_webhook_counts_once_without_requiring_repository_config(db
 
     loader.load.assert_not_awaited()
     assert await contribution_counts(db, "hiero", "sdk", 101) == (0, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("permission, backfill_page, announce", [
+    ("write", 0, True),
+    ("triage", 0, True),
+    ("admin", 0, True),
+    ("maintain", 0, False),
+    (None, 0, False),
+    ("write", 1, False),
+])
+async def test_submitted_review_announces_only_new_exact_milestone(db, permission, backfill_page, announce):
+    config = RepoConfig(repo="hiero/sdk")
+    config.workflows.progression.milestone_thresholds = [2]
+    router, gh, _ = make_router(config=config)
+    gh.get_collaborator_role = AsyncMock(
+        return_value=permission,
+        side_effect=RuntimeError("GitHub unavailable") if permission is None else None,
+    )
+    gh.post_comment = AsyncMock()
+    account = Account(github_installation_id=7, github_account_id=23, org_login="hiero", account_type="Organization")
+    db.add(account)
+    await db.flush()
+    db.add(AccountRepo(account_id=account.id, repo_name="sdk", contribution_backfill_page=backfill_page))
+    await db.commit()
+
+    for i, pr_number in enumerate((41, 42, 42, 43)):
+        request = make_request(
+            {"X-GitHub-Event": "pull_request_review", "X-GitHub-Delivery": f"review-{i}"},
+            {
+                "action": "submitted",
+                "repository": {"owner": {"login": "hiero"}, "name": "SDK"},
+                "installation": {"id": 7},
+                "pull_request": {"number": pr_number},
+                "review": {"user": {"login": "Alice", "id": 101}},
+            },
+        )
+        assert await router.handle(request, db) == {"ok": True}
+
+    assert await contribution_counts(db, "hiero", "sdk", 101) == (0, 3)
+    assert gh.get_collaborator_role.await_count == int(backfill_page == 0)
+    assert gh.post_comment.await_count == int(announce)
+    if announce:
+        assert gh.post_comment.await_args.args[:3] == ("hiero", "SDK", 42)
+        assert "2 distinct PRs reviewed" in gh.post_comment.await_args.args[3]
 
 
 @pytest.mark.asyncio

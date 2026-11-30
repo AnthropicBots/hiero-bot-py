@@ -735,7 +735,7 @@ async def test_notice_deduplicated_against_legacy_audit_entry(mock_gh, ctx):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("permission, role", [
-    ("admin", "maintainer"),
+    ("admin", "admin"),
     ("maintain", "maintainer"),
     ("write", "committer"),
 ])
@@ -1010,7 +1010,7 @@ async def test_already_suggested_matches_login_case_insensitively(mock_gh, ctx):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("role, celebrates", [
     ("read", True), ("none", True), ("triage", True), ("admin", True),
-    ("maintain", False), ("write", False), (None, False),
+    ("maintain", False), ("write", True), (None, False),
 ])
 async def test_stored_counts_drive_configurable_milestones(mock_gh, ctx, role, celebrates):
     from app.db.models import Account, AccountRepo
@@ -1043,3 +1043,42 @@ async def test_stored_counts_drive_configurable_milestones(mock_gh, ctx, role, c
 
     fallback.assert_not_awaited()
     assert sum("2 merged PRs" in comment for comment in all_comments(mock_gh)) == int(celebrates)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("permission, role, can_progress", [
+    ("triage", "triager", True),
+    ("write", "committer", False),
+    ("maintain", "maintainer", False),
+    ("admin", "admin", False),
+])
+async def test_check_eligibility_reports_current_role(mock_gh, ctx, permission, role, can_progress):
+    from sqlalchemy import select
+
+    from app.db.models import AuditLog
+
+    mock_gh.get_collaborator_role.return_value = permission
+    wf = ProgressionWorkflow(mock_gh)
+    stats = {"merged_prs": 20, "reviews_given": 12, "months_active": 8}
+    payload = {"issue": {"number": 3}, "comment": {"user": {"login": "alice"}}}
+    with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
+        await wf.check_and_report(ctx, payload)
+
+    mock_gh.get_collaborator_role.assert_awaited_once_with("hiero", "sdk-js", "alice", 42)
+    report = all_comments(mock_gh)[0]
+    assert f"**Current repository role:** {role}\n" in report
+    assert ("| **committer** | ✅ Eligible" in report) is can_progress
+    audit_row = (await ctx["db"].execute(select(AuditLog))).scalars().one()
+    assert (audit_row.action == "contributor.role_suggested") is can_progress
+
+
+@pytest.mark.asyncio
+async def test_check_eligibility_reports_unavailable_when_role_lookup_fails(mock_gh, ctx):
+    mock_gh.get_collaborator_role.side_effect = RuntimeError("GitHub temporarily unavailable")
+    workflow = ProgressionWorkflow(mock_gh)
+    payload = {"issue": {"number": 3}, "comment": {"user": {"login": "alice"}}}
+    with patch.object(workflow, "_collect_stats", AsyncMock()) as fallback:
+        await workflow.check_and_report(ctx, payload)
+    fallback.assert_not_awaited()
+    assert "temporarily unavailable" in all_comments(mock_gh)[0]
+    assert "Eligible" not in all_comments(mock_gh)[0]

@@ -167,10 +167,13 @@ pull requests. Counts use GitHub user IDs so renames do not reset them, and
 exclude bots and GitHub Actions accounts.
 
 Set `workflows.progression.milestone_thresholds` in `.github/hiero-bot.yml`
-to choose the merge counts to celebrate. The defaults are 1, 5, 10, 25 and
-50. The bot checks the current repository role before celebrating a new
-milestone for a contributor, triager or admin. Backfills and failed role
-lookups do not produce delayed celebrations.
+to choose the merge and distinct-review counts to celebrate. The defaults
+are 1, 5, 10, 25 and 50. The bot checks the current repository role before
+posting a milestone comment. Contributors, triagers, users with write
+access and admins can receive milestones. Maintainers' contributions are
+still counted. Backfills and failed role lookups do not produce delayed
+celebrations. `/check-eligibility` also checks the current role and asks the
+user to retry if it cannot verify the role.
 
 ### Docker
 

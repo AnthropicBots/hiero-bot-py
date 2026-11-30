@@ -23,7 +23,12 @@ from app.github.client import GitHubClient
 from app.github.replay_guard import is_replay, release_delivery
 from app.utils.logger import get_logger
 from app.utils.settings import settings
-from app.workflows.counters import record_contribution_event
+from app.workflows.counters import (
+    contributor_id,
+    lock_review_repository,
+    record_contribution_event,
+    review_count,
+)
 from app.workflows.issuemanagement import IssueManagementWorkflow
 from app.workflows.onboarding import OnboardingWorkflow
 from app.workflows.prhealth import PRHealthWorkflow
@@ -137,9 +142,18 @@ class WebhookRouter:
         installation_id = installation_data["id"]
 
         new_contribution = False
+        review_milestone_count = None
         if event in {"pull_request", "pull_request_review"}:
             try:
+                reviewer_id = None
+                if event == "pull_request_review" and payload.get("action") == "submitted":
+                    reviewer_id = contributor_id((payload.get("review") or {}).get("user") or {})
+                review_history_complete = (
+                    reviewer_id is not None and await lock_review_repository(db, installation_id, repo)
+                )
                 new_contribution = await record_contribution_event(db, owner, repo, event, payload)
+                if new_contribution and review_history_complete and reviewer_id is not None:
+                    review_milestone_count = await review_count(db, owner, repo, reviewer_id)
                 if new_contribution:
                     await db.commit()
             except Exception:
@@ -150,7 +164,7 @@ class WebhookRouter:
                     except Exception:
                         log.exception("Failed to release webhook delivery %s", delivery_id)
                 raise
-            if event == "pull_request_review":
+            if event == "pull_request_review" and review_milestone_count is None:
                 return {"ok": True}
 
         # Invalidate config cache before loading so config changes are
@@ -197,6 +211,7 @@ class WebhookRouter:
             "db": db,
             "account": account,
             "new_contribution": new_contribution,
+            "review_milestone_count": review_milestone_count,
         }
 
         await self._dispatch(event, payload, ctx)
@@ -212,6 +227,9 @@ class WebhookRouter:
 
             elif event == "pull_request":
                 await self._handle_pull_request(action, payload, ctx)
+
+            elif event == "pull_request_review":
+                await ProgressionWorkflow(self._gh).handle_submitted_review(ctx, payload)
 
             elif event == "issue_comment":
                 if action == "created":

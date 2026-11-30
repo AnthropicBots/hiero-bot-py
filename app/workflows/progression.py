@@ -40,16 +40,17 @@ _STATS_CACHE_TTL = 300  # 5 minutes
 _MAX_STATS_CACHE_ENTRIES = 512
 _stats_cache: OrderedDict[tuple[str, str, str], tuple[float, dict]] = OrderedDict()
 
-ROLE_ORDER = ("contributor", "junior-committer", "committer", "maintainer")
+ROLE_ORDER = ("contributor", "triager", "junior-committer", "committer", "maintainer", "admin")
 
-# Maps GitHub's repository permission to the role it implies. /label uses the
-# same split: write and above are committers or maintainers.
 PERMISSION_ROLES = {
-    "admin": "maintainer",
-    "maintain": "maintainer",
+    "none": "contributor",
+    "read": "contributor",
+    "triage": "triager",
     "write": "committer",
+    "maintain": "maintainer",
+    "admin": "admin",
 }
-MILESTONE_ROLES = frozenset({"none", "read", "triage", "admin"})
+MILESTONE_ROLES = frozenset({"contributor", "triager", "committer", "admin"})
 
 
 # Serialises the eligibility-notice check per (owner, repo, login).
@@ -120,8 +121,8 @@ class ProgressionWorkflow:
         if stats is None:
             stats = await self._collect_stats(owner, repo, login, inst, use_cache=False, merged_pr=pr)
 
-        permission = await self._repository_role(owner, repo, login, inst)
-        current_role = PERMISSION_ROLES.get(permission or "", "contributor")
+        role = await self._repository_role(owner, repo, login, inst)
+        current_role = role or "contributor"
         merge_count = stats["merged_prs"]
         stored = stats.get("source") == "stored"
         counts_complete = stored or (
@@ -129,7 +130,7 @@ class ProgressionWorkflow:
         )
         if stored and user_id is not None:
             merge_count = await merge_rank(db, owner, repo, user_id, pr_number, datetime.fromisoformat(pr["merged_at"]))
-        if (cfg.celebrate_milestones and counts_complete and permission in MILESTONE_ROLES
+        if (cfg.celebrate_milestones and counts_complete and role in MILESTONE_ROLES
                 and merge_count in cfg.milestone_thresholds):
             msg = MILESTONES.get(merge_count, f"🎉 **{merge_count} merged PRs** in this repository!")
             await self._gh.post_comment(owner, repo, pr_number,
@@ -141,9 +142,7 @@ class ProgressionWorkflow:
 
         # Check & announce role eligibility — only for a role above the one the
         # contributor already holds, and only once per login and role.
-        eligible_for = self._check_eligibility(stats, cfg) if permission is not None else None
-        if eligible_for and ROLE_ORDER.index(eligible_for) <= ROLE_ORDER.index(current_role):
-            eligible_for = None
+        eligible_for = self._next_eligible_role(stats, cfg, role) if role is not None else None
 
         # Two merges for the same contributor can be handled concurrently. Hold
         # the lock from the audit-log check until the audit row is committed so
@@ -183,6 +182,25 @@ class ProgressionWorkflow:
             )
             await db.commit()
 
+    async def handle_submitted_review(self, ctx: dict, payload: dict) -> None:
+        cfg = ctx["config"].workflows.progression
+        count = ctx.get("review_milestone_count")
+        if not cfg.enabled or not cfg.celebrate_milestones or count not in cfg.milestone_thresholds:
+            return
+
+        login = ((payload.get("review") or {}).get("user") or {}).get("login")
+        if not login:
+            return
+
+        owner, repo, inst = ctx["owner"], ctx["repo"], ctx["installation_id"]
+        role = await self._repository_role(owner, repo, login, inst)
+        if role in MILESTONE_ROLES:
+            milestone = "First distinct PR reviewed" if count == 1 else f"{count} distinct PRs reviewed"
+            await self._gh.post_comment(
+                owner, repo, payload["pull_request"]["number"],
+                f"🎉 @{login} — **{milestone}** in this repository!", inst,
+            )
+
     async def check_and_report(self, ctx: dict, payload: dict) -> None:
         cfg = ctx["config"].workflows.progression
         if not cfg.enabled:
@@ -195,14 +213,24 @@ class ProgressionWorkflow:
             return
 
         owner, repo, inst = ctx["owner"], ctx["repo"], ctx["installation_id"]
+        current_role = await self._repository_role(owner, repo, login, inst)
+        if current_role is None:
+            await self._gh.post_comment(
+                owner, repo, issue_number,
+                f"@{login} — `/check-eligibility` is temporarily unavailable because "
+                "I couldn't verify your current repository role. Please try again later.",
+                inst,
+            )
+            return
+
         stats = await self._stored_stats(ctx, user)
         if stats is None:
             stats = await self._collect_stats(owner, repo, login, inst)
 
-        report = self._build_full_report(login, stats, cfg)
+        report = self._build_full_report(login, stats, cfg, current_role)
         await self._gh.post_comment(owner, repo, issue_number, report, inst)
 
-        eligible_for = self._check_eligibility(stats, cfg)
+        eligible_for = self._next_eligible_role(stats, cfg, current_role)
 
         await audit.record(
             ctx["db"],
@@ -529,7 +557,8 @@ class ProgressionWorkflow:
     ) -> str | None:
         """Return the current GitHub role, withholding recognition on a failed lookup."""
         try:
-            return await self._gh.get_collaborator_role(owner, repo, login, inst)
+            permission = await self._gh.get_collaborator_role(owner, repo, login, inst)
+            return PERMISSION_ROLES.get(permission or "")
         except Exception as exc:
             log.warning("Could not read repo permission for @%s: %s", login, exc)
             return None
@@ -571,6 +600,12 @@ class ProgressionWorkflow:
                 return role
         return None
 
+    def _next_eligible_role(self, stats: dict, cfg, current_role: str) -> str | None:
+        eligible_for = self._check_eligibility(stats, cfg)
+        if eligible_for and ROLE_ORDER.index(eligible_for) > ROLE_ORDER.index(current_role):
+            return eligible_for
+        return None
+
     @staticmethod
     def _build_eligibility_notice(login: str, role: str) -> str:
         return (
@@ -581,8 +616,10 @@ class ProgressionWorkflow:
         )
 
     @staticmethod
-    def _build_full_report(login: str, stats: dict, cfg) -> str:
+    def _build_full_report(login: str, stats: dict, cfg, current_role: str = "contributor") -> str:
         def row(role: str, reqs) -> str:
+            if ROLE_ORDER.index(role) <= ROLE_ORDER.index(current_role):
+                return f"| **{role}** | Already covered by your current role | — |"
             missing = []
             if stats["merged_prs"] < reqs.min_merged_prs:
                 missing.append(f"{reqs.min_merged_prs - stats['merged_prs']} more PRs")
@@ -607,6 +644,8 @@ class ProgressionWorkflow:
         )
 
         return f"""## 📊 Progression Report for @{login}
+
+**Current repository role:** {current_role}
 
 **Your stats in this repo:**
 - 📦 Merged PRs: **{stats['merged_prs']}**
