@@ -25,7 +25,8 @@ from app.utils.logger import get_logger
 from app.utils.settings import settings
 from app.workflows.counters import (
     contributor_id,
-    lock_review_repository,
+    lock_contribution_repository,
+    merge_rank,
     record_contribution_event,
     review_count,
 )
@@ -142,18 +143,26 @@ class WebhookRouter:
         installation_id = installation_data["id"]
 
         new_contribution = False
-        review_milestone_count = None
+        backfill_page = None
+        milestone_count = None
         if event in {"pull_request", "pull_request_review"}:
             try:
-                reviewer_id = None
+                pr = payload.get("pull_request") or {}
+                user_id = None
                 if event == "pull_request_review" and payload.get("action") == "submitted":
-                    reviewer_id = contributor_id((payload.get("review") or {}).get("user") or {})
-                review_history_complete = (
-                    reviewer_id is not None and await lock_review_repository(db, installation_id, repo)
-                )
+                    user_id = contributor_id((payload.get("review") or {}).get("user") or {})
+                elif event == "pull_request" and payload.get("action") == "closed" and pr.get("merged") is True:
+                    user_id = contributor_id(pr.get("user") or {})
+                if user_id is not None:
+                    backfill_page = await lock_contribution_repository(db, installation_id, repo)
                 new_contribution = await record_contribution_event(db, owner, repo, event, payload)
-                if new_contribution and review_history_complete and reviewer_id is not None:
-                    review_milestone_count = await review_count(db, owner, repo, reviewer_id)
+                if new_contribution and backfill_page is not None and user_id is not None:
+                    if event == "pull_request_review":
+                        milestone_count = await review_count(db, owner, repo, user_id)
+                    else:
+                        milestone_count = await merge_rank(
+                            db, owner, repo, user_id, pr["number"], datetime.fromisoformat(pr["merged_at"]),
+                        )
                 if new_contribution:
                     await db.commit()
             except Exception:
@@ -164,7 +173,7 @@ class WebhookRouter:
                     except Exception:
                         log.exception("Failed to release webhook delivery %s", delivery_id)
                 raise
-            if event == "pull_request_review" and review_milestone_count is None:
+            if event == "pull_request_review" and milestone_count is None:
                 return {"ok": True}
 
         # Invalidate config cache before loading so config changes are
@@ -211,7 +220,8 @@ class WebhookRouter:
             "db": db,
             "account": account,
             "new_contribution": new_contribution,
-            "review_milestone_count": review_milestone_count,
+            "contribution_milestone_count": milestone_count,
+            "contribution_history_pending": backfill_page is not None and backfill_page > 0,
         }
 
         await self._dispatch(event, payload, ctx)

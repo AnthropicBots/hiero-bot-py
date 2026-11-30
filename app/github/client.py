@@ -24,6 +24,7 @@ GITHUB_API = "https://api.github.com"
 # can't burn an installation's whole rate-limit budget.
 MAX_PAGES = 50
 MAX_RETRY_WAIT_SECONDS = 3600.0
+STANDARD_REPOSITORY_ROLES = frozenset({"admin", "maintain", "write", "triage", "read", "none"})
 
 _PEM_MARKERS = [
     (
@@ -908,8 +909,21 @@ class GitHubClient:
     async def get_collaborator_role(
         self, owner: str, repo: str, login: str, installation_id: int,
     ) -> str | None:
-        data = await self._get_collaborator_access(owner, repo, login, installation_id)
-        return data.get("role_name") or data.get("permission")
+        repo_path = f"/repos/{owner}/{repo}"
+        try:
+            data = await self._get_collaborator_access(owner, repo, login, installation_id)
+        except httpx.HTTPStatusError as exc:
+            permission_path = f"{repo_path}/collaborators/{login}/permission"
+            if exc.response.status_code != 404 or exc.request.url.path.casefold() != permission_path.casefold():
+                raise
+            # GitHub can also mask an inaccessible repository with a 404.
+            await self.get(repo_path, installation_id)
+            return "none"
+        role = data.get("role_name")
+        if isinstance(role, str) and role in STANDARD_REPOSITORY_ROLES:
+            return role
+        permission = data.get("permission")
+        return permission if isinstance(permission, str) and permission in STANDARD_REPOSITORY_ROLES else None
 
     async def _get_collaborator_access(
         self, owner: str, repo: str, login: str, installation_id: int,

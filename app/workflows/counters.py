@@ -89,15 +89,14 @@ async def review_count(db: AsyncSession, owner: str, repo: str, user_id: int) ->
     return reviews or 0
 
 
-async def lock_review_repository(db: AsyncSession, installation_id: int, repo: str) -> bool:
-    """Serialize live review totals with other deliveries and the backfill."""
-    page = await db.scalar(
+async def lock_contribution_repository(db: AsyncSession, installation_id: int, repo: str) -> int | None:
+    """Read the backfill cursor while serializing contribution updates."""
+    return await db.scalar(
         select(AccountRepo.contribution_backfill_page)
         .join(Account, Account.id == AccountRepo.account_id)
         .where(Account.github_installation_id == installation_id, func.lower(AccountRepo.repo_name) == repo.lower())
         .with_for_update(of=AccountRepo)
     )
-    return page == 0
 
 
 async def backfill_complete(db: AsyncSession, account_id: int, repo: str) -> bool:

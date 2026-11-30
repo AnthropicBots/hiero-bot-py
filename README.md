@@ -171,9 +171,11 @@ to choose the merge and distinct-review counts to celebrate. The defaults
 are 1, 5, 10, 25 and 50. The bot checks the current repository role before
 posting a milestone comment. Contributors, triagers, users with write
 access and admins can receive milestones. Maintainers' contributions are
-still counted. Backfills and failed role lookups do not produce delayed
-celebrations. `/check-eligibility` also checks the current role and asks the
-user to retry if it cannot verify the role.
+still counted. Live events use the committed counts during the historical
+import, with a note that those counts are still growing. Historical rows
+and failed role lookups do not trigger celebrations. Custom GitHub roles
+use their base permission. `/check-eligibility` checks the current role and
+asks the user to retry if it cannot verify the role.
 
 ### Docker
 

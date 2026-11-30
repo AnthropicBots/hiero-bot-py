@@ -9,6 +9,46 @@ from app.github.client import GitHubClient
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("result, expected", [
+    ({"role_name": "maintain", "permission": "write"}, "maintain"),
+    ({"role_name": "triage", "permission": "read"}, "triage"),
+    ({"role_name": "release manager", "permission": "write"}, "write"),
+    ({"role_name": "external reviewer", "permission": "read"}, "read"),
+    ({"role_name": "outside collaborator", "permission": "none"}, "none"),
+    ({"role_name": "custom role"}, None),
+])
+async def test_collaborator_role_prefers_standard_role_and_falls_back_to_permission(result, expected):
+    client = GitHubClient()
+    try:
+        with patch.object(client, "_get_collaborator_access", AsyncMock(return_value=result)):
+            assert await client.get_collaborator_role("hiero", "sdk", "alice", 7) == expected
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status, missing_repo", [(404, False), (404, True), (403, False)])
+async def test_collaborator_role_checks_repository_access_on_permission_not_found(status, missing_repo):
+    client = GitHubClient()
+    repo_path = "/repos/hiero/sdk"
+    permission_path = f"{repo_path}/collaborators/alice/permission"
+    request = httpx.Request("GET", f"https://api.github.com{permission_path}")
+    error = httpx.HTTPStatusError("Permission request failed", request=request, response=httpx.Response(status))
+    repo_request = httpx.Request("GET", f"https://api.github.com{repo_path}")
+    repo_error = httpx.HTTPStatusError("Repository unavailable", request=repo_request, response=httpx.Response(404))
+    try:
+        with patch.object(client, "get", AsyncMock(side_effect=[error, repo_error if missing_repo else {"id": 42}])) as get:
+            if status == 404 and not missing_repo:
+                assert await client.get_collaborator_role("hiero", "sdk", "alice", 7) == "none"
+            else:
+                with pytest.raises(httpx.HTTPStatusError):
+                    await client.get_collaborator_role("hiero", "sdk", "alice", 7)
+            assert get.await_count == (2 if status == 404 else 1)
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
 async def test_concurrent_token_refresh():
     client = GitHubClient()
     installation_id = 12345

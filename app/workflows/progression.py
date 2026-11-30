@@ -123,16 +123,21 @@ class ProgressionWorkflow:
 
         role = await self._repository_role(owner, repo, login, inst)
         current_role = role or "contributor"
-        merge_count = stats["merged_prs"]
+        live_count = ctx.get("contribution_milestone_count")
+        merge_count = live_count if live_count is not None else stats["merged_prs"]
         stored = stats.get("source") == "stored"
-        counts_complete = stored or (
+        can_evaluate_milestone = live_count is not None or stored or (
             getattr(ctx.get("account"), "id", None) is None and not stats.get("partial")
         )
-        if stored and user_id is not None:
+        if live_count is None and stored and user_id is not None:
             merge_count = await merge_rank(db, owner, repo, user_id, pr_number, datetime.fromisoformat(pr["merged_at"]))
-        if (cfg.celebrate_milestones and counts_complete and role in MILESTONE_ROLES
+        if (cfg.celebrate_milestones and can_evaluate_milestone and role in MILESTONE_ROLES
                 and merge_count in cfg.milestone_thresholds):
-            msg = MILESTONES.get(merge_count, f"🎉 **{merge_count} merged PRs** in this repository!")
+            if ctx.get("contribution_history_pending"):
+                count_label = "merged PR" if merge_count == 1 else "merged PRs"
+                msg = f"🎉 **{merge_count} {count_label} recorded** so far. Historical contributions are still importing."
+            else:
+                msg = MILESTONES.get(merge_count, f"🎉 **{merge_count} merged PRs** in this repository!")
             await self._gh.post_comment(owner, repo, pr_number,
                                         f"@{login} {msg}", inst)
 
@@ -184,7 +189,7 @@ class ProgressionWorkflow:
 
     async def handle_submitted_review(self, ctx: dict, payload: dict) -> None:
         cfg = ctx["config"].workflows.progression
-        count = ctx.get("review_milestone_count")
+        count = ctx.get("contribution_milestone_count")
         if not cfg.enabled or not cfg.celebrate_milestones or count not in cfg.milestone_thresholds:
             return
 
@@ -195,10 +200,15 @@ class ProgressionWorkflow:
         owner, repo, inst = ctx["owner"], ctx["repo"], ctx["installation_id"]
         role = await self._repository_role(owner, repo, login, inst)
         if role in MILESTONE_ROLES:
-            milestone = "First distinct PR reviewed" if count == 1 else f"{count} distinct PRs reviewed"
+            if ctx.get("contribution_history_pending"):
+                count_label = "PR review" if count == 1 else "distinct PR reviews"
+                message = f"**{count} {count_label} recorded** so far. Historical contributions are still importing."
+            else:
+                milestone = "First distinct PR reviewed" if count == 1 else f"{count} distinct PRs reviewed"
+                message = f"**{milestone}** in this repository!"
             await self._gh.post_comment(
                 owner, repo, payload["pull_request"]["number"],
-                f"🎉 @{login} — **{milestone}** in this repository!", inst,
+                f"🎉 @{login} — {message}", inst,
             )
 
     async def check_and_report(self, ctx: dict, payload: dict) -> None:

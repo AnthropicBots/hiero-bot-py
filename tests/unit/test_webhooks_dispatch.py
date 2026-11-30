@@ -123,7 +123,7 @@ async def test_review_webhook_counts_once_without_requiring_repository_config(db
     ("admin", 0, True),
     ("maintain", 0, False),
     (None, 0, False),
-    ("write", 1, False),
+    ("write", 1, True),
 ])
 async def test_submitted_review_announces_only_new_exact_milestone(db, permission, backfill_page, announce):
     config = RepoConfig(repo="hiero/sdk")
@@ -154,11 +154,52 @@ async def test_submitted_review_announces_only_new_exact_milestone(db, permissio
         assert await router.handle(request, db) == {"ok": True}
 
     assert await contribution_counts(db, "hiero", "sdk", 101) == (0, 3)
-    assert gh.get_collaborator_role.await_count == int(backfill_page == 0)
+    gh.get_collaborator_role.assert_awaited_once()
     assert gh.post_comment.await_count == int(announce)
     if announce:
         assert gh.post_comment.await_args.args[:3] == ("hiero", "SDK", 42)
-        assert "2 distinct PRs reviewed" in gh.post_comment.await_args.args[3]
+        message = gh.post_comment.await_args.args[3]
+        if backfill_page:
+            assert "2 distinct PR reviews recorded" in message
+            assert "Historical contributions are still importing." in message
+        else:
+            assert "2 distinct PRs reviewed" in message
+
+
+@pytest.mark.asyncio
+async def test_live_merge_during_backfill_uses_recorded_rank(db):
+    config = RepoConfig(repo="hiero/sdk")
+    config.workflows.progression.milestone_thresholds = [1]
+    config.workflows.progression.recommend_issues_after_merge = False
+    router, gh, _ = make_router(config=config)
+    gh.get_collaborator_role = AsyncMock(return_value="none")
+    gh.post_comment = AsyncMock()
+    account = Account(github_installation_id=7, github_account_id=23, org_login="hiero", account_type="Organization")
+    db.add(account)
+    await db.flush()
+    db.add(AccountRepo(account_id=account.id, repo_name="sdk", contribution_backfill_page=2))
+    await db.commit()
+    body = {
+        "action": "closed",
+        "repository": {"owner": {"login": "hiero"}, "name": "sdk"},
+        "installation": {"id": 7},
+        "pull_request": {
+            "number": 42, "merged": True, "merged_at": "2026-10-06T16:00:00Z",
+            "user": {"id": 101, "login": "Alice"},
+        },
+    }
+    fallback = AsyncMock(return_value={
+        "merged_prs": 15, "reviews_given": 0, "months_active": 0, "partial": True,
+    })
+    with patch("app.workflows.progression.ProgressionWorkflow._collect_stats", fallback):
+        for delivery in ("merge-one", "merge-two"):
+            request = make_request({"X-GitHub-Event": "pull_request", "X-GitHub-Delivery": delivery}, body)
+            assert await router.handle(request, db) == {"ok": True}
+
+    assert await contribution_counts(db, "hiero", "sdk", 101) == (1, 0)
+    gh.post_comment.assert_awaited_once()
+    assert "1 merged PR recorded" in gh.post_comment.await_args.args[3]
+    assert "Historical contributions are still importing." in gh.post_comment.await_args.args[3]
 
 
 @pytest.mark.asyncio
