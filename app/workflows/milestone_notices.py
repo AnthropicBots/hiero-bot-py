@@ -19,7 +19,7 @@ log = get_logger("contributions.milestones")
 _CLAIM_DURATION = timedelta(minutes=5)
 _ATTEMPT_TIMEOUT = 60
 _BATCH_SIZE = 25
-MILESTONE_PERMISSIONS = frozenset({"none", "read", "triage", "write", "admin"})
+MILESTONE_PERMISSIONS = frozenset({"none", "read", "triage", "admin"})
 
 MERGE_MILESTONES = {
     1: "🎊 **First merged PR** in this repo — welcome to the Hiero contributor community!",
@@ -67,15 +67,38 @@ async def _qualify(
         return None
     if config is None:
         return None
+
     cfg = config.workflows.progression
     if not cfg.enabled or not cfg.celebrate_milestones or notice.count not in cfg.milestone_thresholds:
         return None
-    async with asyncio.timeout(_ATTEMPT_TIMEOUT):
-        role = await gh.get_collaborator_role(notice.owner, notice.repo, notice.login, notice.installation_id)
+
+    try:
+        async with asyncio.timeout(_ATTEMPT_TIMEOUT):
+            role = await gh.get_collaborator_role(
+                notice.owner, notice.repo, notice.login, notice.installation_id
+            )
+    except Exception as exc:
+        log.warning(
+            "Could not verify milestone eligibility for @%s in %s/%s; skipping notice: %s",
+            notice.login,
+            notice.owner,
+            notice.repo,
+            exc,
+        )
+        return None
+
     if role is None:
-        raise ValueError("GitHub did not return a verifiable repository role")
+        log.warning(
+            "GitHub returned no verifiable role for @%s in %s/%s; skipping milestone notice",
+            notice.login,
+            notice.owner,
+            notice.repo,
+        )
+        return None
+
     if role not in MILESTONE_PERMISSIONS:
         return None
+
     return milestone_body(notice.kind, notice.count, notice.history_pending, notice.login)
 
 

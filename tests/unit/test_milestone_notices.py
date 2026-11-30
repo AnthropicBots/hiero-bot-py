@@ -1,9 +1,8 @@
 import asyncio
-from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config.schema import RepoConfig
@@ -13,41 +12,55 @@ from app.workflows.milestone_notices import queue_milestone, retry_milestone_not
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("first_lookup", [TimeoutError("GitHub timed out"), None])
-async def test_role_lookup_failure_preserves_notice_for_retry(db, first_lookup):
+@pytest.mark.parametrize(
+    "lookup_result",
+    [
+        TimeoutError("GitHub timed out"),
+        RuntimeError("GitHub API unavailable"),
+        None,
+    ],
+)
+async def test_role_lookup_failure_discards_notice_without_retry(db, lookup_result):
     sessions = async_sessionmaker(db.bind, expire_on_commit=False)
     loader = AsyncMock()
     loader.load.return_value = RepoConfig(repo="hiero/sdk")
     gh = AsyncMock()
-    gh.get_collaborator_role.side_effect = [first_lookup, "read"]
-    notice_id = queue_milestone(db, "hiero", "sdk", 7, 42, "review", "Alice", 1, False)
+
+    if isinstance(lookup_result, BaseException):
+        gh.get_collaborator_role.side_effect = lookup_result
+    else:
+        gh.get_collaborator_role.return_value = lookup_result
+
+    notice_id = queue_milestone(
+        db, "hiero", "sdk", 7, 42, "review", "Alice", 1, False
+    )
     await db.commit()
 
     await retry_milestone_notices(gh, loader, sessions)
-    notice = await db.get(PendingMilestoneNotice, notice_id)
-    assert notice is not None and not notice.post_started and notice.body is None
-    assert notice.available_at > datetime.now(UTC)
+
+    assert await db.get(PendingMilestoneNotice, notice_id) is None
+    gh.get_collaborator_role.assert_awaited_once()
     gh.post_comment.assert_not_awaited()
-
-    await db.execute(update(PendingMilestoneNotice).values(available_at=datetime.now(UTC) - timedelta(seconds=1)))
-    await db.commit()
-    await retry_milestone_notices(gh, loader, sessions)
-    await retry_milestone_notices(gh, loader, sessions)
-
-    assert gh.get_collaborator_role.await_count == 2
-    gh.post_comment.assert_awaited_once()
     gh.paginate.assert_not_awaited()
-    assert (await db.scalars(select(PendingMilestoneNotice))).all() == []
+
+    await retry_milestone_notices(gh, loader, sessions)
+
+    gh.get_collaborator_role.assert_awaited_once()
+    gh.post_comment.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_confirmed_ineligible_role_clears_notice_without_retry(db):
+@pytest.mark.parametrize("role", ["write", "maintain"])
+async def test_confirmed_ineligible_role_clears_notice_without_retry(db, role):
     sessions = async_sessionmaker(db.bind, expire_on_commit=False)
     loader = AsyncMock()
     loader.load.return_value = RepoConfig(repo="hiero/sdk")
     gh = AsyncMock()
-    gh.get_collaborator_role.return_value = "maintain"
-    queue_milestone(db, "hiero", "sdk", 7, 42, "review", "Alice", 1, False)
+    gh.get_collaborator_role.return_value = role
+
+    queue_milestone(
+        db, "hiero", "sdk", 7, 42, "review", "Alice", 1, False
+    )
     await db.commit()
 
     await retry_milestone_notices(gh, loader, sessions)

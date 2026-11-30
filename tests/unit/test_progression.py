@@ -1010,7 +1010,7 @@ async def test_already_suggested_matches_login_case_insensitively(mock_gh, ctx):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("role, celebrates", [
     ("read", True), ("none", True), ("triage", True), ("admin", True),
-    ("maintain", False), ("write", True), (None, False),
+    ("maintain", False), ("write", False), (None, False),
 ])
 async def test_stored_counts_drive_configurable_milestones(mock_gh, ctx, role, celebrates):
     from app.db.models import Account, AccountRepo

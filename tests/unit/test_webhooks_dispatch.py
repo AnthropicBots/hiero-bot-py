@@ -121,12 +121,12 @@ async def test_review_webhook_counts_once_without_requiring_repository_config(db
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("permission, backfill_page, announce", [
-    ("write", 0, True),
+    ("write", 0, False),
     ("triage", 0, True),
     ("admin", 0, True),
     ("maintain", 0, False),
     (None, 0, False),
-    ("write", 1, True),
+    ("write", 1, False),
 ])
 async def test_submitted_review_announces_only_new_exact_milestone(db, permission, backfill_page, announce):
     config = RepoConfig(repo="hiero/sdk")
