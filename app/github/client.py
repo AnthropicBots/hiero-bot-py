@@ -377,6 +377,7 @@ class GitHubClient:
         per_page: int = 100,
         max_pages: int = MAX_PAGES,
         extract: str | None = None,
+        require_complete: bool = False,
     ) -> list[dict]:
         """
         Walk a paginated GitHub collection endpoint and return every item
@@ -400,6 +401,8 @@ class GitHubClient:
 
             batch = result.get(extract, []) if extract else result
             if not isinstance(batch, list):
+                if require_complete:
+                    raise ValueError(f"Unexpected GitHub page for {path}")
                 log.warning(
                     "Unexpected paginated payload for %s (page %d): %s",
                     path,
@@ -415,6 +418,8 @@ class GitHubClient:
 
             page += 1
 
+        if require_complete:
+            raise ValueError(f"GitHub pagination exceeded the page limit for {path}")
         log.warning(
             "Pagination for %s reached the %d-page cap; results may be truncated",
             path,

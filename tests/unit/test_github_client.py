@@ -382,6 +382,17 @@ async def test_paginate_respects_max_pages_cap():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("result", [page(100), {"unexpected": "response"}])
+async def test_required_complete_pagination_rejects_incomplete_results(result):
+    client = GitHubClient()
+    try:
+        with patch.object(client, "get", new=AsyncMock(return_value=result)), pytest.raises(ValueError):
+            await client.paginate("/repos/hiero/sdk-js/issues", 1, max_pages=1, require_complete=True)
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
 async def test_count_assigned_open_issues_single_page():
     client = GitHubClient()
 

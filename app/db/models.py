@@ -351,3 +351,20 @@ class CountedReview(Base):
     reviewer_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
 
     __table_args__ = (Index("ix_counted_review_reviewer", "owner", "repo", "reviewer_id"),)
+
+
+class PendingMilestoneNotice(Base):
+    __tablename__ = "pending_milestone_notices"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    owner: Mapped[str] = mapped_column(String(128))
+    repo: Mapped[str] = mapped_column(String(128))
+    installation_id: Mapped[int] = mapped_column(BigInteger)
+    pr_number: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(8))
+    login: Mapped[str] = mapped_column(String(128))
+    count: Mapped[int] = mapped_column(Integer)
+    history_pending: Mapped[bool] = mapped_column(Boolean)
+    body: Mapped[str | None] = mapped_column(Text)
+    post_started: Mapped[bool] = mapped_column(Boolean, default=False)
+    available_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)

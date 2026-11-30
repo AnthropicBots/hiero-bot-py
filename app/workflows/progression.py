@@ -21,6 +21,12 @@ from app.workflows.counters import (
     first_merge_time,
     merge_rank,
 )
+from app.workflows.milestone_notices import (
+    MILESTONE_PERMISSIONS,
+    deliver_milestone,
+    milestone_body,
+    queue_milestone,
+)
 from app.workflows.onboarding import BoundedLockRegistry, looks_like_bot
 
 log = get_logger("workflow.progression")
@@ -50,7 +56,7 @@ PERMISSION_ROLES = {
     "maintain": "maintainer",
     "admin": "admin",
 }
-MILESTONE_ROLES = frozenset({"contributor", "triager", "committer", "admin"})
+MILESTONE_ROLES = frozenset(PERMISSION_ROLES[permission] for permission in MILESTONE_PERMISSIONS)
 
 
 # Serialises the eligibility-notice check per (owner, repo, login).
@@ -78,15 +84,6 @@ def _months_since(start: datetime | None) -> int:
         start = start.replace(tzinfo=UTC)
     days = (datetime.now(UTC) - start).days
     return max(0, days // DAYS_PER_MONTH)
-
-
-MILESTONES = {
-    1: "🎊 **First merged PR** in this repo — welcome to the Hiero contributor community!",
-    5: "🌟 **5 merged PRs** — you're building real momentum!",
-    10: "🚀 **10 merged PRs** — you're officially a regular contributor!",
-    25: "💎 **25 merged PRs** — incredible dedication to the Hiero ecosystem!",
-    50: "🏆 **50 merged PRs** — one of our most committed contributors ever!",
-}
 
 
 class ProgressionWorkflow:
@@ -123,23 +120,19 @@ class ProgressionWorkflow:
 
         role = await self._repository_role(owner, repo, login, inst)
         current_role = role or "contributor"
-        live_count = ctx.get("contribution_milestone_count")
-        merge_count = live_count if live_count is not None else stats["merged_prs"]
-        stored = stats.get("source") == "stored"
-        can_evaluate_milestone = live_count is not None or stored or (
-            getattr(ctx.get("account"), "id", None) is None and not stats.get("partial")
-        )
-        if live_count is None and stored and user_id is not None:
-            merge_count = await merge_rank(db, owner, repo, user_id, pr_number, datetime.fromisoformat(pr["merged_at"]))
-        if (cfg.celebrate_milestones and can_evaluate_milestone and role in MILESTONE_ROLES
-                and merge_count in cfg.milestone_thresholds):
-            if ctx.get("contribution_history_pending"):
-                count_label = "merged PR" if merge_count == 1 else "merged PRs"
-                msg = f"🎉 **{merge_count} {count_label} recorded** so far. Historical contributions are still importing."
-            else:
-                msg = MILESTONES.get(merge_count, f"🎉 **{merge_count} merged PRs** in this repository!")
-            await self._gh.post_comment(owner, repo, pr_number,
-                                        f"@{login} {msg}", inst)
+        if not ctx.get("milestone_queued") and cfg.celebrate_milestones and role in MILESTONE_ROLES:
+            merge_count = stats["merged_prs"]
+            stored = stats.get("source") == "stored"
+            counts_complete = stored or (getattr(ctx.get("account"), "id", None) is None and not stats.get("partial"))
+            if stored and user_id is not None:
+                merge_count = await merge_rank(db, owner, repo, user_id, pr_number, datetime.fromisoformat(pr["merged_at"]))
+            if counts_complete and merge_count in cfg.milestone_thresholds:
+                notice_id = queue_milestone(
+                    db, owner, repo, inst, pr_number, "merge", login, merge_count, False,
+                    body=milestone_body("merge", merge_count, False, login),
+                )
+                await db.commit()
+                await deliver_milestone(db, self._gh, notice_id)
 
         # Recommend next issues
         if cfg.recommend_issues_after_merge:
@@ -186,30 +179,6 @@ class ProgressionWorkflow:
                 metadata={**stats, "current_role": current_role, "eligible_for": eligible_for},
             )
             await db.commit()
-
-    async def handle_submitted_review(self, ctx: dict, payload: dict) -> None:
-        cfg = ctx["config"].workflows.progression
-        count = ctx.get("contribution_milestone_count")
-        if not cfg.enabled or not cfg.celebrate_milestones or count not in cfg.milestone_thresholds:
-            return
-
-        login = ((payload.get("review") or {}).get("user") or {}).get("login")
-        if not login:
-            return
-
-        owner, repo, inst = ctx["owner"], ctx["repo"], ctx["installation_id"]
-        role = await self._repository_role(owner, repo, login, inst)
-        if role in MILESTONE_ROLES:
-            if ctx.get("contribution_history_pending"):
-                count_label = "PR review" if count == 1 else "distinct PR reviews"
-                message = f"**{count} {count_label} recorded** so far. Historical contributions are still importing."
-            else:
-                milestone = "First distinct PR reviewed" if count == 1 else f"{count} distinct PRs reviewed"
-                message = f"**{milestone}** in this repository!"
-            await self._gh.post_comment(
-                owner, repo, payload["pull_request"]["number"],
-                f"🎉 @{login} — {message}", inst,
-            )
 
     async def check_and_report(self, ctx: dict, payload: dict) -> None:
         cfg = ctx["config"].workflows.progression

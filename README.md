@@ -177,6 +177,10 @@ and failed role lookups do not trigger celebrations. Custom GitHub roles
 use their base permission. `/check-eligibility` checks the current role and
 asks the user to retry if it cannot verify the role.
 
+Milestone comments are queued in the database with the live contribution.
+When the scheduler is enabled, it retries an unsuccessful delivery and
+checks for the bot's original comment before posting again.
+
 ### Docker
 
 ```bash

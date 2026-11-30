@@ -9,12 +9,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.config.schema import RepoConfig
-from app.db.models import Account, AccountRepo
+from app.db.models import Account, AccountRepo, PendingMilestoneNotice
 from app.github.webhooks import WebhookRouter
+from app.utils.settings import settings
 from app.workflows.counters import contribution_counts
+from app.workflows.milestone_notices import retry_milestone_notices
 
 
 def make_request(headers: dict, json_body: dict, body: bytes = b""):
@@ -200,6 +203,68 @@ async def test_live_merge_during_backfill_uses_recorded_rank(db):
     gh.post_comment.assert_awaited_once()
     assert "1 merged PR recorded" in gh.post_comment.await_args.args[3]
     assert "Historical contributions are still importing." in gh.post_comment.await_args.args[3]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event, prior_comment_landed", [
+    ("pull_request_review", False),
+    ("pull_request_review", True),
+    ("pull_request", False),
+    ("pull_request", True),
+])
+async def test_milestone_comment_retries_without_recounting(db, monkeypatch, event, prior_comment_landed):
+    monkeypatch.setattr(settings, "github_app_id", "1234")
+    config = RepoConfig(repo="hiero/sdk")
+    config.workflows.progression.milestone_thresholds = [1]
+    config.workflows.progression.recommend_issues_after_merge = False
+    router, gh, loader = make_router(config=config)
+    gh.get_collaborator_role = AsyncMock(return_value="read")
+    gh.post_comment = AsyncMock(side_effect=[TimeoutError("GitHub reply did not arrive"), None])
+    account = Account(github_installation_id=7, github_account_id=23, org_login="hiero", account_type="Organization")
+    db.add(account)
+    await db.flush()
+    db.add(AccountRepo(account_id=account.id, repo_name="sdk", contribution_backfill_page=0))
+    await db.commit()
+
+    reviewer = {"login": "Alice", "id": 101}
+    is_review = event == "pull_request_review"
+    body = {
+        "action": "submitted" if is_review else "closed",
+        "repository": {"owner": {"login": "hiero"}, "name": "sdk"},
+        "installation": {"id": 7},
+        "pull_request": {
+            "number": 42, "user": reviewer, "merged": True, "merged_at": "2026-10-06T16:00:00Z",
+        },
+        "review": {"user": reviewer},
+    }
+    for delivery in ("first-delivery", "duplicate-contribution"):
+        request = make_request({"X-GitHub-Event": event, "X-GitHub-Delivery": delivery}, body)
+        assert await router.handle(request, db) == {"ok": True}
+
+    notices = (await db.scalars(select(PendingMilestoneNotice))).all()
+    assert len(notices) == 1 and notices[0].post_started
+    count = await contribution_counts(db, "hiero", "sdk", 101)
+    assert count == ((0, 1) if is_review else (1, 0))
+    first_body = gh.post_comment.await_args.args[3]
+    assert first_body.endswith(f"<!-- hiero-bot:milestone:{notices[0].id} -->")
+    gh.post_comment.assert_awaited_once()
+    gh.paginate = AsyncMock(return_value=[{
+        "body": first_body,
+        "user": {"type": "Bot"},
+        "performed_via_github_app": {"id": 1234 if prior_comment_landed else 9999},
+    }])
+    # The retry worker can recover via a fresh DB session after a restart.
+    await db.execute(update(PendingMilestoneNotice).values(available_at=datetime.now(UTC) - timedelta(seconds=1)))
+    await db.commit()
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+    await retry_milestone_notices(gh, loader, sessions)
+    await retry_milestone_notices(gh, loader, sessions)
+
+    gh.paginate.assert_awaited_once_with("/repos/hiero/sdk/issues/42/comments", 7, require_complete=True)
+    assert gh.post_comment.await_count == (1 if prior_comment_landed else 2)
+    assert gh.post_comment.await_args.args[3] == first_body
+    assert (await db.scalars(select(PendingMilestoneNotice))).all() == []
+    assert await contribution_counts(db, "hiero", "sdk", 101) == count
 
 
 @pytest.mark.asyncio
