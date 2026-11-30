@@ -1,9 +1,12 @@
+import asyncio
 from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.engine import URL
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.db.database import Base
 from app.db.models import Account, AccountRepo
 from app.workflows import contribution_backfill
 from app.workflows.counters import (
@@ -53,6 +56,37 @@ async def test_contribution_event_counts_only_merged_and_submitted(db):
     )
     assert await contribution_counts(db, "org", "repo", 101) == (1, 0)
     assert await contribution_counts(db, "org", "repo", 102) == (0, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event", ["pull_request", "pull_request_review"])
+async def test_first_webhook_after_backfill_is_recorded_once(db, event):
+    pull = {
+        "number": 42,
+        "user": {"login": "Alice", "id": 101},
+        "merged": True,
+        "merged_at": MERGED_AT.isoformat(),
+    }
+    review = {"user": {"login": "Alice", "id": 101}}
+
+    if event == "pull_request":
+        await record_merge(db, "org", "repo", 42, 101, MERGED_AT)
+        payload = {"action": "closed", "pull_request": pull}
+    else:
+        await record_review(db, "org", "repo", 42, 101)
+        payload = {
+            "action": "submitted",
+            "pull_request": pull,
+            "review": review,
+        }
+
+    assert await record_contribution_event(db, "org", "repo", event, payload)
+    assert not await record_contribution_event(db, "org", "repo", event, payload)
+
+    if event == "pull_request":
+        assert await contribution_counts(db, "org", "repo", 101) == (1, 0)
+    else:
+        assert await contribution_counts(db, "org", "repo", 101) == (0, 1)
 
 
 @pytest.mark.asyncio
@@ -132,3 +166,74 @@ async def test_bot_merges_and_reviews_are_ignored(db, bot):
         {"action": "submitted", "pull_request": pull, "review": {"user": bot}},
     )
     assert await contribution_counts(db, "org", "repo", bot["id"]) == (0, 0)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_webhook_deliveries_claim_contribution_once(tmp_path):
+    database_url = URL.create(
+        "sqlite+aiosqlite",
+        database=str(tmp_path / "concurrent-webhook.db"),
+    )
+    engine = create_async_engine(
+        database_url,
+        connect_args={"timeout": 30},
+    )
+
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        factory = async_sessionmaker(
+            engine,
+            expire_on_commit=False,
+        )
+        ready = 0
+        both_ready = asyncio.Event()
+
+        pull = {
+            "number": 42,
+            "user": {"login": "Alice", "id": 101},
+            "merged": True,
+            "merged_at": MERGED_AT.isoformat(),
+        }
+        payload = {
+            "action": "closed",
+            "pull_request": pull,
+        }
+
+        async def deliver_webhook():
+            nonlocal ready
+
+            async with factory() as session:
+                ready += 1
+                if ready == 2:
+                    both_ready.set()
+
+                await both_ready.wait()
+
+                recorded = await record_contribution_event(
+                    session,
+                    "org",
+                    "repo",
+                    "pull_request",
+                    payload,
+                )
+                await session.commit()
+                return recorded
+
+        results = await asyncio.gather(
+            deliver_webhook(),
+            deliver_webhook(),
+        )
+
+        assert sorted(results) == [False, True]
+
+        async with factory() as session:
+            assert await contribution_counts(
+                session,
+                "org",
+                "repo",
+                101,
+            ) == (1, 0)
+    finally:
+        await engine.dispose()

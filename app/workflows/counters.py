@@ -20,33 +20,77 @@ def contributor_id(user: dict) -> int | None:
     return user_id
 
 
-async def _record(db: AsyncSession, model, **values: str | int | datetime) -> bool:
+async def _record(
+    db: AsyncSession,
+    model,
+    *,
+    from_webhook: bool = False,
+    **values: str | int | datetime | bool,
+) -> bool:
     dialect = db.get_bind().dialect.name
     if dialect not in {"postgresql", "sqlite"}:
         raise ValueError(f"Unsupported contribution-counter database: {dialect}")
+
     table = model.__table__
     statement = postgresql_insert(table) if dialect == "postgresql" else sqlite_insert(table)
-    inserted = await db.scalar(
-        statement.values(**values).on_conflict_do_nothing(
+    statement = statement.values(**values, webhook_seen=from_webhook)
+
+    if from_webhook:
+        statement = statement.on_conflict_do_update(
             index_elements=list(table.primary_key.columns),
-        ).returning(table.c.pr_number)
+            set_={"webhook_seen": True},
+            where=table.c.webhook_seen.is_(False),
+        )
+    else:
+        statement = statement.on_conflict_do_nothing(
+            index_elements=list(table.primary_key.columns),
+        )
+
+    recorded = await db.scalar(
+        statement.returning(table.c.pr_number)
     )
-    return inserted is not None
+    return recorded is not None
 
 
 async def record_merge(
-    db: AsyncSession, owner: str, repo: str, number: int, author_id: int, merged_at: datetime,
+    db: AsyncSession,
+    owner: str,
+    repo: str,
+    number: int,
+    author_id: int,
+    merged_at: datetime,
+    *,
+    from_webhook: bool = False,
 ) -> bool:
     return await _record(
-        db, CountedMerge, owner=owner.lower(), repo=repo.lower(),
-        pr_number=number, author_id=author_id, merged_at=merged_at,
+        db,
+        CountedMerge,
+        from_webhook=from_webhook,
+        owner=owner.lower(),
+        repo=repo.lower(),
+        pr_number=number,
+        author_id=author_id,
+        merged_at=merged_at,
     )
 
 
-async def record_review(db: AsyncSession, owner: str, repo: str, number: int, reviewer_id: int) -> bool:
+async def record_review(
+    db: AsyncSession,
+    owner: str,
+    repo: str,
+    number: int,
+    reviewer_id: int,
+    *,
+    from_webhook: bool = False,
+) -> bool:
     return await _record(
-        db, CountedReview, owner=owner.lower(), repo=repo.lower(),
-        pr_number=number, reviewer_id=reviewer_id,
+        db,
+        CountedReview,
+        from_webhook=from_webhook,
+        owner=owner.lower(),
+        repo=repo.lower(),
+        pr_number=number,
+        reviewer_id=reviewer_id,
     )
 
 
@@ -62,12 +106,22 @@ async def record_contribution_event(
     if (event, action) == ("pull_request", "closed") and pr.get("merged") is True:
         author_id = contributor_id(pr.get("user") or {})
         if author_id is not None and pr.get("merged_at"):
-            return await record_merge(db, owner, repo, number, author_id, datetime.fromisoformat(pr["merged_at"]))
+            return await record_merge(
+                db,
+                owner,
+                repo,
+                number,
+                author_id,
+                datetime.fromisoformat(pr["merged_at"]),
+                from_webhook=True,
+            )
     elif (event, action) == ("pull_request_review", "submitted"):
         review = payload.get("review") or {}
         reviewer_id = contributor_id(review.get("user") or {})
         if reviewer_id is not None:
-            return await record_review(db, owner, repo, number, reviewer_id)
+            return await record_review(
+                db, owner, repo, number, reviewer_id, from_webhook=True,
+            )
     return False
 
 

@@ -338,6 +338,9 @@ class CountedMerge(Base):
     pr_number: Mapped[int] = mapped_column(Integer, primary_key=True)
     author_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     merged_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    webhook_seen: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False,
+    )
 
     __table_args__ = (Index("ix_counted_merge_author", "owner", "repo", "author_id"),)
 
@@ -349,6 +352,9 @@ class CountedReview(Base):
     repo: Mapped[str] = mapped_column(String(128), primary_key=True)
     pr_number: Mapped[int] = mapped_column(Integer, primary_key=True)
     reviewer_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    webhook_seen: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False,
+    )
 
     __table_args__ = (Index("ix_counted_review_reviewer", "owner", "repo", "reviewer_id"),)
 

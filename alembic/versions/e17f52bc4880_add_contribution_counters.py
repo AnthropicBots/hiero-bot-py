@@ -25,6 +25,7 @@ def upgrade() -> None:
         sa.Column("pr_number", sa.Integer(), primary_key=True),
         sa.Column("author_id", sa.BigInteger(), nullable=False),
         sa.Column("merged_at", sa.DateTime(), nullable=False),
+        sa.Column("webhook_seen", sa.Boolean(), server_default=sa.false(), nullable=False),
     )
     op.create_index("ix_counted_merge_author", "counted_merges", ["owner", "repo", "author_id"])
     op.create_table(
@@ -33,6 +34,7 @@ def upgrade() -> None:
         sa.Column("repo", sa.String(128), primary_key=True),
         sa.Column("pr_number", sa.Integer(), primary_key=True),
         sa.Column("reviewer_id", sa.BigInteger(), primary_key=True),
+        sa.Column("webhook_seen", sa.Boolean(), server_default=sa.false(), nullable=False),
     )
     op.create_index("ix_counted_review_reviewer", "counted_reviews", ["owner", "repo", "reviewer_id"])
 
