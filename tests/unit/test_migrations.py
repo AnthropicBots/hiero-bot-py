@@ -1,0 +1,88 @@
+# tests/unit/test_migrations.py
+
+import pytest
+from alembic.script import ScriptDirectory
+from sqlalchemy import inspect, text
+from sqlalchemy.ext.asyncio import create_async_engine
+
+import app.db.models  # noqa: F401
+from alembic import command
+from app.db.database import Base, init_db, make_alembic_config
+
+
+def _check_sync(connection, cfg) -> None:
+    cfg.attributes["connection"] = connection
+    command.check(cfg)
+
+
+async def test_alembic_upgrade_head_and_models_in_sync(tmp_path):
+    """Ensure clean migration from scratch creates every model table with zero drift."""
+    db_path = tmp_path / "migrated.db"
+    url = f"sqlite+aiosqlite:///{db_path}"
+    test_engine = create_async_engine(url, future=True)
+    try:
+        await init_db(target_engine=test_engine)
+
+        cfg = make_alembic_config(url)
+        async with test_engine.connect() as conn:
+            await conn.run_sync(_check_sync, cfg)
+
+            def _inspect_schema(sync_conn):
+                inspector = inspect(sync_conn)
+                tables = set(inspector.get_table_names())
+                assert "alembic_version" in tables
+                assert set(Base.metadata.tables).issubset(tables)
+
+            await conn.run_sync(_inspect_schema)
+    finally:
+        await test_engine.dispose()
+
+
+async def test_init_db_is_idempotent_at_head(tmp_path):
+    """Repeated startup calls via init_db() remain safe once already at Alembic head."""
+    db_path = tmp_path / "idempotent.db"
+    test_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}", future=True)
+    try:
+        await init_db(target_engine=test_engine)
+        await init_db(target_engine=test_engine)
+    finally:
+        await test_engine.dispose()
+
+
+async def test_legacy_create_all_db_matching_schema_stamps_head(tmp_path):
+    """Existing unversioned DB matching current models stamps to head cleanly."""
+    db_path = tmp_path / "legacy_ok.db"
+    url = f"sqlite+aiosqlite:///{db_path}"
+    test_engine = create_async_engine(url, future=True)
+    try:
+        async with test_engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        await init_db(target_engine=test_engine)
+
+        cfg = make_alembic_config(url)
+        async with test_engine.connect() as conn:
+            await conn.run_sync(_check_sync, cfg)
+    finally:
+        await test_engine.dispose()
+
+
+async def test_legacy_unversioned_db_with_drift_raises_explicit_error(tmp_path):
+    """Existing unversioned DB with incomplete schema fails loudly rather than stamping blindly."""
+    db_path = tmp_path / "legacy_drift.db"
+    test_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}", future=True)
+    try:
+        async with test_engine.begin() as conn:
+            await conn.execute(text("CREATE TABLE accounts (id INTEGER PRIMARY KEY)"))
+
+        with pytest.raises(RuntimeError, match="Unversioned database schema differs"):
+            await init_db(target_engine=test_engine)
+    finally:
+        await test_engine.dispose()
+
+
+def test_alembic_history_has_single_head():
+    """Verify migration graph has a single linear head without unmerged branches."""
+    script = ScriptDirectory.from_config(make_alembic_config())
+    heads = script.get_heads()
+    assert len(heads) == 1

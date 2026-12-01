@@ -130,7 +130,20 @@ The bot will remain **inactive** until this configuration file exists.
 
 ## 7. Run the Bot
 
-Start the development server:
+Run database migrations before starting the development server:
+
+```bash
+alembic upgrade head
+uvicorn app.main:app --reload
+```
+
+When changing SQLAlchemy models in `app/db/models.py`, generate a migration and verify models match the migration head:
+
+```bash
+alembic revision --autogenerate -m "describe change"
+alembic upgrade head
+alembic check
+```
 
 ```bash
 uvicorn app.main:app --reload
@@ -247,6 +260,6 @@ Verify the following environment variables:
 
 ### Database issues
 
-The default SQLite database is created automatically.
+The default SQLite database is created and migrated to the latest Alembic head on startup (`alembic upgrade head`).
 
 If using PostgreSQL, verify that `DATABASE_URL` points to a running database and is correctly configured.
