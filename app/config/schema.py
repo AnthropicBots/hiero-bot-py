@@ -6,6 +6,7 @@ from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.messaging.renderer import default_template
 from app.utils.logger import get_logger
 from app.utils.safe_regex import validate_pattern
 
@@ -246,6 +247,35 @@ class DifficultyLabels(BaseModel):
 
 
 # Root Workflow Configuration
+class MessagesConfig(BaseModel):
+    welcome: str = Field(default_factory=lambda: default_template("welcome"))
+    assign_confirmed: str = Field(default_factory=lambda: default_template("assign_confirmed"))
+    assign_denied: str = Field(default_factory=lambda: default_template("assign_denied"))
+    unassigned: str = Field(default_factory=lambda: default_template("unassigned"))
+    quality_report: str = Field(default_factory=lambda: default_template("quality_report"))
+    reviewer_recommended: str = Field(
+        default_factory=lambda: default_template("reviewer_recommended")
+    )
+    pr_health: str = Field(default_factory=lambda: default_template("pr_health"))
+    issue_stale: str = Field(default_factory=lambda: default_template("issue_stale"))
+    issue_closed_stale: str = Field(
+        default_factory=lambda: default_template("issue_closed_stale")
+    )
+    issue_unassigned_inactive: str = Field(
+        default_factory=lambda: default_template("issue_unassigned_inactive")
+    )
+    issue_escalated: str = Field(default_factory=lambda: default_template("issue_escalated"))
+    milestone: str = Field(default_factory=lambda: default_template("milestone"))
+    eligibility_notice: str = Field(
+        default_factory=lambda: default_template("eligibility_notice")
+    )
+    progression_report: str = Field(
+        default_factory=lambda: default_template("progression_report")
+    )
+    help_intro: str = Field(default_factory=lambda: default_template("help_intro"))
+
+
+# Root Workflow Configuration
 class WorkflowsConfig(BaseModel):
     onboarding: OnboardingConfig = Field(default_factory=OnboardingConfig)
     pull_request: PullRequestConfig = Field(default_factory=PullRequestConfig)
@@ -264,6 +294,7 @@ class RepoConfig(BaseModel):
     teams: TeamsConfig = Field(default_factory=TeamsConfig)
     branding: BrandingConfig = Field(default_factory=BrandingConfig)
     labels: LabelsConfig = Field(default_factory=LabelsConfig)
+    messages: MessagesConfig = Field(default_factory=MessagesConfig)
 
     @property
     def stale_label(self) -> str:
