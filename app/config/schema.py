@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, get_args
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.utils.logger import get_logger
 from app.utils.safe_regex import validate_pattern
@@ -204,6 +204,25 @@ class PRHealthConfig(BaseModel):
         return {name: w / total for name, w in known.items()}
 
 
+class PrSizeBuckets(BaseModel):
+    s: int = Field(default=49, ge=0)
+    m: int = Field(default=199, ge=0)
+    l: int = Field(default=499, ge=0)
+
+    @model_validator(mode="after")
+    def _increasing_limits(self) -> PrSizeBuckets:
+        if not self.s < self.m < self.l:
+            raise ValueError("PR size bucket limits must increase from S to M to L")
+        return self
+
+
+class PrSizeConfig(BaseModel):
+    enabled: bool = False
+    measure: Literal["total"] = "total"
+    buckets: PrSizeBuckets = Field(default_factory=PrSizeBuckets)
+    ignore_paths: list[str] = Field(default_factory=list)
+
+
 # Reviewer Assignment
 class ReviewerAssignmentConfig(BaseModel):
     enabled: bool = False
@@ -252,6 +271,7 @@ class WorkflowsConfig(BaseModel):
     progression: ProgressionConfig = Field(default_factory=ProgressionConfig)
     issue_management: IssueManagementConfig = Field(default_factory=IssueManagementConfig)
     pr_health: PRHealthConfig = Field(default_factory=PRHealthConfig)
+    pr_size: PrSizeConfig = Field(default_factory=PrSizeConfig)
     reviewer_assignment: ReviewerAssignmentConfig = Field(
         default_factory=ReviewerAssignmentConfig
     )
