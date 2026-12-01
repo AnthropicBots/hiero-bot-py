@@ -636,6 +636,23 @@ def test_every_schema_field_has_a_runtime_reader():
     schema_only_fields = {
         "repo", "labels.size_s", "labels.size_m", "labels.size_l", "labels.size_xl",
         "labels.conflict", "labels.difficulty_beginner", "labels.difficulty_advanced",
+        # Reserved by #234 (`messages:` config block) until #235 migrates workflows onto MessageRenderer.
+        "messages",
+        "messages.welcome",
+        "messages.assign_confirmed",
+        "messages.assign_denied",
+        "messages.unassigned",
+        "messages.quality_report",
+        "messages.reviewer_recommended",
+        "messages.pr_health",
+        "messages.issue_stale",
+        "messages.issue_closed_stale",
+        "messages.issue_unassigned_inactive",
+        "messages.issue_escalated",
+        "messages.milestone",
+        "messages.eligibility_notice",
+        "messages.progression_report",
+        "messages.help_intro",
     }
     source_trees = {}
 

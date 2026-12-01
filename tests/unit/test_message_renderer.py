@@ -1,0 +1,130 @@
+# tests/unit/test_message_renderer.py
+
+import logging
+
+import pytest
+from jinja2.exceptions import UndefinedError
+
+from app.config.schema import MessagesConfig, RepoConfig, find_unknown_keys
+from app.messaging.renderer import (
+    MESSAGE_SPECS,
+    MessageRenderer,
+    allowed_placeholders,
+    append_marker,
+    render,
+)
+
+
+def test_messages_config_covers_all_specs_with_brand_neutral_defaults():
+    cfg = RepoConfig.model_validate({"repo": "acme/widget", "workflows": {}})
+    assert set(MessagesConfig.model_fields) == set(MESSAGE_SPECS)
+
+    for key, spec in MESSAGE_SPECS.items():
+        assert "hiero" not in spec.default.lower()
+        assert "<!--" not in spec.default
+        assert getattr(cfg.messages, key) == spec.default
+
+    assert find_unknown_keys(
+        {"repo": "acme/widget", "messages": {"welcome": "Hi @{{ login }}!"}},
+        RepoConfig,
+    ) == []
+    assert find_unknown_keys(
+        {"repo": "acme/widget", "messages": {"unknown_msg": "nope"}},
+        RepoConfig,
+    ) == ["messages.unknown_msg"]
+
+
+def test_render_uses_default_when_no_override_provided():
+    rendered = render(
+        "assign_confirmed",
+        login="alice",
+        issue_number=234,
+    )
+    assert rendered == "Assigned #234 to @alice."
+
+
+def test_render_applies_yaml_override_with_contract_placeholders():
+    cfg = RepoConfig.model_validate(
+        {
+            "repo": "acme/widget",
+            "messages": {
+                "welcome": "Hey @{{ login }}, welcome to {{ project_name }}!",
+            },
+        }
+    )
+    renderer = MessageRenderer(cfg.messages)
+    rendered = renderer.render("welcome", login="bob", project_name="Widget")
+    assert rendered == "Hey @bob, welcome to Widget!"
+
+
+def test_render_sandbox_blocks_dunder_attribute_access_and_falls_back(hiero_caplog):
+    malicious = "{{ ''.__class__.__mro__ }}"
+    with hiero_caplog.at_level(logging.WARNING, logger="hiero.messaging.renderer"):
+        rendered = render(
+            "assign_confirmed",
+            overrides={"assign_confirmed": malicious},
+            login="alice",
+            issue_number=7,
+        )
+
+    assert rendered == "Assigned #7 to @alice."
+    assert "Invalid override template for message 'assign_confirmed'" in hiero_caplog.text
+
+
+def test_render_falls_back_on_syntax_error_or_undeclared_variable(hiero_caplog):
+    with hiero_caplog.at_level(logging.WARNING, logger="hiero.messaging.renderer"):
+        bad_syntax = render(
+            "milestone",
+            overrides={"milestone": "Congrats @{{ login "},
+            login="alice",
+            kind="merged PRs",
+            count=5,
+        )
+        # `secret_token` is NOT in milestone placeholder contract, even if passed by caller.
+        undeclared_var = render(
+            "milestone",
+            overrides={"milestone": "Leak {{ secret_token }}"},
+            login="alice",
+            kind="merged PRs",
+            count=5,
+            secret_token="do-not-expose",
+        )
+
+    assert bad_syntax == "@alice reached 5 merged PRs in this repository!"
+    assert undeclared_var == "@alice reached 5 merged PRs in this repository!"
+    assert "do-not-expose" not in undeclared_var
+    assert hiero_caplog.text.count("Invalid override template for message 'milestone'") == 2
+
+
+def test_render_none_override_uses_default():
+    rendered = render(
+        "unassigned",
+        overrides={"unassigned": None},
+        login="carol",
+        issue_number=19,
+    )
+    assert rendered == "Removed @carol from #19."
+
+
+def test_unknown_key_and_missing_required_default_var_raise():
+    with pytest.raises(KeyError, match="Unknown message template key"):
+        render("does_not_exist")
+
+    with pytest.raises(UndefinedError):
+        render("assign_confirmed", login="alice")  # missing issue_number
+
+
+def test_placeholder_contract_and_core_managed_markers():
+    assert allowed_placeholders("pr_health") == frozenset(
+        {"score", "grade", "signals_table", "healthy"}
+    )
+    body = render(
+        "pr_health",
+        score=88,
+        grade="healthy",
+        signals_table="| Tests | Pass |",
+        healthy=True,
+    )
+    assert "<!--" not in body
+    marked = append_marker(body, "<!-- hiero-bot:pr-health -->")
+    assert marked.endswith("\n\n<!-- hiero-bot:pr-health -->")
