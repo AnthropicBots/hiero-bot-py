@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from alembic.autogenerate import compare_metadata
+from alembic.command import stamp, upgrade
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from sqlalchemy import event, inspect
@@ -17,7 +18,6 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import DeclarativeBase
 
-from alembic import command
 from app.utils.settings import settings
 
 _is_sqlite = "sqlite" in settings.database_url
@@ -82,9 +82,9 @@ def _upgrade_head(connection: Connection, cfg: Config) -> None:
                 "Unversioned database schema differs from current models; "
                 "reconcile schema and run 'alembic stamp head' manually."
             )
-        command.stamp(cfg, "head")
+        stamp(cfg, "head")
         return
-    command.upgrade(cfg, "head")
+    upgrade(cfg, "head")
 
 
 async def init_db(target_engine: AsyncEngine = engine) -> None:
