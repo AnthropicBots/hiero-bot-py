@@ -98,12 +98,17 @@ class QualityGatesConfig(BaseModel):
 
 
 # Pull Request Configuration
+class ConflictLabelConfig(BaseModel):
+    enabled: bool = False
+
+
 class PullRequestConfig(BaseModel):
     enabled: bool = True
     ai_review: AIReviewConfig = Field(default_factory=AIReviewConfig)
     quality_gates: QualityGatesConfig = Field(default_factory=QualityGatesConfig)
     auto_label: bool = True
     reviewer_recommendation: bool = True  # NEW
+    conflict_label: ConflictLabelConfig = Field(default_factory=ConflictLabelConfig)
 
 
 # Progression
