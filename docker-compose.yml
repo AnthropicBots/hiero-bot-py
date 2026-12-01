@@ -6,6 +6,7 @@ services:
     restart: unless-stopped
     ports:
       - "8000:8000"
+    command: ["sh", "-c", "python -m alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
     env_file:
       - .env
     environment:
