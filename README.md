@@ -229,6 +229,12 @@ Use the `branding` and `labels` sections to set the welcome name, workflow label
 
 **Defaults.** Once a config file exists, onboarding, PR quality gates, PR health scoring and contributor progression are on unless you set `enabled: false`. **Issue management (stale scan, auto-close, auto-unassign) and reviewer assignment are off** and must be enabled explicitly, for example `workflows.issue_management.enabled: true`.
 
+### PR size labels
+
+Set `workflows.pr_size.enabled: true` to label non-draft PRs when they open, reopen, become ready for review, or receive new commits. Size is additions plus deletions. The default ranges are S (0–49 lines), M (50–199), L (200–499), and XL (500 or more). Set the inclusive upper bounds under `workflows.pr_size.buckets` and use `ignore_paths` for case-sensitive globs against repository-relative paths such as `docs/**`.
+
+The bot uses the four `labels.size_*` names. Create them in GitHub before enabling the workflow. If the target label is missing, the bot logs that and preserves the existing labels.
+
 ### Issue lifecycle
 
 The issue-management workflow is configured per repository under `workflows.issue_management` in `.github/hiero-bot.yml`; the day counts in the template are examples, not policy.
