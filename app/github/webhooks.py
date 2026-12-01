@@ -23,6 +23,7 @@ from app.github.client import GitHubClient
 from app.github.replay_guard import is_replay, release_delivery
 from app.utils.logger import get_logger
 from app.utils.settings import settings
+from app.workflows.conflict_label import ConflictLabelWorkflow
 from app.workflows.counters import (
     contributor_id,
     lock_contribution_repository,
@@ -253,6 +254,7 @@ class WebhookRouter:
                         await self._handle_slash_command(body, payload, ctx)
 
             elif event == "push":
+                await ConflictLabelWorkflow(self._gh).handle_push(ctx, payload)
                 log.debug("Processed push event for %s/%s", owner, repo)
 
             else:
@@ -315,6 +317,13 @@ class WebhookRouter:
 
             # PR health scoring is available to all accounts (free feature).
             await self._run_step("health scoring", wf_health.score_pr(ctx, payload), ctx)
+
+            if not pr.get("draft"):
+                await self._run_step(
+                    "conflict labeling",
+                    ConflictLabelWorkflow(self._gh).handle_pr_event(ctx, payload, action),
+                    ctx,
+                )
 
         elif action == "closed" and pr.get("merged"):
             await wf_prog.handle_merged_pr(ctx, payload)
