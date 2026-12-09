@@ -120,7 +120,8 @@ class ProgressionWorkflow:
 
         role = await self._repository_role(owner, repo, login, inst)
         current_role = role
-        if not ctx.get("milestone_queued") and cfg.celebrate_milestones and role in MILESTONE_ROLES:
+        if (cfg.milestones is None and not ctx.get("milestone_queued")
+                and cfg.celebrate_milestones and role in MILESTONE_ROLES):
             merge_count = stats["merged_prs"]
             stored = stats.get("source") == "stored"
             counts_complete = stored or (getattr(ctx.get("account"), "id", None) is None and not stats.get("partial"))

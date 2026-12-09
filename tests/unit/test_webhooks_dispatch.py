@@ -13,10 +13,10 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.config.schema import RepoConfig
-from app.db.models import Account, AccountRepo, PendingMilestoneNotice
+from app.db.models import Account, AccountRepo, MilestoneAward, PendingMilestoneNotice
 from app.github.webhooks import WebhookRouter
 from app.utils.settings import settings
-from app.workflows.counters import contribution_counts
+from app.workflows.counters import contribution_counts, record_merge
 from app.workflows.milestone_notices import retry_milestone_notices
 
 
@@ -206,6 +206,57 @@ async def test_live_merge_during_backfill_uses_recorded_rank(db):
 
 
 @pytest.mark.asyncio
+async def test_configured_merge_milestones_wait_for_backfill_and_fire_once_at_crossings(db):
+    config = RepoConfig.model_validate({"repo": "hiero/sdk", "workflows": {"progression": {"milestones": [
+        {"at": 4, "message": "Milestone four for @{author}: {merged_prs} merged pull requests"},
+        {"at": 1, "message": "Historical"},
+        {"at": 3, "message": "Milestone three for @{author}: {merged_prs} merged pull requests"},
+    ]}}})
+    router, gh, loader = make_router(config=config)
+    router._dispatch = AsyncMock()
+    gh.get_collaborator_role = AsyncMock(return_value="none")
+    gh.post_comment = AsyncMock()
+    account = Account(github_installation_id=7, github_account_id=23, org_login="hiero", account_type="Organization")
+    db.add(account)
+    await db.flush()
+    baseline = datetime(2026, 10, 6, tzinfo=UTC)
+    repo = AccountRepo(account_id=account.id, repo_name="sdk", contribution_backfill_page=2, milestone_baseline_at=baseline)
+    db.add(repo)
+    await db.commit()
+
+    def send_merge(number, login="Alice"):
+        request = make_request({"X-GitHub-Event": "pull_request"}, {
+            "action": "closed",
+            "repository": {"owner": {"login": "hiero"}, "name": "sdk"},
+            "installation": {"id": 7},
+            "pull_request": {"number": number, "merged": True, "merged_at": "2026-10-07T00:00:00Z",
+                             "user": {"id": 101, "login": login}},
+        })
+        return router.handle(request, db)
+
+    await send_merge(42)
+    gh.post_comment.assert_not_awaited()
+    assert len((await db.scalars(select(PendingMilestoneNotice))).all()) == 1
+
+    await record_merge(db, "hiero", "sdk", 1, 101, baseline - timedelta(days=1))
+    await record_merge(db, "hiero", "sdk", 2, 101, baseline - timedelta(hours=1))
+    await record_merge(db, "hiero", "sdk", 41, 101, baseline + timedelta(hours=1))
+    repo.contribution_backfill_page = 0
+    await db.execute(update(PendingMilestoneNotice).values(available_at=datetime.now(UTC) - timedelta(seconds=1)))
+    await db.commit()
+    await retry_milestone_notices(gh, loader, async_sessionmaker(db.bind, expire_on_commit=False))
+    bodies = [call.args[3].split("\n\n")[0] for call in gh.post_comment.await_args_list]
+    assert bodies == ["Milestone three for @Alice: 4 merged pull requests",
+                      "Milestone four for @Alice: 4 merged pull requests"]
+    assert list(await db.scalars(select(MilestoneAward.threshold).order_by(MilestoneAward.threshold))) == [3, 4]
+
+    await send_merge(42)
+    await send_merge(43, login="AliceRenamed")
+    assert gh.post_comment.await_count == 2
+    assert not (await db.scalars(select(PendingMilestoneNotice))).all()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("event, prior_comment_landed", [
     ("pull_request_review", False),
     ("pull_request_review", True),
@@ -223,7 +274,8 @@ async def test_milestone_comment_retries_without_recounting(db, monkeypatch, eve
     account = Account(github_installation_id=7, github_account_id=23, org_login="hiero", account_type="Organization")
     db.add(account)
     await db.flush()
-    db.add(AccountRepo(account_id=account.id, repo_name="sdk", contribution_backfill_page=0))
+    db.add(AccountRepo(account_id=account.id, repo_name="sdk", contribution_backfill_page=0,
+                       milestone_baseline_at=datetime(2026, 10, 1, tzinfo=UTC)))
     await db.commit()
 
     reviewer = {"login": "Alice", "id": 101}

@@ -6,11 +6,20 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config.loader import ConfigInvalid, ConfigLoader
-from app.db.models import PendingMilestoneNotice
+from app.config.schema import ProgressionConfig
+from app.db.models import (
+    Account,
+    AccountRepo,
+    CountedMerge,
+    MilestoneAward,
+    PendingMilestoneNotice,
+)
 from app.github.client import GitHubClient
 from app.utils.logger import get_logger
 from app.workflows.issuemanagement import _is_own_comment
@@ -47,29 +56,95 @@ def milestone_body(kind: str, count: int, history_pending: bool, login: str) -> 
 def queue_milestone(
     db: AsyncSession, owner: str, repo: str, installation_id: int, number: int,
     kind: str, login: str, count: int, history_pending: bool, *, body: str | None = None,
+    author_id: int | None = None,
 ) -> str:
     notice_id = uuid4().hex
     db.add(PendingMilestoneNotice(
         id=notice_id, owner=owner, repo=repo, installation_id=installation_id,
-        pr_number=number, kind=kind, login=login, count=count, history_pending=history_pending,
+        pr_number=number, kind=kind, login=login, author_id=author_id, count=count, history_pending=history_pending,
         body=body, available_at=datetime.now(UTC),
     ))
     return notice_id
 
 
-async def _qualify(
-    gh: GitHubClient, loader: ConfigLoader, notice: PendingMilestoneNotice,
-) -> str | None:
-    try:
-        async with asyncio.timeout(_ATTEMPT_TIMEOUT):
-            config = await loader.load(notice.owner, notice.repo, notice.installation_id)
-    except ConfigInvalid:
-        return None
-    if config is None:
-        return None
+async def _claim_thresholds(
+    db: AsyncSession, notice: PendingMilestoneNotice, thresholds: list[int],
+) -> set[int]:
+    if not thresholds:
+        return set()
+    dialect = db.get_bind().dialect.name
+    if dialect not in {"postgresql", "sqlite"}:
+        raise ValueError(f"Unsupported milestone database: {dialect}")
+    insert = postgresql_insert if dialect == "postgresql" else sqlite_insert
+    claim = insert(MilestoneAward).values([
+        {"owner": notice.owner.lower(), "repo": notice.repo.lower(), "author_id": notice.author_id, "threshold": at}
+        for at in thresholds
+    ]).on_conflict_do_nothing().returning(MilestoneAward.threshold)
+    return set(await db.scalars(claim))
 
-    cfg = config.workflows.progression
-    if not cfg.enabled or not cfg.celebrate_milestones or notice.count not in cfg.milestone_thresholds:
+
+async def _expand_crossings(
+    db: AsyncSession, notice: PendingMilestoneNotice, lease: datetime, cfg: ProgressionConfig,
+) -> list[str]:
+    # Use the same repository row lock as the counter and backfill transactions.
+    repo = await db.scalar(
+        select(AccountRepo).join(Account, Account.id == AccountRepo.account_id)
+        .where(Account.github_installation_id == notice.installation_id,
+               func.lower(AccountRepo.repo_name) == notice.repo.lower())
+        .with_for_update(of=AccountRepo)
+    )
+    if repo is not None and repo.contribution_backfill_page > 0:
+        await db.rollback()
+        return []  # The existing lease schedules another attempt after the history import.
+
+    # Consume the candidate and reserve the resulting notices in one transaction.
+    claimed = await db.scalar(
+        delete(PendingMilestoneNotice).where(
+            PendingMilestoneNotice.id == notice.id, PendingMilestoneNotice.available_at == lease,
+        ).returning(PendingMilestoneNotice.id)
+    )
+    if claimed is None or repo is None:
+        await db.commit()
+        return []
+
+    baseline = repo.milestone_baseline_at or repo.created_at
+    author_merges = (
+        CountedMerge.owner == notice.owner.lower(), CountedMerge.repo == notice.repo.lower(),
+        CountedMerge.author_id == notice.author_id,
+    )
+    event_time = await db.scalar(select(CountedMerge.merged_at).where(
+        *author_merges, CountedMerge.pr_number == notice.pr_number,
+    ))
+    if event_time is None or event_time < baseline:
+        await db.commit()
+        return []
+
+    count, historical = (await db.execute(select(
+        func.count(), func.count().filter(CountedMerge.merged_at < baseline),
+    ).select_from(CountedMerge).where(*author_merges))).one()
+    templates = (
+        {milestone.at: milestone.message for milestone in cfg.milestones}
+        if cfg.milestones is not None else dict.fromkeys(cfg.milestone_thresholds)
+    )
+    due = sorted(at for at in templates if historical < at <= count)
+    reserved = await _claim_thresholds(db, notice, due)
+    notices = [queue_milestone(
+        db, notice.owner, notice.repo, notice.installation_id, notice.pr_number, "crossing", notice.login,
+        at, False, body=(templates[at] or "🎉 @{author} — **{merged_prs} merged PRs** in this repository!")
+        .format(author=notice.login, merged_prs=count),
+    ) for at in due if at in reserved]
+    await db.commit()
+    return notices
+
+
+async def _qualify(
+    gh: GitHubClient, cfg: ProgressionConfig, notice: PendingMilestoneNotice,
+) -> str | None:
+    thresholds = cfg.milestone_thresholds
+    if notice.kind == "crossing" and cfg.milestones is not None:
+        thresholds = [milestone.at for milestone in cfg.milestones]
+
+    if notice.count not in thresholds:
         return None
 
     try:
@@ -78,6 +153,8 @@ async def _qualify(
                 notice.owner, notice.repo, notice.login, notice.installation_id
             )
     except Exception as exc:
+        if notice.kind == "crossing":
+            raise
         log.warning(
             "Could not verify milestone eligibility for @%s in %s/%s; skipping notice: %s",
             notice.login,
@@ -99,6 +176,8 @@ async def _qualify(
     if role not in MILESTONE_PERMISSIONS:
         return None
 
+    if notice.kind == "crossing":
+        return notice.body
     return milestone_body(notice.kind, notice.count, notice.history_pending, notice.login)
 
 
@@ -122,16 +201,34 @@ async def deliver_milestone(
     marker = f"<!-- hiero-bot:milestone:{notice_id} -->"
     try:
         body = notice.body
-        if body is None:
+        if body is None or (notice.kind == "crossing" and not post_started):
             if loader is None:
                 raise ValueError("A config loader is required for an unqualified notice")
-            body = await _qualify(gh, loader, notice)
+            try:
+                async with asyncio.timeout(_ATTEMPT_TIMEOUT):
+                    config = await loader.load(notice.owner, notice.repo, notice.installation_id)
+            except ConfigInvalid:
+                config = None
+            cfg = config.workflows.progression if config is not None else None
+            body = None
+            if cfg and cfg.enabled and cfg.celebrate_milestones:
+                if (notice.kind == "merge" and notice.author_id is not None
+                        and (cfg.milestones is not None or not notice.history_pending)):
+                    for crossing in await _expand_crossings(db, notice, lease, cfg):
+                        await deliver_milestone(db, gh, crossing, loader)
+                    return
+                body = await _qualify(gh, cfg, notice)
         if body is not None:
             if not post_started:
                 prepared = await db.scalar(
                     update(PendingMilestoneNotice).where(*claim).values(body=body, post_started=True)
                     .returning(PendingMilestoneNotice.id)
                 )
+                if (prepared is not None and notice.kind == "merge" and notice.author_id is not None
+                        and not await _claim_thresholds(db, notice, [notice.count])):
+                    await db.execute(delete(PendingMilestoneNotice).where(*claim))
+                    await db.commit()
+                    return
                 await db.commit()
                 if prepared is None:
                     return

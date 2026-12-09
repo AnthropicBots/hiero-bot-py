@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from string import Formatter
 from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, Field, field_validator
@@ -112,6 +113,21 @@ class PullRequestConfig(BaseModel):
 
 
 # Progression
+class MergeMilestone(BaseModel):
+    at: int = Field(gt=0)
+    message: str = Field(min_length=1)
+
+    @field_validator("message")
+    @classmethod
+    def validate_message(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Milestone messages cannot be blank")
+        for _, field, spec, conversion in Formatter().parse(value):
+            if field is not None and (field not in {"author", "merged_prs"} or spec or conversion):
+                raise ValueError("Use only the {author} and {merged_prs} milestone placeholders")
+        return value
+
+
 class ProgressionConfig(BaseModel):
     enabled: bool = True
     recommend_issues_after_merge: bool = True
@@ -135,6 +151,14 @@ class ProgressionConfig(BaseModel):
     milestone_thresholds: list[Annotated[int, Field(gt=0)]] = Field(
         default_factory=lambda: [1, 5, 10, 25, 50],
     )
+    milestones: list[MergeMilestone] | None = None
+
+    @field_validator("milestones")
+    @classmethod
+    def unique_milestones(cls, milestones: list[MergeMilestone] | None) -> list[MergeMilestone] | None:
+        if milestones is not None and len({entry.at for entry in milestones}) != len(milestones):
+            raise ValueError("Merge milestone thresholds must be unique")
+        return milestones
 
 
 # Issue Management
