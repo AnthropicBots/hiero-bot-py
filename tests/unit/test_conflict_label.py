@@ -341,3 +341,288 @@ async def test_webhook_router_dispatches_pr_and_push_to_conflict_workflow(mock_g
 
         mock_conflict.return_value.handle_pr_event.assert_awaited_once()
         mock_conflict.return_value.handle_push.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "mergeable, state, expected",
+    [
+        (None, "dirty", None),
+        (None, "behind", None),
+        (None, "blocked", None),
+        (None, "clean", None),
+        (None, "unstable", None),
+        (None, "unknown", None),
+        (None, "", None),
+        (False, "dirty", True),
+        (False, "blocked", True),
+        (True, "clean", False),
+        (True, "behind", False),
+        (True, "blocked", False),
+    ],
+)
+def test_classify_conflict_requires_explicit_boolean_mergeable(mergeable, state, expected):
+    from app.workflows.conflict_label import _classify_conflict
+
+    assert _classify_conflict({"mergeable": mergeable, "mergeable_state": state}) is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "state, initial_labels",
+    [
+        ("dirty", []),
+        ("behind", [{"name": "conflict"}]),
+        ("blocked", [{"name": "conflict"}]),
+    ],
+)
+async def test_null_mergeable_retries_and_skips_mutation_when_unresolved(
+    mock_gh, state, initial_labels
+):
+    ctx = _make_ctx()
+    wf = ConflictLabelWorkflow(mock_gh, retry_delays=(0.0, 0.0))
+    mock_gh.get_pull_request = AsyncMock(
+        return_value={
+            "number": 50,
+            "state": "open",
+            "draft": False,
+            "mergeable": None,
+            "mergeable_state": state,
+            "labels": initial_labels,
+        }
+    )
+
+    await wf.handle_pr_event(
+        ctx,
+        {
+            "pull_request": {
+                "number": 50,
+                "state": "open",
+                "draft": False,
+                "mergeable": None,
+                "mergeable_state": state,
+                "labels": initial_labels,
+            }
+        },
+        action="synchronize",
+    )
+
+    assert mock_gh.get_pull_request.await_count == 2
+    mock_gh.add_label.assert_not_awaited()
+    mock_gh.remove_label.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "initial_state, initial_labels, resolved_mergeable, resolved_state, expected_action",
+    [
+        ("behind", [], False, "dirty", "add"),
+        ("dirty", [{"name": "conflict"}], True, "clean", "remove"),
+    ],
+)
+async def test_null_mergeable_resolves_after_retry_to_explicit_boolean(
+    mock_gh,
+    initial_state,
+    initial_labels,
+    resolved_mergeable,
+    resolved_state,
+    expected_action,
+):
+    ctx = _make_ctx()
+    wf = ConflictLabelWorkflow(mock_gh, retry_delays=(0.0, 0.0))
+    mock_gh.get_pull_request = AsyncMock(
+        side_effect=[
+            {
+                "number": 51,
+                "state": "open",
+                "draft": False,
+                "mergeable": None,
+                "mergeable_state": initial_state,
+                "labels": initial_labels,
+            },
+            {
+                "number": 51,
+                "state": "open",
+                "draft": False,
+                "mergeable": resolved_mergeable,
+                "mergeable_state": resolved_state,
+                "labels": initial_labels,
+            },
+        ]
+    )
+
+    await wf.handle_pr_event(
+        ctx,
+        {
+            "pull_request": {
+                "number": 51,
+                "state": "open",
+                "draft": False,
+                "mergeable": None,
+                "mergeable_state": initial_state,
+                "labels": initial_labels,
+            }
+        },
+        action="opened",
+    )
+
+    assert mock_gh.get_pull_request.await_count == 2
+    if expected_action == "add":
+        mock_gh.add_label.assert_awaited_once_with(
+            "hiero", "bot", 51, "conflict", 42, create_if_missing=False
+        )
+        mock_gh.remove_label.assert_not_awaited()
+    else:
+        mock_gh.remove_label.assert_awaited_once_with("hiero", "bot", 51, "conflict", 42)
+        mock_gh.add_label.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_incomplete_pr_retry_response_does_not_mutate_labels(mock_gh):
+    ctx = _make_ctx()
+    wf = ConflictLabelWorkflow(mock_gh, retry_delays=(0.0, 0.0))
+    mock_gh.get_pull_request = AsyncMock(side_effect=[{}, None])
+
+    await wf.handle_pr_event(
+        ctx,
+        {
+            "pull_request": {
+                "number": 52,
+                "state": "open",
+                "draft": False,
+                "mergeable": None,
+                "mergeable_state": "unknown",
+                "labels": [{"name": "conflict"}],
+            }
+        },
+        action="opened",
+    )
+
+    assert mock_gh.get_pull_request.await_count == 2
+    mock_gh.add_label.assert_not_awaited()
+    mock_gh.remove_label.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_base_branch_push_isolates_per_pr_exceptions_and_logs(hiero_caplog, mock_gh):
+    import logging
+
+    ctx = _make_ctx()
+    wf = ConflictLabelWorkflow(mock_gh, retry_delays=(0.0,))
+    mock_gh.list_open_pull_requests = AsyncMock(
+        return_value=[
+            {"number": 60, "state": "open", "draft": False, "labels": []},
+            {"number": 61, "state": "open", "draft": False, "labels": []},
+            {"number": 62, "state": "open", "draft": False, "labels": [{"name": "conflict"}]},
+        ]
+    )
+    mock_gh.get_pull_request = AsyncMock(
+        side_effect=[
+            RuntimeError("upstream 500"),
+            {"number": 61, "state": "open", "draft": False, "mergeable": False, "mergeable_state": "dirty", "labels": []},
+            {"number": 62, "state": "open", "draft": False, "mergeable": True, "mergeable_state": "clean", "labels": [{"name": "conflict"}]},
+        ]
+    )
+
+    with hiero_caplog.at_level(logging.ERROR, logger="hiero.workflow.conflict_label"):
+        await wf.handle_push(ctx, {"ref": "refs/heads/main", "deleted": False})
+
+    assert mock_gh.get_pull_request.await_count == 3
+    mock_gh.add_label.assert_awaited_once_with(
+        "hiero", "bot", 61, "conflict", 42, create_if_missing=False
+    )
+    mock_gh.remove_label.assert_awaited_once_with("hiero", "bot", 62, "conflict", 42)
+    assert "hiero/bot#60" in hiero_caplog.text
+    assert "upstream 500" in hiero_caplog.text
+
+
+@pytest.mark.asyncio
+async def test_base_branch_push_propagates_cancelled_error(mock_gh):
+    import asyncio
+
+    ctx = _make_ctx()
+    wf = ConflictLabelWorkflow(mock_gh, retry_delays=(0.0,))
+    mock_gh.list_open_pull_requests = AsyncMock(
+        return_value=[
+            {"number": 63, "state": "open", "draft": False, "labels": []},
+            {"number": 64, "state": "open", "draft": False, "labels": []},
+        ]
+    )
+    mock_gh.get_pull_request = AsyncMock(side_effect=asyncio.CancelledError())
+
+    with pytest.raises(asyncio.CancelledError):
+        await wf.handle_push(ctx, {"ref": "refs/heads/main", "deleted": False})
+
+    mock_gh.add_label.assert_not_awaited()
+    mock_gh.remove_label.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "refreshed_pr, initial_labels",
+    [
+        (
+            {"number": 70, "state": "open", "draft": True, "mergeable": False, "mergeable_state": "dirty", "labels": []},
+            [],
+        ),
+        (
+            {"number": 70, "state": "open", "draft": True, "mergeable": True, "mergeable_state": "clean", "labels": [{"name": "conflict"}]},
+            [{"name": "conflict"}],
+        ),
+        (
+            {"number": 70, "state": "closed", "draft": False, "mergeable": False, "mergeable_state": "dirty", "labels": []},
+            [],
+        ),
+        (
+            {"number": 70, "state": "closed", "draft": False, "mergeable": True, "mergeable_state": "clean", "labels": [{"name": "conflict"}]},
+            [{"name": "conflict"}],
+        ),
+    ],
+)
+async def test_draft_or_closed_transition_during_retry_skips_label_mutation(
+    mock_gh, refreshed_pr, initial_labels
+):
+    ctx = _make_ctx()
+    wf = ConflictLabelWorkflow(mock_gh, retry_delays=(0.0, 0.0))
+    mock_gh.get_pull_request = AsyncMock(return_value=refreshed_pr)
+
+    await wf.handle_pr_event(
+        ctx,
+        {
+            "pull_request": {
+                "number": 70,
+                "state": "open",
+                "draft": False,
+                "mergeable": None,
+                "mergeable_state": "unknown",
+                "labels": initial_labels,
+            }
+        },
+        action="synchronize",
+    )
+
+    assert mock_gh.get_pull_request.await_count == 1
+    mock_gh.add_label.assert_not_awaited()
+    mock_gh.remove_label.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "pr_payload",
+    [
+        {"number": 71, "state": "open", "draft": True, "mergeable": False, "mergeable_state": "dirty", "labels": []},
+        {"number": 72, "state": "closed", "draft": False, "mergeable": False, "mergeable_state": "dirty", "labels": []},
+        {"number": 73, "state": "closed", "draft": False, "mergeable": True, "mergeable_state": "clean", "labels": [{"name": "conflict"}]},
+    ],
+)
+async def test_initial_draft_or_closed_pr_skips_all_entry_points(mock_gh, pr_payload):
+    ctx = _make_ctx()
+    wf = ConflictLabelWorkflow(mock_gh, retry_delays=(0.0,))
+    mock_gh.list_open_pull_requests = AsyncMock(return_value=[pr_payload])
+
+    await wf.handle_pr_event(ctx, {"pull_request": pr_payload}, action="opened")
+    await wf.handle_push(ctx, {"ref": "refs/heads/main", "deleted": False})
+    await wf._sync_conflict_label(ctx, pr_payload)
+
+    mock_gh.get_pull_request.assert_not_awaited()
+    mock_gh.add_label.assert_not_awaited()
+    mock_gh.remove_label.assert_not_awaited()

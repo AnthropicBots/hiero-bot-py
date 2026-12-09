@@ -12,19 +12,20 @@ from app.utils.logger import get_logger
 log = get_logger("workflow.conflict_label")
 
 ACTIONABLE_PR_ACTIONS = frozenset({"opened", "synchronize", "reopened", "ready_for_review"})
-RESOLVED_MERGEABLE_STATES = frozenset({"clean", "unstable", "blocked", "behind", "has_hooks"})
 DEFAULT_RETRY_DELAYS: tuple[float, ...] = (1.5, 3.0)
 
 
+def _is_ineligible(pr: dict[str, Any]) -> bool:
+    """Return True when a PR is draft or closed and must not have labels mutated."""
+    return bool(pr.get("draft")) or str(pr.get("state") or "").strip().lower() == "closed"
+
+
 def _classify_conflict(pr: dict[str, Any]) -> bool | None:
-    """Return True if PR has merge conflicts, False if clean, or None if unknown."""
-    state = str(pr.get("mergeable_state") or "").strip().lower()
+    """Return True if PR has merge conflicts, False if clean, or None if unresolved."""
     mergeable = pr.get("mergeable")
-    if state == "dirty" or mergeable is False:
-        return True
-    if mergeable is True or state in RESOLVED_MERGEABLE_STATES:
-        return False
-    return None
+    if not isinstance(mergeable, bool):
+        return None
+    return not mergeable
 
 
 def _is_enabled(ctx: dict[str, Any]) -> bool:
@@ -49,7 +50,7 @@ class ConflictLabelWorkflow:
         if not _is_enabled(ctx) or action not in ACTIONABLE_PR_ACTIONS:
             return
         pr = payload.get("pull_request") or {}
-        if not pr or pr.get("draft") or not pr.get("number"):
+        if not pr or not pr.get("number") or _is_ineligible(pr):
             return
         await self._sync_conflict_label(ctx, pr)
 
@@ -66,12 +67,25 @@ class ConflictLabelWorkflow:
         owner, repo, inst = ctx["owner"], ctx["repo"], ctx["installation_id"]
         open_prs = await self._gh.list_open_pull_requests(owner, repo, inst, base=base_branch)
         for pr in open_prs:
-            if not pr.get("draft") and pr.get("number"):
+            pr_number = pr.get("number")
+            if not pr_number or _is_ineligible(pr):
+                continue
+            try:
                 await self._sync_conflict_label(ctx, pr)
+            except Exception:
+                log.exception(
+                    "Failed evaluating conflict label for %s/%s#%s (base=%s)",
+                    owner,
+                    repo,
+                    pr_number,
+                    base_branch,
+                )
 
     async def _resolve_pr_state(
         self, ctx: dict[str, Any], pr: dict[str, Any]
     ) -> tuple[dict[str, Any], bool | None]:
+        if _is_ineligible(pr):
+            return pr, None
         has_conflict = _classify_conflict(pr)
         if has_conflict is not None:
             return pr, has_conflict
@@ -86,7 +100,7 @@ class ConflictLabelWorkflow:
             if not refreshed:
                 continue
             current = refreshed
-            if current.get("draft") or str(current.get("state") or "").lower() == "closed":
+            if _is_ineligible(current):
                 return current, None
             has_conflict = _classify_conflict(current)
             if has_conflict is not None:
@@ -95,9 +109,11 @@ class ConflictLabelWorkflow:
         return current, None
 
     async def _sync_conflict_label(self, ctx: dict[str, Any], pr: dict[str, Any]) -> None:
+        if _is_ineligible(pr):
+            return
         current, has_conflict = await self._resolve_pr_state(ctx, pr)
         pr_number = int(current.get("number") or pr["number"])
-        if current.get("draft"):
+        if _is_ineligible(current):
             return
         if has_conflict is None:
             log.debug(
