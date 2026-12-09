@@ -3,19 +3,10 @@ import pytest
 from app.utils.pr_checks import has_linked_issue
 
 
-@pytest.mark.parametrize(
-    "reference",
-    [
-        "Resolve #123",
-        "Resolves #123",
-        "Fix #123",
-        "Fixes: #123",
-        "Closes #123",
-        "Close #123",
-    ],
-)
-def test_closes_variants_match(reference):
-    assert has_linked_issue(reference)
+@pytest.mark.parametrize("keyword", ["Close", "Closes", "Fix", "Fixes", "Resolve", "Resolves"])
+@pytest.mark.parametrize("separator", [" ", ": "])
+def test_closes_variants_match(keyword, separator):
+    assert has_linked_issue(f"{keyword}{separator}#123")
 
 
 @pytest.mark.parametrize(
@@ -25,8 +16,12 @@ def test_closes_variants_match(reference):
         "See #123 for context",
         "This PR mentions issue #123",
         "Fixed #34",
-        "Resolve: #7",
+        "Closed #34",
+        "Resolved: #7",
         "Fixes owner/repo#45",
+        "Closes: https://github.com/owner/repo/issues/45",
+        "Prefixfixes #123",
+        "Fixes #123abc",
     ],
 )
 def test_unsupported_references_do_not_match(body):

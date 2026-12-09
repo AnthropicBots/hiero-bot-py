@@ -15,16 +15,35 @@ from app.utils.pr_checks import commits_have_signoff, is_test_file
         ("web/src/a.test.ts", True),
         ("web/src/a.spec.tsx", True),
         ("web/__tests__/a.js", True),
+        ("service_test.go", True),
+        ("spec/payment_spec.rb", True),
+        ("lib/ruby/worker_test.rb", True),
+        ("crates/core/src/parser_test.rs", True),
+        ("backend/OrdersTests.cs", True),
+        ("src/com/example/PaymentTest.java", True),
+        ("modules/test/gateway/api.go", True),
+        ("service/fixtures/math.spec.mjs", True),
         # false positives the unanchored regexes used to accept
         ("contest/app.py", False),
         ("contest_utils.py", False),
         ("src/latest/handler.py", False),
         ("app/attest.py", False),
         ("app/main.py", False),
+        ("test_utils/ordinary.py", False),
+        ("client.test/helpers.js", False),
     ],
 )
 def test_is_test_file(filename, expected):
     assert is_test_file(filename) is expected
+
+
+def test_custom_test_file_globs_replace_defaults():
+    patterns = ["checks/**/*.scenario"]
+    assert is_test_file("checks/main.scenario", patterns)
+    assert is_test_file("checks/payments/card.scenario", patterns)
+    assert not is_test_file("other/checks/card.scenario", patterns)
+    assert not is_test_file("tests/test_payments.py", patterns)
+    assert not is_test_file("tests/test_payments.py", [])
 
 
 def _commit(message, parents=1):
