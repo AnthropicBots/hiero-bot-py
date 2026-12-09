@@ -1630,3 +1630,95 @@ async def test_401_refresh_fetches_and_reuses_real_installation_token_cache():
         "Authorization": "Bearer fresh-installation-token"
     }
     await client.close()
+
+
+@pytest.mark.asyncio
+async def test_get_pull_request_fetches_pr_payload():
+    client = GitHubClient()
+    expected = {
+        "number": 42,
+        "state": "open",
+        "draft": False,
+        "mergeable": True,
+        "mergeable_state": "clean",
+    }
+
+    with patch.object(client, "get", new=AsyncMock(return_value=expected)) as mock_get:
+        pr = await client.get_pull_request("hiero", "sdk-js", 42, 7)
+
+    assert pr == expected
+    mock_get.assert_awaited_once_with("/repos/hiero/sdk-js/pulls/42", 7)
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_get_pull_request_propagates_http_errors():
+    client = GitHubClient()
+    request = httpx.Request("GET", "https://api.github.com/repos/hiero/sdk-js/pulls/99")
+    error = httpx.HTTPStatusError(
+        "Not Found", request=request, response=httpx.Response(404, request=request)
+    )
+
+    with (
+        patch.object(client, "get", new=AsyncMock(side_effect=error)),
+        pytest.raises(httpx.HTTPStatusError),
+    ):
+        await client.get_pull_request("hiero", "sdk-js", 99, 7)
+
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_list_open_pull_requests_omits_base_when_unspecified():
+    client = GitHubClient()
+
+    with patch.object(client, "get", new=AsyncMock(return_value=page(2))) as mock_get:
+        prs = await client.list_open_pull_requests("hiero", "sdk-js", 7)
+
+    assert len(prs) == 2
+    mock_get.assert_awaited_once_with(
+        "/repos/hiero/sdk-js/pulls",
+        7,
+        params={"state": "open", "per_page": 100, "page": 1},
+    )
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_list_open_pull_requests_filters_by_base_and_paginates():
+    client = GitHubClient()
+
+    with patch.object(
+        client,
+        "get",
+        new=AsyncMock(side_effect=[page(100), page(100, 100), page(4, 200)]),
+    ) as mock_get:
+        prs = await client.list_open_pull_requests("hiero", "sdk-js", 42, base="main")
+
+    assert len(prs) == 204
+    assert prs[0]["number"] == 0
+    assert prs[-1]["number"] == 203
+    assert mock_get.await_count == 3
+    for page_num in (1, 2, 3):
+        mock_get.assert_any_await(
+            "/repos/hiero/sdk-js/pulls",
+            42,
+            params={"state": "open", "base": "main", "per_page": 100, "page": page_num},
+        )
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_list_open_pull_requests_returns_empty_list():
+    client = GitHubClient()
+
+    with patch.object(client, "get", new=AsyncMock(return_value=[])) as mock_get:
+        prs = await client.list_open_pull_requests("hiero", "sdk-js", 7, base="develop")
+
+    assert prs == []
+    mock_get.assert_awaited_once_with(
+        "/repos/hiero/sdk-js/pulls",
+        7,
+        params={"state": "open", "base": "develop", "per_page": 100, "page": 1},
+    )
+    await client.close()

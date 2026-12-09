@@ -412,6 +412,7 @@ def test_shipped_configs_use_only_known_keys(path):
     config = RepoConfig.model_validate(data)
 
     assert config.workflows.reviewer_assignment.notify_comment == "off"
+    assert config.workflows.pull_request.conflict_label.enabled is False
 
 
 def test_every_schema_field_has_a_runtime_reader():
@@ -635,7 +636,7 @@ def test_every_schema_field_has_a_runtime_reader():
     # These configuration keys reserve names for workflows that do not yet apply them.
     schema_only_fields = {
         "repo", "labels.size_s", "labels.size_m", "labels.size_l", "labels.size_xl",
-        "labels.conflict", "labels.difficulty_beginner", "labels.difficulty_advanced",
+        "labels.difficulty_beginner", "labels.difficulty_advanced",
     }
     source_trees = {}
 

@@ -96,6 +96,13 @@ workflows:
 
     auto_label: true
 
+    # Disabled by default; set to true (with pull_request.enabled: true) to apply or
+    # remove `labels.conflict` when PRs have merge conflicts.
+    # The configured `labels.conflict` label must already exist in the GitHub repository;
+    # the bot will not create missing labels automatically.
+    conflict_label:
+      enabled: false
+
   # Reviewer Assignment
   #
   # Automatically requests reviewers on newly opened, non-draft PRs.
