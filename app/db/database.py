@@ -69,8 +69,30 @@ def make_alembic_config(database_url: str | None = None) -> Config:
     return cfg
 
 
+def _acquire_migration_lock(connection: Connection) -> None:
+    """Serialize startup migrations across application processes."""
+    dialect = connection.dialect.name
+
+    if dialect == "postgresql":
+        # Transaction-scoped lock shared by all Hiero application instances.
+        connection.exec_driver_sql(
+            "SELECT pg_advisory_xact_lock(1212764242, 1330003796)"
+        )
+    elif dialect == "sqlite":
+        # Acquire the write reservation before inspecting or changing the schema.
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+    else:
+        raise RuntimeError(
+            f"Automatic migration locking is not supported for {dialect!r}."
+        )
+
+
 def _upgrade_head(connection: Connection, cfg: Config) -> None:
     import app.db.models  # noqa: F401  # ensure Base.metadata is populated
+
+    # Acquire the lock before inspecting the schema. The lock remains held
+    # until init_db() commits or rolls back the surrounding transaction.
+    _acquire_migration_lock(connection)
 
     cfg.attributes["connection"] = connection
     tables = set(inspect(connection).get_table_names())

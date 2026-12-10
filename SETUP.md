@@ -167,16 +167,39 @@ For an existing database without an `alembic_version` table:
 - If its schema matches the current SQLAlchemy models according to Alembic's schema comparison, startup stamps it at the current migration head.
 - If its schema differs, startup stops with an error rather than assuming the database is safe to stamp.
 
-Before recovering an unversioned database with schema differences:
+#### Recovering an unversioned database
 
-1. Back up the database.
-2. Compare its schema and data against the Alembic migration history.
-3. Apply any missing migration effects.
-4. Stamp only a revision that accurately represents the database state.
+Do not stamp an unversioned database until you have established which migration revision its schema actually represents.
 
-**Do not use `alembic stamp head` simply to bypass migration errors.** Stamping records a revision; it does not execute migrations.
+1. Stop application instances that use the database.
+2. Back up the database before making any changes.
+3. Inspect the existing schema and data. Compare them against the historical Alembic revisions to identify missing, extra, or partially applied changes.
+4. Determine the exact Alembic revision represented by the existing database.
 
----
+If the database schema exactly matches a known migration revision, record that revision and apply the remaining migrations:
+
+```bash
+alembic history --verbose
+alembic stamp <verified_revision>
+alembic upgrade head
+alembic current
+alembic check
+```
+
+Replace `<verified_revision>` with the revision you independently verified. Do not automatically substitute `head`.
+
+If the database does not exactly match a known revision, do not stamp it. Reconcile the schema and data against the migration history using reviewed SQL or a dedicated migration, then verify the resulting schema before recording a revision.
+
+**Important:** `alembic stamp` only records a revision in `alembic_version`; it does not execute migrations. Stamping an incorrect revision can cause required migrations to be skipped and leave the database inconsistent.
+
+#### Concurrent application startup
+
+Startup migrations are serialized for supported database backends:
+
+- PostgreSQL uses a transaction-scoped advisory lock.
+- SQLite acquires an immediate write transaction before inspecting or modifying the schema.
+
+Application instances sharing the same database wait for the migration transaction to complete before proceeding.
 
 ## 8. Expose Your Local Server
 

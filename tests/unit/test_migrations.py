@@ -1,4 +1,7 @@
+
 # tests/unit/test_migrations.py
+import asyncio
+
 import pytest
 from alembic.script import ScriptDirectory
 from sqlalchemy import MetaData, inspect, text
@@ -54,6 +57,36 @@ async def test_init_db_is_idempotent_at_head(tmp_path):
     try:
         await init_db(target_engine=test_engine)
         await init_db(target_engine=test_engine)
+    finally:
+        await test_engine.dispose()
+
+
+async def test_concurrent_init_db_serializes_migrations(tmp_path):
+    """Concurrent startup calls serialize before inspecting or migrating the DB."""
+    db_path = tmp_path / "concurrent_startup.db"
+    url = f"sqlite+aiosqlite:///{db_path}"
+    test_engine = create_async_engine(
+        url,
+        future=True,
+        connect_args={"timeout": 30},
+    )
+
+    try:
+        await asyncio.gather(
+            init_db(target_engine=test_engine),
+            init_db(target_engine=test_engine),
+        )
+
+        cfg = make_alembic_config(url)
+        async with test_engine.connect() as conn:
+            await conn.run_sync(_check_sync, cfg)
+
+            tables = await conn.run_sync(
+                lambda sync_conn: set(inspect(sync_conn).get_table_names())
+            )
+
+        assert "alembic_version" in tables
+        assert set(Base.metadata.tables).issubset(tables)
     finally:
         await test_engine.dispose()
 
