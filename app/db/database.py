@@ -75,7 +75,10 @@ def _upgrade_head(connection: Connection, cfg: Config) -> None:
     cfg.attributes["connection"] = connection
     tables = set(inspect(connection).get_table_names())
     if "alembic_version" not in tables and (tables & set(Base.metadata.tables)):
-        mig_ctx = MigrationContext.configure(connection)
+        mig_ctx = MigrationContext.configure(
+            connection,
+            opts={"compare_server_default": True},
+        )
         diff = compare_metadata(mig_ctx, Base.metadata)
         if diff:
             raise RuntimeError(

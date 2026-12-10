@@ -16,7 +16,9 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     text,
+    true,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import TypeDecorator
@@ -59,7 +61,9 @@ class AuditLog(Base):
     action: Mapped[str] = mapped_column(String(64), index=True)
     owner: Mapped[str] = mapped_column(String(128), index=True)
     repo: Mapped[str] = mapped_column(String(128), index=True)
-    actor: Mapped[str] = mapped_column(String(64), default="hiero-bot")
+    actor: Mapped[str] = mapped_column(
+        String(64), default="hiero-bot", server_default="hiero-bot"
+    )
     target_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     target_login: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     reason: Mapped[str] = mapped_column(Text)
@@ -83,12 +87,24 @@ class PRHealthScore(Base):
     pr_number: Mapped[int] = mapped_column(Integer)
     pr_author: Mapped[str] = mapped_column(String(128))
     score: Mapped[float] = mapped_column(Float)
-    has_tests: Mapped[bool] = mapped_column(Boolean, default=False)
-    has_linked_issue: Mapped[bool] = mapped_column(Boolean, default=False)
-    has_description: Mapped[bool] = mapped_column(Boolean, default=False)
-    dco_signed: Mapped[bool] = mapped_column(Boolean, default=False)
-    review_count: Mapped[int] = mapped_column(Integer, default=0)
-    files_changed: Mapped[int] = mapped_column(Integer, default=0)
+    has_tests: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false()
+    )
+    has_linked_issue: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false()
+    )
+    has_description: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false()
+    )
+    dco_signed: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false()
+    )
+    review_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0")
+    )
+    files_changed: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0")
+    )
     label_applied: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     __table_args__ = (
@@ -107,10 +123,18 @@ class ContributorSnapshot(Base):
     owner: Mapped[str] = mapped_column(String(128), index=True)
     repo: Mapped[str] = mapped_column(String(128), index=True)
     login: Mapped[str] = mapped_column(String(128), index=True)
-    merged_prs: Mapped[int] = mapped_column(Integer, default=0)
-    reviews_given: Mapped[int] = mapped_column(Integer, default=0)
-    months_active: Mapped[int] = mapped_column(Integer, default=0)
-    current_role: Mapped[str] = mapped_column(String(32), default="contributor")
+    merged_prs: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0")
+    )
+    reviews_given: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0")
+    )
+    months_active: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0")
+    )
+    current_role: Mapped[str] = mapped_column(
+        String(32), default="contributor", server_default="contributor"
+    )
     eligible_for: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
@@ -153,7 +177,9 @@ class LifecycleAction(Base):
     detail: Mapped[str] = mapped_column(Text)  # @mentions, or the stale label
     last_activity: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     # pending -> applied -> delivered | notice_failed; or abandoned (unreconcilable).
-    status: Mapped[str] = mapped_column(String(16), default="pending")
+    status: Mapped[str] = mapped_column(
+        String(16), default="pending", server_default="pending"
+    )
     # Current owner and lease; taken over only once released or expired.
     claimed_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     lease_expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
@@ -230,7 +256,9 @@ class ReviewerRecommendation(Base):
     recommended_reviewer: Mapped[str] = mapped_column(String(128))
     reason: Mapped[str] = mapped_column(Text)
     score: Mapped[float] = mapped_column(Float)
-    was_assigned: Mapped[bool] = mapped_column(Boolean, default=False)
+    was_assigned: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false()
+    )
 
 
 class StripeEvent(Base):
@@ -264,7 +292,9 @@ class Account(Base):
     github_account_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
     org_login: Mapped[str] = mapped_column(String(128), index=True)
     account_type: Mapped[str] = mapped_column(String(32), default="Organization")
-    plan_tier: Mapped[str] = mapped_column(String(32), default="free")
+    plan_tier: Mapped[str] = mapped_column(
+        String(32), default="free", server_default="free"
+    )
     stripe_customer_id: Mapped[str | None] = mapped_column(String(255), nullable=True, unique=True, index=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
     suspended_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
@@ -308,7 +338,9 @@ class AccountUser(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     account_id: Mapped[int] = mapped_column(Integer, ForeignKey("accounts.id", ondelete="CASCADE"), index=True)
     user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    authorized: Mapped[bool] = mapped_column(Boolean, default=True)
+    authorized: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=true()
+    )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
 
     __table_args__ = (
@@ -339,7 +371,7 @@ class CountedMerge(Base):
     author_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     merged_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     webhook_seen: Mapped[bool] = mapped_column(
-        Boolean, default=False, server_default=text("false"), nullable=False,
+        Boolean, default=False, server_default=false(), nullable=False,
     )
 
     __table_args__ = (Index("ix_counted_merge_author", "owner", "repo", "author_id"),)
@@ -353,7 +385,7 @@ class CountedReview(Base):
     pr_number: Mapped[int] = mapped_column(Integer, primary_key=True)
     reviewer_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     webhook_seen: Mapped[bool] = mapped_column(
-        Boolean, default=False, server_default=text("false"), nullable=False,
+        Boolean, default=False, server_default=false(), nullable=False,
     )
 
     __table_args__ = (Index("ix_counted_review_reviewer", "owner", "repo", "reviewer_id"),)

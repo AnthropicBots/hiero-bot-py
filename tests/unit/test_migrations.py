@@ -2,7 +2,7 @@
 
 import pytest
 from alembic.script import ScriptDirectory
-from sqlalchemy import inspect, text
+from sqlalchemy import MetaData, inspect, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 import app.db.models  # noqa: F401
@@ -63,6 +63,42 @@ async def test_legacy_create_all_db_matching_schema_stamps_head(tmp_path):
         cfg = make_alembic_config(url)
         async with test_engine.connect() as conn:
             await conn.run_sync(_check_sync, cfg)
+    finally:
+        await test_engine.dispose()
+
+
+async def test_legacy_db_missing_server_default_is_not_stamped(tmp_path):
+    """An unversioned DB missing a migration-defined server default is rejected."""
+    db_path = tmp_path / "legacy_missing_default.db"
+    test_engine = create_async_engine(
+        f"sqlite+aiosqlite:///{db_path}",
+        future=True,
+    )
+
+    try:
+        legacy_metadata = MetaData()
+
+        for table in Base.metadata.sorted_tables:
+            table.to_metadata(legacy_metadata)
+
+        # Simulate a legacy schema that lacks a default defined by Alembic.
+        legacy_metadata.tables["accounts"].c.plan_tier.server_default = None
+
+        async with test_engine.begin() as conn:
+            await conn.run_sync(legacy_metadata.create_all)
+
+        with pytest.raises(
+            RuntimeError,
+            match="Unversioned database schema differs",
+        ):
+            await init_db(target_engine=test_engine)
+
+        async with test_engine.connect() as conn:
+            tables = await conn.run_sync(
+                lambda sync_conn: set(inspect(sync_conn).get_table_names())
+            )
+
+        assert "alembic_version" not in tables
     finally:
         await test_engine.dispose()
 
