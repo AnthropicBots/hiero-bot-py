@@ -75,8 +75,11 @@ async def test_legacy_unversioned_db_with_drift_raises_explicit_error(tmp_path):
         async with test_engine.begin() as conn:
             await conn.execute(text("CREATE TABLE accounts (id INTEGER PRIMARY KEY)"))
 
-        with pytest.raises(RuntimeError, match="Unversioned database schema differs"):
+        with pytest.raises(RuntimeError, match="Unversioned database schema differs") as exc:
             await init_db(target_engine=test_engine)
+
+        assert "Back up the database" in str(exc.value)
+        assert "do not stamp head" in str(exc.value)
     finally:
         await test_engine.dispose()
 
@@ -86,3 +89,14 @@ def test_alembic_history_has_single_head():
     script = ScriptDirectory.from_config(make_alembic_config())
     heads = script.get_heads()
     assert len(heads) == 1
+
+
+def test_make_alembic_config_preserves_percent_encoded_database_url():
+    """Ensure percent-encoded credentials survive Alembic Config interpolation."""
+    database_url = (
+        "postgresql+asyncpg://user:p%40ss%25word@localhost:5432/hiero"
+    )
+
+    config = make_alembic_config(database_url)
+
+    assert config.get_main_option("sqlalchemy.url") == database_url

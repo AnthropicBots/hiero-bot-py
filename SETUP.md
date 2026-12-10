@@ -83,7 +83,7 @@ Optional environment variables:
 
 ```text
 ANTHROPIC_API_KEY=<your_anthropic_api_key>
-DATABASE_URL=<postgres_or_sqlite_url>
+DATABASE_URL=<your_postgres_or_sqlite_url>
 LOG_LEVEL=info
 ENVIRONMENT=development
 ```
@@ -130,14 +130,21 @@ The bot will remain **inactive** until this configuration file exists.
 
 ## 7. Run the Bot
 
-Run database migrations before starting the development server:
+The application automatically runs pending Alembic migrations during startup.
+
+Start the development server:
 
 ```bash
-alembic upgrade head
 uvicorn app.main:app --reload
 ```
 
-When changing SQLAlchemy models in `app/db/models.py`, generate a migration and verify models match the migration head:
+You can also apply migrations manually before starting the server:
+
+```bash
+alembic upgrade head
+```
+
+When changing SQLAlchemy models in `app/db/models.py`, generate a migration and verify that the models match the migration head:
 
 ```bash
 alembic revision --autogenerate -m "describe change"
@@ -145,15 +152,29 @@ alembic upgrade head
 alembic check
 ```
 
-```bash
-uvicorn app.main:app --reload
-```
-
 The application will be available at:
 
-```
+```text
 http://localhost:8000
 ```
+
+### Existing databases
+
+Databases already tracked by Alembic are upgraded to the latest migration automatically during startup.
+
+For an existing database without an `alembic_version` table:
+
+- If its schema matches the current SQLAlchemy models according to Alembic's schema comparison, startup stamps it at the current migration head.
+- If its schema differs, startup stops with an error rather than assuming the database is safe to stamp.
+
+Before recovering an unversioned database with schema differences:
+
+1. Back up the database.
+2. Compare its schema and data against the Alembic migration history.
+3. Apply any missing migration effects.
+4. Stamp only a revision that accurately represents the database state.
+
+**Do not use `alembic stamp head` simply to bypass migration errors.** Stamping records a revision; it does not execute migrations.
 
 ---
 
@@ -169,13 +190,13 @@ ngrok http 8000
 
 You'll receive a public URL similar to:
 
-```
+```text
 https://abcd1234.ngrok-free.app
 ```
 
 Update your GitHub App webhook URL to:
 
-```
+```text
 https://abcd1234.ngrok-free.app/webhook
 ```
 
@@ -187,13 +208,13 @@ You can also use Cloudflare Tunnel if you prefer.
 
 Open the dashboard:
 
-```
+```text
 http://localhost:8000
 ```
 
 Verify the API is running:
 
-```
+```text
 http://localhost:8000/api/v1/health
 ```
 
@@ -260,6 +281,8 @@ Verify the following environment variables:
 
 ### Database issues
 
-The default SQLite database is created and migrated to the latest Alembic head on startup (`alembic upgrade head`).
+The default SQLite database is migrated to the latest Alembic head during application startup.
+
+Existing databases with an Alembic revision are upgraded normally. Unversioned databases are stamped at head only when their schema matches the current SQLAlchemy models. Databases with schema differences fail startup and require manual reconciliation; see [Existing databases](#existing-databases).
 
 If using PostgreSQL, verify that `DATABASE_URL` points to a running database and is correctly configured.

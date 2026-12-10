@@ -65,7 +65,7 @@ def make_alembic_config(database_url: str | None = None) -> Config:
     cfg = Config(str(_REPO_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(_REPO_ROOT / "alembic"))
     if database_url is not None:
-        cfg.set_main_option("sqlalchemy.url", database_url)
+        cfg.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
     return cfg
 
 
@@ -79,8 +79,10 @@ def _upgrade_head(connection: Connection, cfg: Config) -> None:
         diff = compare_metadata(mig_ctx, Base.metadata)
         if diff:
             raise RuntimeError(
-                "Unversioned database schema differs from current models; "
-                "reconcile schema and run 'alembic stamp head' manually."
+                "Unversioned database schema differs from current models. "
+                "Back up the database and reconcile it with the Alembic migration "
+                "history before stamping a verified revision; do not stamp head "
+                "to bypass unapplied migrations."
             )
         stamp(cfg, "head")
         return

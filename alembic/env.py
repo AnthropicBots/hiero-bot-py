@@ -15,7 +15,10 @@ config = context.config
 
 # Set sqlalchemy.url dynamically from settings when using standalone CLI config.
 if not config.attributes.get("connection"):
-    config.set_main_option("sqlalchemy.url", settings.database_url)
+    config.set_main_option(
+        "sqlalchemy.url",
+        settings.database_url.replace("%", "%%"),
+    )
 
 # Interpret the config file for Python logging, preserving app loggers.
 if config.config_file_name is not None and config.attributes.get("connection") is None:
