@@ -87,6 +87,9 @@ workflows:
 
     quality_gates:
       require_tests: true
+      # Replaces the default test paths for quality gates and PR health scoring.
+      # Use repository-relative, case-sensitive globs. An empty list matches nothing.
+      # test_file_patterns: ["checks/**/*.scenario"]
       require_dco: true
       require_gpg_signature: false
       # max_files_changed: 50
@@ -143,6 +146,13 @@ workflows:
     #     available: false
     #
     # See .github/reviewers.yml in this repository for a working example.
+
+  # PR size labels. Create the labels in GitHub before enabling.
+  pr_size:
+    enabled: false
+    measure: total
+    buckets: {s: 49, m: 199, l: 499}  # Inclusive upper bounds. Larger diffs are XL.
+    ignore_paths: []  # Case-sensitive globs against repo-relative paths, e.g. "docs/**".
 
   # PR Health Scoring
   pr_health:

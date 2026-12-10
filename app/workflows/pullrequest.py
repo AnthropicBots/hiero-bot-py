@@ -188,7 +188,7 @@ class PullRequestWorkflow:
         # Tests
         if gates.require_tests:
             files = await get_files()
-            has_tests = any(is_test_file(f["filename"]) for f in files)
+            has_tests = any(is_test_file(f["filename"], gates.test_file_patterns) for f in files)
             checks.append(
                 QualityCheck(
                     "Tests",

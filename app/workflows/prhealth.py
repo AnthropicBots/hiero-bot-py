@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 import httpx
@@ -14,7 +15,12 @@ from app.github.client import GitHubClient
 from app.utils import audit
 from app.utils.comments import find_bot_comment
 from app.utils.logger import get_logger
-from app.utils.pr_checks import commits_have_signoff, has_linked_issue, is_test_file
+from app.utils.pr_checks import (
+    TEST_FILE_PATTERNS,
+    commits_have_signoff,
+    has_linked_issue,
+    is_test_file,
+)
 
 log = get_logger("workflow.prhealth")
 
@@ -48,7 +54,8 @@ class PRHealthWorkflow:
         except Exception:
             commits = []
 
-        signals = self._compute_signals(pr, files, reviews, status_data, commits)
+        patterns = ctx["config"].workflows.pull_request.quality_gates.test_file_patterns
+        signals = self._compute_signals(pr, files, reviews, status_data, commits, patterns)
         score = self._compute_score(signals, cfg.score_weights)
 
         labels = ctx["config"].labels
@@ -162,6 +169,7 @@ class PRHealthWorkflow:
         reviews: list[dict],
         status: dict,
         commits: list[dict] | None = None,
+        test_file_patterns: Sequence[str] = TEST_FILE_PATTERNS,
     ) -> dict:
         body = pr.get("body") or ""
 
@@ -188,7 +196,7 @@ class PRHealthWorkflow:
                 approvers.discard(reviewer)
 
         return {
-            "has_tests": any(is_test_file(f["filename"]) for f in files),
+            "has_tests": any(is_test_file(f["filename"], test_file_patterns) for f in files),
             "has_linked_issue": has_linked_issue(body),
             "has_description": len(body.strip()) >= 50,
             "dco_signed": dco_ok,

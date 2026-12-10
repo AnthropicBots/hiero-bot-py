@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from fnmatch import fnmatchcase
+
+from app.utils.path_globs import matches_path
 
 TEST_FILE_PATTERNS = (
     "**/*.test.*",
@@ -16,14 +17,27 @@ TEST_FILE_PATTERNS = (
     "**/test_*.py",
     "**/*_test.py",
     "**/*_test.go",
+    "**/test_*.rb",
     "**/*_test.rb",
     "**/*_spec.rb",
     "**/*_test.rs",
     "**/*Test.java",
+    "**/Test*.java",
+    "**/*Tests.java",
+    "**/*Test.swift",
+    "**/*Tests.swift",
     "**/*Test.kt",
     "**/*Test.php",
     "**/*Test.cs",
     "**/*Tests.cs",
+    "**/test_*.c",
+    "**/*_test.c",
+    "**/test_*.cc",
+    "**/*_test.cc",
+    "**/test_*.cpp",
+    "**/*_test.cpp",
+    "**/test_*.cxx",
+    "**/*_test.cxx",
 )
 
 SIGNED_OFF_RE = re.compile(
@@ -31,7 +45,7 @@ SIGNED_OFF_RE = re.compile(
 )
 
 LINKED_ISSUE_RE = re.compile(
-    r"\b(?:closes?|fix(?:es)?|resolves?):?\s+#[0-9]+\b",
+    r"\b(?:closes?|fix(?:es)?|resolves?):?\s+#[1-9][0-9]*(?!\w|/|[.-][0-9])",
     re.IGNORECASE,
 )
 
@@ -41,22 +55,11 @@ def has_linked_issue(body: str) -> bool:
     return bool(LINKED_ISSUE_RE.search(body or ""))
 
 
-def _matches_path(parts: list[str], pattern: list[str]) -> bool:
-    for index, token in enumerate(pattern):
-        if token == "**":
-            # Recursive wildcards match zero or more directories.
-            rest = pattern[index + 1 :]
-            return any(_matches_path(parts[offset:], rest) for offset in range(index, len(parts) + 1))
-        if index >= len(parts) or not fnmatchcase(parts[index], token):
-            return False
-    return len(parts) == len(pattern)
-
-
 def is_test_file(filename: str, patterns: Sequence[str] = TEST_FILE_PATTERNS) -> bool:
     """Match a repo-relative filename against case-sensitive POSIX path globs."""
-    return bool(filename) and any(
-        _matches_path(filename.split("/"), pattern.split("/")) for pattern in patterns
-    )
+    if any(part in {"", ".", ".."} for part in filename.split("/")):
+        return False
+    return any(matches_path(filename, pattern) for pattern in patterns)
 
 
 def commits_have_signoff(commits: list[dict]) -> bool:
