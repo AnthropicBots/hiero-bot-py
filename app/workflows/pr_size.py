@@ -13,6 +13,21 @@ _pr_size_locks = BoundedLockRegistry()
 _MAX_LISTED_FILES = 3_000
 
 
+def _matches_path(filename: str, pattern: str) -> bool:
+    parts = filename.split("/")
+    positions = {0}
+    for segment in pattern.split("/"):
+        if segment == "**":
+            # All positions after the earliest match are reachable recursively.
+            positions = set(range(min(positions), len(parts) + 1))
+        else:
+            positions = {index + 1 for index in positions
+                         if index < len(parts) and fnmatchcase(parts[index], segment)}
+        if not positions:
+            return False
+    return len(parts) in positions
+
+
 class PRSizeWorkflow:
     def __init__(self, gh: GitHubClient) -> None:
         self._gh = gh
@@ -46,7 +61,7 @@ class PRSizeWorkflow:
             total = sum(
                 file["additions"] + file["deletions"]
                 for file in files
-                if not any(fnmatchcase(file["filename"], pattern) for pattern in size.ignore_paths)
+                if not any(_matches_path(file["filename"], pattern) for pattern in size.ignore_paths)
             )
         else:
             total = additions + deletions

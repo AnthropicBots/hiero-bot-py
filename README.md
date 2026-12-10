@@ -145,9 +145,13 @@ For local development instructions and troubleshooting, see [SETUP.md](SETUP.md)
 
 ### PR size labels
 
-Set `workflows.pr_size.enabled: true` to label non-draft PRs when they open, reopen, become ready for review, or receive new commits. Size is additions plus deletions. The default ranges are S (0–49 lines), M (50–199), L (200–499), and XL (500 or more). Set the inclusive upper bounds under `workflows.pr_size.buckets` and use `ignore_paths` for case-sensitive globs against repository-relative paths such as `docs/**`.
+Set `workflows.pr_size.enabled: true` to label non-draft PRs when they open, reopen, become ready for review, or receive new commits. Size is additions plus deletions. The default ranges are S (0–49 lines), M (50–199), L (200–499), and XL (500 or more). Set the inclusive upper bounds under `workflows.pr_size.buckets` and use `ignore_paths` for case-sensitive globs against repository-relative paths.
+
+`docs/*.md` matches Markdown files directly in `docs/`. Use `docs/**/*.md` to include subdirectories or `docs/**` to ignore all files under `docs/`.
 
 The bot uses the four `labels.size_*` names. Create them in GitHub before enabling the workflow. If the target label is missing, the bot logs that and preserves the existing labels.
+
+## Documentation
 
 ### Issue lifecycle
 

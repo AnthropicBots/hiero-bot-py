@@ -68,6 +68,24 @@ async def test_custom_buckets_and_path_filter_replace_only_size_labels(gh, ctx):
     assert [call.args[3] for call in gh.remove_label.await_args_list] == ["SIZE: S", "size: XL"]
 
 
+@pytest.mark.parametrize(("pattern", "label"), [
+    ("docs/*.md", "size: L"),
+    ("docs/**/*.md", "size: M"),
+    ("**/docs/**/*.md", "size: S"),
+])
+async def test_ignore_paths_respect_directory_boundaries(gh, ctx, pattern, label):
+    ctx["config"].workflows.pr_size.ignore_paths = [pattern]
+    gh.list_pr_files.return_value = [
+        {"filename": "docs/setup.md", "additions": 500, "deletions": 0},
+        {"filename": "docs/guides/setup.md", "additions": 200, "deletions": 0},
+        {"filename": "src/docs/setup.md", "additions": 45, "deletions": 0},
+        {"filename": "src/main.py", "additions": 10, "deletions": 0},
+    ]
+    await _label(gh, ctx, changed_files=4)
+
+    gh.add_label.assert_awaited_once_with("org", "project", 7, label, 42, create_if_missing=False)
+
+
 async def test_missing_target_label_preserves_existing_labels(gh, ctx):
     gh.add_label.return_value = False
     await _label(gh, ctx, additions=201, deletions=0, labels=[{"name": "size: S"}])
