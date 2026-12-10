@@ -19,13 +19,6 @@ from app.workflows.counters import (
     contribution_counts,
     contributor_id,
     first_merge_time,
-    merge_rank,
-)
-from app.workflows.milestone_notices import (
-    MILESTONE_PERMISSIONS,
-    deliver_milestone,
-    milestone_body,
-    queue_milestone,
 )
 from app.workflows.onboarding import BoundedLockRegistry, looks_like_bot
 
@@ -56,7 +49,6 @@ PERMISSION_ROLES = {
     "maintain": "maintainer",
     "admin": "admin",
 }
-MILESTONE_ROLES = frozenset(PERMISSION_ROLES[permission] for permission in MILESTONE_PERMISSIONS)
 
 
 # Serialises the eligibility-notice check per (owner, repo, login).
@@ -120,20 +112,6 @@ class ProgressionWorkflow:
 
         role = await self._repository_role(owner, repo, login, inst)
         current_role = role
-        if (cfg.milestones is None and not ctx.get("milestone_queued")
-                and cfg.celebrate_milestones and role in MILESTONE_ROLES):
-            merge_count = stats["merged_prs"]
-            stored = stats.get("source") == "stored"
-            counts_complete = stored or (getattr(ctx.get("account"), "id", None) is None and not stats.get("partial"))
-            if stored and user_id is not None:
-                merge_count = await merge_rank(db, owner, repo, user_id, pr_number, datetime.fromisoformat(pr["merged_at"]))
-            if counts_complete and merge_count in cfg.milestone_thresholds:
-                notice_id = queue_milestone(
-                    db, owner, repo, inst, pr_number, "merge", login, merge_count, False,
-                    body=milestone_body("merge", merge_count, False, login),
-                )
-                await db.commit()
-                await deliver_milestone(db, self._gh, notice_id)
 
         # Recommend next issues
         if cfg.recommend_issues_after_merge:

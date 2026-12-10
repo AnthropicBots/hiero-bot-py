@@ -83,7 +83,7 @@ Optional environment variables:
 
 ```text
 ANTHROPIC_API_KEY=<your_anthropic_api_key>
-DATABASE_URL=<postgres_or_sqlite_url>
+DATABASE_URL=<your_postgres_or_sqlite_url>
 LOG_LEVEL=info
 ENVIRONMENT=development
 ```
@@ -130,19 +130,76 @@ The bot will remain **inactive** until this configuration file exists.
 
 ## 7. Run the Bot
 
+The application automatically runs pending Alembic migrations during startup.
+
 Start the development server:
 
 ```bash
 uvicorn app.main:app --reload
 ```
 
+You can also apply migrations manually before starting the server:
+
+```bash
+alembic upgrade head
+```
+
+When changing SQLAlchemy models in `app/db/models.py`, generate a migration and verify that the models match the migration head:
+
+```bash
+alembic revision --autogenerate -m "describe change"
+alembic upgrade head
+alembic check
+```
+
 The application will be available at:
 
-```
+```text
 http://localhost:8000
 ```
 
----
+### Existing databases
+
+Databases already tracked by Alembic are upgraded to the latest migration automatically during startup.
+
+For an existing database without an `alembic_version` table:
+
+- If its schema matches the current SQLAlchemy models according to Alembic's schema comparison, startup stamps it at the current migration head.
+- If its schema differs, startup stops with an error rather than assuming the database is safe to stamp.
+
+#### Recovering an unversioned database
+
+Do not stamp an unversioned database until you have established which migration revision its schema actually represents.
+
+1. Stop application instances that use the database.
+2. Back up the database before making any changes.
+3. Inspect the existing schema and data. Compare them against the historical Alembic revisions to identify missing, extra, or partially applied changes.
+4. Determine the exact Alembic revision represented by the existing database.
+
+If the database schema exactly matches a known migration revision, record that revision and apply the remaining migrations:
+
+```bash
+alembic history --verbose
+alembic stamp <verified_revision>
+alembic upgrade head
+alembic current
+alembic check
+```
+
+Replace `<verified_revision>` with the revision you independently verified. Do not automatically substitute `head`.
+
+If the database does not exactly match a known revision, do not stamp it. Reconcile the schema and data against the migration history using reviewed SQL or a dedicated migration, then verify the resulting schema before recording a revision.
+
+**Important:** `alembic stamp` only records a revision in `alembic_version`; it does not execute migrations. Stamping an incorrect revision can cause required migrations to be skipped and leave the database inconsistent.
+
+#### Concurrent application startup
+
+Startup migrations are serialized for supported database backends:
+
+- PostgreSQL uses a transaction-scoped advisory lock.
+- SQLite acquires an immediate write transaction before inspecting or modifying the schema.
+
+Application instances sharing the same database wait for the migration transaction to complete before proceeding.
 
 ## 8. Expose Your Local Server
 
@@ -156,13 +213,13 @@ ngrok http 8000
 
 You'll receive a public URL similar to:
 
-```
+```text
 https://abcd1234.ngrok-free.app
 ```
 
 Update your GitHub App webhook URL to:
 
-```
+```text
 https://abcd1234.ngrok-free.app/webhook
 ```
 
@@ -174,13 +231,13 @@ You can also use Cloudflare Tunnel if you prefer.
 
 Open the dashboard:
 
-```
+```text
 http://localhost:8000
 ```
 
 Verify the API is running:
 
-```
+```text
 http://localhost:8000/api/v1/health
 ```
 
@@ -247,6 +304,8 @@ Verify the following environment variables:
 
 ### Database issues
 
-The default SQLite database is created automatically.
+The default SQLite database is migrated to the latest Alembic head during application startup.
+
+Existing databases with an Alembic revision are upgraded normally. Unversioned databases are stamped at head only when their schema matches the current SQLAlchemy models. Databases with schema differences fail startup and require manual reconciliation; see [Existing databases](#existing-databases).
 
 If using PostgreSQL, verify that `DATABASE_URL` points to a running database and is correctly configured.

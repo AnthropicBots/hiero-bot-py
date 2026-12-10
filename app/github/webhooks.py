@@ -34,6 +34,7 @@ from app.workflows.counters import (
 from app.workflows.issuemanagement import IssueManagementWorkflow
 from app.workflows.milestone_notices import deliver_milestone, queue_milestone
 from app.workflows.onboarding import OnboardingWorkflow
+from app.workflows.pr_size import PRSizeWorkflow
 from app.workflows.prhealth import PRHealthWorkflow
 from app.workflows.progression import ProgressionWorkflow
 from app.workflows.pullrequest import PullRequestWorkflow
@@ -231,7 +232,6 @@ class WebhookRouter:
             "db": db,
             "account": account,
             "new_contribution": new_contribution,
-            "milestone_queued": notice_id is not None,
         }
 
         await self._dispatch(event, payload, ctx)
@@ -318,6 +318,10 @@ class WebhookRouter:
 
             # PR health scoring is available to all accounts (free feature).
             await self._run_step("health scoring", wf_health.score_pr(ctx, payload), ctx)
+            if not pr.get("draft"):
+                await self._run_step(
+                    "PR size labeling", PRSizeWorkflow(self._gh).label_pr(ctx, pr.get("number")), ctx
+                )
 
             if not pr.get("draft"):
                 await self._run_step(

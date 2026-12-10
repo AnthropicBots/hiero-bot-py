@@ -56,38 +56,6 @@ async def test_recommends_issues_after_merge(mock_gh, ctx):
 
 
 @pytest.mark.asyncio
-async def test_celebrates_first_pr_milestone(mock_gh, ctx):
-    stats = {"merged_prs": 1, "reviews_given": 0, "months_active": 0, "login": "alice"}
-    mock_gh.list_issues = AsyncMock(return_value=[])
-    wf = ProgressionWorkflow(mock_gh)
-    with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
-        await wf.handle_merged_pr(ctx, merged_pr_payload(pr_number=1))
-    assert any("First merged PR" in c for c in all_comments(mock_gh))
-
-
-@pytest.mark.asyncio
-async def test_celebrates_tenth_pr_milestone(mock_gh, ctx):
-    stats = {"merged_prs": 10, "reviews_given": 5, "months_active": 3, "login": "alice"}
-    mock_gh.list_issues = AsyncMock(return_value=[])
-    wf = ProgressionWorkflow(mock_gh)
-    with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
-        await wf.handle_merged_pr(ctx, merged_pr_payload())
-    assert any("10 merged PRs" in c for c in all_comments(mock_gh))
-
-
-@pytest.mark.asyncio
-async def test_no_milestone_for_non_milestone_count(mock_gh, ctx):
-    stats = {"merged_prs": 7, "reviews_given": 2, "months_active": 2, "login": "alice"}
-    mock_gh.list_issues = AsyncMock(return_value=[])
-    wf = ProgressionWorkflow(mock_gh)
-    with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
-        await wf.handle_merged_pr(ctx, merged_pr_payload())
-    comments = all_comments(mock_gh)
-    milestone_comments = [c for c in comments if any(e in c for e in ["🎊", "🌟", "🚀", "💎", "🏆"])]
-    assert len(milestone_comments) == 0
-
-
-@pytest.mark.asyncio
 async def test_skips_when_not_merged(mock_gh, ctx):
     wf = ProgressionWorkflow(mock_gh)
     await wf.handle_merged_pr(ctx, {
@@ -924,57 +892,20 @@ def lagging_search(merged_total, indexed_numbers=(), index_check_error=None):
     return AsyncMock(side_effect=search)
 
 
-def milestone_comments(mock_gh):
-    return [c for c in all_comments(mock_gh) if any(e in c for e in MILESTONE_EMOJI)]
-
-
-MILESTONE_EMOJI = ["🎊", "🌟", "🚀", "💎", "🏆"]
-
-
 @pytest.mark.asyncio
-async def test_first_merge_celebrated_before_search_indexes_it(mock_gh, ctx):
-    """Search still reports 0 merged PRs when the webhook arrives."""
-    mock_gh.search_issues = lagging_search(merged_total=0)
+@pytest.mark.parametrize(
+    "indexed_total, indexed_numbers, verify_error, expected_total",
+    [(0, [], None, 1), (4, [], None, 5), (5, [5], None, 5), (0, [], RuntimeError("rate limited"), 1)],
+)
+async def test_progression_stats_account_for_search_index_lag(
+    mock_gh, indexed_total, indexed_numbers, verify_error, expected_total,
+):
+    mock_gh.search_issues = lagging_search(indexed_total, indexed_numbers, verify_error)
+    pr = merged_pr_payload(pr_number=5)["pull_request"]
 
-    await ProgressionWorkflow(mock_gh).handle_merged_pr(ctx, merged_pr_payload(pr_number=5))
+    stats = await ProgressionWorkflow(mock_gh)._collect_stats("hiero", "sdk-js", "alice", 42, merged_pr=pr)
 
-    comments = milestone_comments(mock_gh)
-    assert len(comments) == 1
-    assert "First merged PR" in comments[0]
-
-
-@pytest.mark.asyncio
-async def test_later_milestone_celebrated_before_search_indexes_it(mock_gh, ctx):
-    """The lag hides the 5th merge too, not only the first."""
-    mock_gh.search_issues = lagging_search(merged_total=4)
-
-    await ProgressionWorkflow(mock_gh).handle_merged_pr(ctx, merged_pr_payload(pr_number=5))
-
-    comments = milestone_comments(mock_gh)
-    assert len(comments) == 1
-    assert "5 merged PRs" in comments[0]
-
-
-@pytest.mark.asyncio
-async def test_indexed_merge_is_not_counted_twice(mock_gh, ctx):
-    mock_gh.search_issues = lagging_search(merged_total=5, indexed_numbers=[5])
-
-    await ProgressionWorkflow(mock_gh).handle_merged_pr(ctx, merged_pr_payload(pr_number=5))
-
-    comments = milestone_comments(mock_gh)
-    assert len(comments) == 1
-    assert "5 merged PRs" in comments[0]
-
-
-@pytest.mark.asyncio
-async def test_failed_index_check_still_counts_the_merged_pr(mock_gh, ctx):
-    mock_gh.search_issues = lagging_search(
-        merged_total=0, index_check_error=RuntimeError("rate limited")
-    )
-
-    await ProgressionWorkflow(mock_gh).handle_merged_pr(ctx, merged_pr_payload(pr_number=5))
-
-    assert any("First merged PR" in c for c in milestone_comments(mock_gh))
+    assert stats["merged_prs"] == expected_total
 
 
 @pytest.mark.asyncio
@@ -1025,18 +956,12 @@ async def test_already_suggested_matches_login_case_insensitively(mock_gh, ctx):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("role, celebrates", [
-    ("read", True), ("none", True), ("triage", True), ("admin", True),
-    ("maintain", False), ("write", False), (None, False),
-])
-async def test_stored_counts_drive_configurable_milestones(mock_gh, ctx, role, celebrates):
+async def test_find_progression_stats_from_stored_contributions(mock_gh, ctx):
     from app.db.models import Account, AccountRepo
     from app.workflows.counters import record_merge, record_review
 
     db = ctx["db"]
-    account = Account(
-        github_installation_id=42, github_account_id=23, org_login="hiero", account_type="Organization",
-    )
+    account = Account(github_installation_id=42, github_account_id=23, org_login="hiero")
     db.add(account)
     await db.flush()
     db.add(AccountRepo(account_id=account.id, repo_name="sdk-js", contribution_backfill_page=0))
@@ -1046,20 +971,12 @@ async def test_stored_counts_drive_configurable_milestones(mock_gh, ctx, role, c
     await record_review(db, "hiero", "sdk-js", 9, 101)
     await db.commit()
     ctx.update(account=account, new_contribution=True)
-    ctx["config"].workflows.progression.milestone_thresholds = [2]
-    ctx["config"].workflows.progression.recommend_issues_after_merge = False
-    mock_gh.get_collaborator_role.return_value = role
-    payload = merged_pr_payload(login="alice-renamed")
-    payload["pull_request"]["user"]["id"] = 101
+    user = {"id": 101, "login": "alice-renamed"}
 
-    workflow = ProgressionWorkflow(mock_gh)
-    with patch.object(workflow, "_collect_stats", AsyncMock()) as fallback:
-        await workflow.handle_merged_pr(ctx, payload)
-        ctx["new_contribution"] = False
-        await workflow.handle_merged_pr(ctx, payload)
+    stats = await ProgressionWorkflow(mock_gh)._stored_stats(ctx, user)
 
-    fallback.assert_not_awaited()
-    assert sum("2 merged PRs" in comment for comment in all_comments(mock_gh)) == int(celebrates)
+    assert stats["merged_prs"] == 2
+    assert stats["reviews_given"] == 1
 
 
 @pytest.mark.asyncio

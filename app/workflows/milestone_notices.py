@@ -22,6 +22,7 @@ from app.db.models import (
 )
 from app.github.client import GitHubClient
 from app.utils.logger import get_logger
+from app.workflows.counters import merge_rank
 from app.workflows.issuemanagement import _is_own_comment
 
 log = get_logger("contributions.milestones")
@@ -119,9 +120,10 @@ async def _expand_crossings(
         await db.commit()
         return []
 
-    count, historical = (await db.execute(select(
-        func.count(), func.count().filter(CountedMerge.merged_at < baseline),
-    ).select_from(CountedMerge).where(*author_merges))).one()
+    count = await merge_rank(db, notice.owner, notice.repo, notice.author_id, notice.pr_number, event_time)
+    historical = await db.scalar(
+        select(func.count()).select_from(CountedMerge).where(*author_merges, CountedMerge.merged_at < baseline)
+    )
     templates = (
         {milestone.at: milestone.message for milestone in cfg.milestones}
         if cfg.milestones is not None else dict.fromkeys(cfg.milestone_thresholds)
@@ -130,8 +132,8 @@ async def _expand_crossings(
     reserved = await _claim_thresholds(db, notice, due)
     notices = [queue_milestone(
         db, notice.owner, notice.repo, notice.installation_id, notice.pr_number, "crossing", notice.login,
-        at, False, body=(templates[at] or "🎉 @{author} — **{merged_prs} merged PRs** in this repository!")
-        .format(author=notice.login, merged_prs=count),
+        at, False, body=templates[at].format(author=notice.login, merged_prs=count)
+        if templates[at] is not None else milestone_body("merge", at, False, notice.login),
     ) for at in due if at in reserved]
     await db.commit()
     return notices
@@ -165,6 +167,8 @@ async def _qualify(
         return None
 
     if role is None:
+        if notice.kind == "crossing":
+            raise RuntimeError("GitHub returned no verifiable collaborator role")
         log.warning(
             "GitHub returned no verifiable role for @%s in %s/%s; skipping milestone notice",
             notice.login,
@@ -208,12 +212,13 @@ async def deliver_milestone(
                 async with asyncio.timeout(_ATTEMPT_TIMEOUT):
                     config = await loader.load(notice.owner, notice.repo, notice.installation_id)
             except ConfigInvalid:
+                if notice.kind == "crossing" or (notice.kind == "merge" and notice.author_id is not None):
+                    raise
                 config = None
             cfg = config.workflows.progression if config is not None else None
             body = None
             if cfg and cfg.enabled and cfg.celebrate_milestones:
-                if (notice.kind == "merge" and notice.author_id is not None
-                        and (cfg.milestones is not None or not notice.history_pending)):
+                if notice.kind == "merge" and notice.author_id is not None:
                     for crossing in await _expand_crossings(db, notice, lease, cfg):
                         await deliver_milestone(db, gh, crossing, loader)
                     return
@@ -224,11 +229,6 @@ async def deliver_milestone(
                     update(PendingMilestoneNotice).where(*claim).values(body=body, post_started=True)
                     .returning(PendingMilestoneNotice.id)
                 )
-                if (prepared is not None and notice.kind == "merge" and notice.author_id is not None
-                        and not await _claim_thresholds(db, notice, [notice.count])):
-                    await db.execute(delete(PendingMilestoneNotice).where(*claim))
-                    await db.commit()
-                    return
                 await db.commit()
                 if prepared is None:
                     return

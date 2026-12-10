@@ -1,13 +1,14 @@
 import asyncio
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config.schema import RepoConfig
 from app.db.database import Base
-from app.db.models import PendingMilestoneNotice
+from app.db.models import MilestoneAward, PendingMilestoneNotice
 from app.workflows.milestone_notices import queue_milestone, retry_milestone_notices
 
 
@@ -69,6 +70,32 @@ async def test_confirmed_ineligible_role_clears_notice_without_retry(db, role):
     gh.get_collaborator_role.assert_awaited_once()
     gh.post_comment.assert_not_awaited()
     assert (await db.scalars(select(PendingMilestoneNotice))).all() == []
+
+
+@pytest.mark.asyncio
+async def test_unverifiable_crossing_preserves_award_and_retries(db):
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+    loader = AsyncMock()
+    loader.load.return_value = RepoConfig(repo="hiero/sdk")
+    gh = AsyncMock()
+    gh.get_collaborator_role.side_effect = [None, "read"]
+    db.add(MilestoneAward(owner="hiero", repo="sdk", author_id=101, threshold=1))
+    notice_id = queue_milestone(
+        db, "hiero", "sdk", 7, 42, "crossing", "Alice", 1, False, body="First merge",
+    )
+    await db.commit()
+
+    await retry_milestone_notices(gh, loader, sessions)
+    gh.post_comment.assert_not_awaited()
+    assert await db.get(PendingMilestoneNotice, notice_id) is not None
+    assert list(await db.scalars(select(MilestoneAward.threshold))) == [1]
+
+    await db.execute(update(PendingMilestoneNotice).values(available_at=datetime.now(UTC) - timedelta(seconds=1)))
+    await db.commit()
+    await retry_milestone_notices(gh, loader, sessions)
+    await retry_milestone_notices(gh, loader, sessions)
+    gh.post_comment.assert_awaited_once_with("hiero", "sdk", 42, f"First merge\n\n<!-- hiero-bot:milestone:{notice_id} -->", 7)
+    assert await db.get(PendingMilestoneNotice, notice_id) is None
 
 
 @pytest.mark.asyncio

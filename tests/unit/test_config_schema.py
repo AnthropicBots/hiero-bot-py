@@ -541,6 +541,16 @@ def test_every_schema_field_has_a_runtime_reader():
     schema_paths = collect_field_paths(RepoConfig)
 
     indirect_reader_contracts = {
+        "workflows.progression.celebrate_milestones": [
+            ("app/workflows/milestone_notices.py", None, "deliver_milestone", "cfg.celebrate_milestones"),
+        ],
+        "workflows.progression.milestone_thresholds": [
+            ("app/workflows/milestone_notices.py", None, "_expand_crossings", "cfg.milestone_thresholds"),
+            ("app/workflows/milestone_notices.py", None, "_qualify", "cfg.milestone_thresholds"),
+        ],
+        "workflows.progression.milestones": [
+            ("app/workflows/milestone_notices.py", None, "_expand_crossings", "cfg.milestones"),
+        ],
         "workflows.progression.milestones.at": [
             ("app/workflows/milestone_notices.py", None, "_expand_crossings", "milestone.at"),
         ],
