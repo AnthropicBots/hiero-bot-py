@@ -1,5 +1,4 @@
 # tests/unit/test_migrations.py
-
 import pytest
 from alembic.script import ScriptDirectory
 from sqlalchemy import MetaData, inspect, text
@@ -13,6 +12,16 @@ from app.db.database import Base, init_db, make_alembic_config
 def _check_sync(connection, cfg) -> None:
     cfg.attributes["connection"] = connection
     command.check(cfg)
+
+
+def _upgrade_to_revision(connection, cfg, revision: str) -> None:
+    cfg.attributes["connection"] = connection
+    command.upgrade(cfg, revision)
+
+
+def _downgrade_to_revision(connection, cfg, revision: str) -> None:
+    cfg.attributes["connection"] = connection
+    command.downgrade(cfg, revision)
 
 
 async def test_alembic_upgrade_head_and_models_in_sync(tmp_path):
@@ -45,6 +54,132 @@ async def test_init_db_is_idempotent_at_head(tmp_path):
     try:
         await init_db(target_engine=test_engine)
         await init_db(target_engine=test_engine)
+    finally:
+        await test_engine.dispose()
+
+
+async def test_upgrade_preserves_existing_account_and_oauth_token(tmp_path):
+    """Upgrading a populated legacy database preserves account and OAuth data."""
+    db_path = tmp_path / "populated_legacy.db"
+    url = f"sqlite+aiosqlite:///{db_path}"
+    test_engine = create_async_engine(url, future=True)
+    cfg = make_alembic_config(url)
+
+    try:
+        # Create the schema at the revision immediately before the migration
+        # that introduces account_type and user_oauth_tokens.
+        async with test_engine.begin() as conn:
+            await conn.run_sync(
+                _upgrade_to_revision,
+                cfg,
+                "0154725d6a01",
+            )
+
+        # Seed records that must survive the next migration.
+        async with test_engine.begin() as conn:
+            await conn.execute(
+                text(
+                    """
+                    INSERT INTO accounts (
+                        github_installation_id,
+                        org_login,
+                        created_at
+                    )
+                    VALUES (
+                        987654,
+                        'existing-org',
+                        CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+            )
+            await conn.execute(
+                text(
+                    """
+                    INSERT INTO users (
+                        github_user_id,
+                        github_login,
+                        encrypted_oauth_token,
+                        created_at
+                    )
+                    VALUES (
+                        123456,
+                        'existing-user',
+                        'encrypted-existing-token',
+                        CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+            )
+
+        # Upgrade the populated database through the migration under test.
+        async with test_engine.begin() as conn:
+            await conn.run_sync(
+                _upgrade_to_revision,
+                cfg,
+                "head",
+            )
+
+        async with test_engine.connect() as conn:
+            account_type = await conn.scalar(
+                text(
+                    """
+                    SELECT account_type
+                    FROM accounts
+                    WHERE github_installation_id = 987654
+                    """
+                )
+            )
+            assert account_type == "Organization"
+
+            token_row = (
+                await conn.execute(
+                    text(
+                        """
+                        SELECT encrypted_access_token, scope
+                        FROM user_oauth_tokens
+                        WHERE user_id = (
+                            SELECT id
+                            FROM users
+                            WHERE github_user_id = 123456
+                        )
+                        """
+                    )
+                )
+            ).one()
+
+            assert token_row.encrypted_access_token == "encrypted-existing-token"
+            assert token_row.scope == "read:org"
+
+            user_columns = await conn.run_sync(
+                lambda sync_conn: {
+                    column["name"]
+                    for column in inspect(sync_conn).get_columns("users")
+                }
+            )
+            assert "encrypted_oauth_token" not in user_columns
+
+        # Downgrade and verify that the legacy OAuth token is restored.
+        async with test_engine.begin() as conn:
+            await conn.run_sync(
+                _downgrade_to_revision,
+                cfg,
+                "0154725d6a01",
+            )
+
+        async with test_engine.connect() as conn:
+            restored_token = await conn.scalar(
+                text(
+                    """
+                    SELECT encrypted_oauth_token
+                    FROM users
+                    WHERE github_user_id = 123456
+                    """
+                )
+            )
+
+            assert restored_token == "encrypted-existing-token"
+
     finally:
         await test_engine.dispose()
 

@@ -291,7 +291,11 @@ class Account(Base):
     github_installation_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True)
     github_account_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
     org_login: Mapped[str] = mapped_column(String(128), index=True)
-    account_type: Mapped[str] = mapped_column(String(32), default="Organization")
+    account_type: Mapped[str] = mapped_column(
+        String(32),
+        default="Organization",
+        server_default="Organization",
+    )
     plan_tier: Mapped[str] = mapped_column(
         String(32), default="free", server_default="free"
     )
