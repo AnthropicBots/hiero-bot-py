@@ -16,13 +16,12 @@ from app.config.schema import ProgressionConfig
 from app.db.models import (
     Account,
     AccountRepo,
-    CountedMerge,
     MilestoneAward,
     PendingMilestoneNotice,
 )
 from app.github.client import GitHubClient
 from app.utils.logger import get_logger
-from app.workflows.counters import merge_rank
+from app.workflows.counters import contributor_id
 from app.workflows.issuemanagement import _is_own_comment
 
 log = get_logger("contributions.milestones")
@@ -84,16 +83,55 @@ async def _claim_thresholds(
     return set(await db.scalars(claim))
 
 
+async def _authoritative_merge_order(gh: GitHubClient, notice: PendingMilestoneNotice) -> list[tuple[datetime, int]]:
+    # Include all PR states so opening or closing a PR doesn't move it between pages.
+    path = f"/repos/{notice.owner}/{notice.repo}/pulls"
+    pulls = await gh.paginate(
+        path, notice.installation_id,
+        params={"state": "all", "sort": "created", "direction": "asc"}, require_complete=True,
+    )
+    merges = {}
+    for pr in pulls:
+        if pr["state"] != "closed" or contributor_id(pr.get("user") or {}) != notice.author_id:
+            continue
+        number = pr["number"]
+        if "merged_at" not in pr:
+            pr = await gh.get(f"{path}/{number}", notice.installation_id)
+        if merged_at := pr["merged_at"]:
+            merges[number] = datetime.fromisoformat(merged_at)
+    if notice.pr_number not in merges:
+        raise RuntimeError("The current merge is not yet visible in GitHub's pull requests")
+    return sorted((merged_at, number) for number, merged_at in merges.items())
+
+
 async def _expand_crossings(
-    db: AsyncSession, notice: PendingMilestoneNotice, lease: datetime, cfg: ProgressionConfig,
+    db: AsyncSession, gh: GitHubClient, notice: PendingMilestoneNotice, lease: datetime, cfg: ProgressionConfig,
 ) -> list[str]:
-    # Use the same repository row lock as the counter and backfill transactions.
-    repo = await db.scalar(
+    repo_query = (
         select(AccountRepo).join(Account, Account.id == AccountRepo.account_id)
         .where(Account.github_installation_id == notice.installation_id,
                func.lower(AccountRepo.repo_name) == notice.repo.lower())
-        .with_for_update(of=AccountRepo)
     )
+    backfill_page = await db.scalar(repo_query.with_only_columns(AccountRepo.contribution_backfill_page))
+    templates = (
+        {milestone.at: milestone.message for milestone in cfg.milestones}
+        if cfg.milestones is not None else dict.fromkeys(cfg.milestone_thresholds)
+    )
+    awarded = set(await db.scalars(select(MilestoneAward.threshold).where(
+        MilestoneAward.owner == notice.owner.lower(), MilestoneAward.repo == notice.repo.lower(),
+        MilestoneAward.author_id == notice.author_id,
+    )))
+    remaining = templates.keys() - awarded
+    await db.commit()
+    if backfill_page:
+        return []  # The existing lease schedules another attempt after the history import.
+
+    merges = []
+    if backfill_page == 0 and remaining:
+        async with asyncio.timeout(_ATTEMPT_TIMEOUT):
+            merges = await _authoritative_merge_order(gh, notice)
+    # Hold the lock only for persistence, not during the GitHub requests.
+    repo = await db.scalar(repo_query.with_for_update(of=AccountRepo).execution_options(populate_existing=True))
     if repo is not None and repo.contribution_backfill_page > 0:
         await db.rollback()
         return []  # The existing lease schedules another attempt after the history import.
@@ -109,57 +147,14 @@ async def _expand_crossings(
         return []
 
     baseline = repo.milestone_baseline_at or repo.created_at
-    author_merges = (
-        CountedMerge.owner == notice.owner.lower(), CountedMerge.repo == notice.repo.lower(),
-        CountedMerge.author_id == notice.author_id,
-    )
-    event_time = await db.scalar(select(CountedMerge.merged_at).where(
-        *author_merges, CountedMerge.pr_number == notice.pr_number,
-    ))
-    if event_time is None or event_time < baseline:
-        await db.commit()
-        return []
-
-    count = await merge_rank(db, notice.owner, notice.repo, notice.author_id, notice.pr_number, event_time)
-    historical = await db.scalar(
-        select(func.count()).select_from(CountedMerge).where(*author_merges, CountedMerge.merged_at < baseline)
-    )
-    templates = (
-        {milestone.at: milestone.message for milestone in cfg.milestones}
-        if cfg.milestones is not None else dict.fromkeys(cfg.milestone_thresholds)
-    )
-    due = sorted(at for at in templates if historical < at <= count)
-    eligible = []
-    for at in due:
-        ranked_pr = await db.scalar(
-            select(CountedMerge.pr_number).where(*author_merges)
-            .order_by(CountedMerge.merged_at, CountedMerge.pr_number)
-            .offset(at - 1).limit(1)
-        )
-        if ranked_pr is None:
-            continue
-
-        if ranked_pr != notice.pr_number:
-            pending = await db.scalar(
-                select(PendingMilestoneNotice.id).where(
-                    func.lower(PendingMilestoneNotice.owner) == notice.owner.lower(),
-                    func.lower(PendingMilestoneNotice.repo) == notice.repo.lower(),
-                    PendingMilestoneNotice.author_id == notice.author_id,
-                    PendingMilestoneNotice.pr_number == ranked_pr,
-                    PendingMilestoneNotice.kind == "merge",
-                ).limit(1)
-            )
-            if pending is not None:
-                continue
-
-        eligible.append(at)
-
-    reserved = await _claim_thresholds(db, notice, eligible)
+    event_rank = next((rank for rank, (_, number) in enumerate(merges, start=1) if number == notice.pr_number), 0)
+    due = sorted(at for at in remaining if at <= event_rank and merges[at - 1][0] >= baseline)
+    reserved = await _claim_thresholds(db, notice, due)
     notices = [queue_milestone(
-        db, notice.owner, notice.repo, notice.installation_id, notice.pr_number, "crossing", notice.login,
-        at, False, body=templates[at].format(author=notice.login, merged_prs=count)
+        db, notice.owner, notice.repo, notice.installation_id, merges[at - 1][1], "crossing", notice.login,
+        at, False, body=templates[at].format(author=notice.login, merged_prs=at)
         if templates[at] is not None else milestone_body("merge", at, False, notice.login),
-    ) for at in eligible if at in reserved]
+    ) for at in due if at in reserved]
     await db.commit()
     return notices
 
@@ -244,7 +239,7 @@ async def deliver_milestone(
             body = None
             if cfg and cfg.enabled and cfg.celebrate_milestones:
                 if notice.kind == "merge" and notice.author_id is not None:
-                    for crossing in await _expand_crossings(db, notice, lease, cfg):
+                    for crossing in await _expand_crossings(db, gh, notice, lease, cfg):
                         await deliver_milestone(db, gh, crossing, loader)
                     return
                 body = await _qualify(gh, cfg, notice)
