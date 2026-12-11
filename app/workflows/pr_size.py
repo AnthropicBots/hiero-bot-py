@@ -1,31 +1,15 @@
 from __future__ import annotations
 
-from fnmatch import fnmatchcase
-
 from app.config.schema import RepoConfig
 from app.github.client import GitHubClient
 from app.utils.logger import get_logger
+from app.utils.path_globs import matches_path
 from app.workflows.onboarding import BoundedLockRegistry
 
 log = get_logger("workflow.pr_size")
 _pr_size_locks = BoundedLockRegistry()
 # GitHub's List pull requests files endpoint caps its response at 3,000 files.
 _MAX_LISTED_FILES = 3_000
-
-
-def _matches_path(filename: str, pattern: str) -> bool:
-    parts = filename.split("/")
-    positions = {0}
-    for segment in pattern.split("/"):
-        if segment == "**":
-            # All positions after the earliest match are reachable recursively.
-            positions = set(range(min(positions), len(parts) + 1))
-        else:
-            positions = {index + 1 for index in positions
-                         if index < len(parts) and fnmatchcase(parts[index], segment)}
-        if not positions:
-            return False
-    return len(parts) in positions
 
 
 class PRSizeWorkflow:
@@ -61,7 +45,7 @@ class PRSizeWorkflow:
             total = sum(
                 file["additions"] + file["deletions"]
                 for file in files
-                if not any(_matches_path(file["filename"], pattern) for pattern in size.ignore_paths)
+                if not any(matches_path(file["filename"], pattern) for pattern in size.ignore_paths)
             )
         else:
             total = additions + deletions

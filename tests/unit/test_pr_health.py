@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from app.db.models import PRHealthScore
 from app.workflows.prhealth import PRHealthWorkflow
+from app.workflows.pullrequest import PullRequestWorkflow
 
 
 def make_pr(number=1, author="alice", additions=100, deletions=50, body="Closes #1"):
@@ -63,6 +64,27 @@ async def test_score_persisted_to_db(mock_gh, ctx):
     assert rows[0].pr_number == 1
     assert rows[0].pr_author == "alice"
     assert rows[0].score > 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("patterns, files, expected", [
+    (["checks/**/*.scenario"], ["checks/payments/card.scenario"], True),
+    (["checks/**/*.scenario"], ["tests/test_feature.py"], False),
+    ([], ["tests/test_feature.py"], False),
+])
+async def test_both_workflows_use_shared_test_file_patterns(mock_gh, ctx, db, patterns, files, expected):
+    gates = ctx["config"].workflows.pull_request.quality_gates
+    gates.require_tests = True
+    gates.require_dco = False
+    gates.test_file_patterns = patterns
+    mock_gh.list_pr_files = AsyncMock(return_value=[{"filename": name} for name in files])
+
+    pr = make_pr()
+    checks = await PullRequestWorkflow(mock_gh)._run_quality_checks(ctx, pr)
+    assert next(check.passed for check in checks if check.name == "Tests") is expected
+
+    await PRHealthWorkflow(mock_gh).score_pr(ctx, make_payload(pr))
+    assert (await db.scalars(select(PRHealthScore))).one().has_tests is expected
 
 
 @pytest.mark.asyncio
