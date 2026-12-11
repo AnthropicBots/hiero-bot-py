@@ -317,6 +317,66 @@ async def test_delayed_merge_notices_use_the_rank_at_each_pr(db):
 
 
 @pytest.mark.asyncio
+async def test_delayed_merge_notices_preserve_rank_ownership_out_of_order(db):
+    config = RepoConfig(repo="hiero/sdk")
+    config.workflows.progression.milestone_thresholds = [1, 2, 3]
+    router, gh, loader = make_router(config=config)
+    router._dispatch = AsyncMock()
+    gh.get_collaborator_role = AsyncMock(return_value="read")
+    gh.post_comment = AsyncMock()
+    account = Account(github_installation_id=7, org_login="hiero")
+    db.add(account)
+    await db.flush()
+    repo = AccountRepo(
+        account_id=account.id,
+        repo_name="sdk",
+        contribution_backfill_page=2,
+        milestone_baseline_at=datetime(2026, 10, 6, tzinfo=UTC),
+    )
+    db.add(repo)
+    await db.commit()
+
+    async def send_merge(number, at):
+        request = make_request({"X-GitHub-Event": "pull_request"}, {
+            "action": "closed",
+            "repository": {"owner": {"login": "hiero"}, "name": "sdk"},
+            "installation": {"id": 7},
+            "pull_request": {
+                "number": number,
+                "merged": True,
+                "merged_at": at,
+                "user": {"id": 101, "login": "Alice"},
+            },
+        })
+        assert await router.handle(request, db) == {"ok": True}
+
+    await send_merge(42, "2026-10-07T00:00:00Z")
+    await send_merge(41, "2026-10-07T00:00:00Z")
+    await send_merge(40, "2026-10-08T00:00:00Z")
+    gh.post_comment.assert_not_awaited()
+
+    repo.contribution_backfill_page = 0
+    retry_at = datetime.now(UTC) - timedelta(seconds=10)
+    for offset, number in enumerate((40, 42, 41)):
+        await db.execute(
+            update(PendingMilestoneNotice)
+            .where(PendingMilestoneNotice.pr_number == number)
+            .values(available_at=retry_at + timedelta(seconds=offset))
+        )
+    await db.commit()
+
+    await retry_milestone_notices(
+        gh, loader, async_sessionmaker(db.bind, expire_on_commit=False)
+    )
+
+    calls = gh.post_comment.await_args_list
+    assert [call.args[2] for call in calls] == [40, 42, 41]
+    assert "3 merged PRs" in calls[0].args[3]
+    assert "2 merged PRs" in calls[1].args[3]
+    assert "First merged PR" in calls[2].args[3]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("event, prior_comment_landed", [
     ("pull_request_review", False),
     ("pull_request_review", True),

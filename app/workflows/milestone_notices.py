@@ -129,12 +129,37 @@ async def _expand_crossings(
         if cfg.milestones is not None else dict.fromkeys(cfg.milestone_thresholds)
     )
     due = sorted(at for at in templates if historical < at <= count)
-    reserved = await _claim_thresholds(db, notice, due)
+    eligible = []
+    for at in due:
+        ranked_pr = await db.scalar(
+            select(CountedMerge.pr_number).where(*author_merges)
+            .order_by(CountedMerge.merged_at, CountedMerge.pr_number)
+            .offset(at - 1).limit(1)
+        )
+        if ranked_pr is None:
+            continue
+
+        if ranked_pr != notice.pr_number:
+            pending = await db.scalar(
+                select(PendingMilestoneNotice.id).where(
+                    func.lower(PendingMilestoneNotice.owner) == notice.owner.lower(),
+                    func.lower(PendingMilestoneNotice.repo) == notice.repo.lower(),
+                    PendingMilestoneNotice.author_id == notice.author_id,
+                    PendingMilestoneNotice.pr_number == ranked_pr,
+                    PendingMilestoneNotice.kind == "merge",
+                ).limit(1)
+            )
+            if pending is not None:
+                continue
+
+        eligible.append(at)
+
+    reserved = await _claim_thresholds(db, notice, eligible)
     notices = [queue_milestone(
         db, notice.owner, notice.repo, notice.installation_id, notice.pr_number, "crossing", notice.login,
         at, False, body=templates[at].format(author=notice.login, merged_prs=count)
         if templates[at] is not None else milestone_body("merge", at, False, notice.login),
-    ) for at in due if at in reserved]
+    ) for at in eligible if at in reserved]
     await db.commit()
     return notices
 
