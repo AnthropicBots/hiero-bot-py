@@ -16,6 +16,7 @@ from app.config.schema import ProgressionConfig
 from app.db.models import (
     Account,
     AccountRepo,
+    CountedMerge,
     MilestoneAward,
     PendingMilestoneNotice,
 )
@@ -82,78 +83,23 @@ async def _claim_thresholds(
     return set(await db.scalars(claim))
 
 
-async def _authoritative_merge_order(gh: GitHubClient, notice: PendingMilestoneNotice) -> list[tuple[datetime, int]]:
-    query = """
-        query($owner: String!, $name: String!, $cursor: String) {
-          repository(owner: $owner, name: $name) {
-            pullRequests(
-              first: 100,
-              after: $cursor,
-              states: [OPEN, CLOSED, MERGED],
-              orderBy: {field: CREATED_AT, direction: ASC}
-            ) {
-              nodes {
-                number
-                mergedAt
-                author {
-                  ... on User {
-                    fullDatabaseId
-                  }
-                }
-              }
-              pageInfo {
-                hasNextPage
-                endCursor
-              }
-            }
-          }
-        }
-    """
-    merges = {}
-    cursor = None
-
-    while True:
-        data = await gh.graphql(
-            query,
-            notice.installation_id,
-            variables={"owner": notice.owner, "name": notice.repo, "cursor": cursor},
+async def _authoritative_merge_order(
+    db: AsyncSession, notice: PendingMilestoneNotice,
+) -> list[tuple[datetime, int]]:
+    merges = list(await db.execute(
+        select(CountedMerge.merged_at, CountedMerge.pr_number)
+        .where(
+            CountedMerge.owner == notice.owner.lower(),
+            CountedMerge.repo == notice.repo.lower(),
+            CountedMerge.author_id == notice.author_id,
         )
-        repository = data.get("repository")
-        connection = repository.get("pullRequests") if isinstance(repository, dict) else None
-        if not isinstance(connection, dict):
-            raise TypeError("GitHub GraphQL did not return pull request history")
+        .order_by(CountedMerge.merged_at, CountedMerge.pr_number)
+    ))
 
-        nodes = connection.get("nodes")
-        page_info = connection.get("pageInfo")
-        if not isinstance(nodes, list) or not isinstance(page_info, dict):
-            raise TypeError("GitHub GraphQL returned incomplete pull request history")
+    if not any(number == notice.pr_number for _, number in merges):
+        raise RuntimeError("The current merge is missing from stored contribution history")
 
-        for pr in nodes:
-            if not isinstance(pr, dict):
-                continue
-            author = pr.get("author")
-            if not isinstance(author, dict) or author.get("fullDatabaseId") != notice.author_id:
-                continue
-            if merged_at := pr.get("mergedAt"):
-                number = pr.get("number")
-                if not isinstance(number, int):
-                    raise RuntimeError("GitHub GraphQL returned a merged PR without a number")
-                merges[number] = datetime.fromisoformat(merged_at)
-
-        has_next_page = page_info.get("hasNextPage")
-        if not isinstance(has_next_page, bool):
-            raise TypeError("GitHub GraphQL returned invalid pagination information")
-        if not has_next_page:
-            break
-
-        next_cursor = page_info.get("endCursor")
-        if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor:
-            raise RuntimeError("GitHub GraphQL returned an invalid pagination cursor")
-        cursor = next_cursor
-
-    if notice.pr_number not in merges:
-        raise RuntimeError("The current merge is not yet visible in GitHub's pull requests")
-    return sorted((merged_at, number) for number, merged_at in merges.items())
+    return [(merged_at, number) for merged_at, number in merges]
 
 
 async def _expand_crossings(
@@ -180,9 +126,8 @@ async def _expand_crossings(
 
     merges = []
     if backfill_page == 0 and remaining:
-        async with asyncio.timeout(_ATTEMPT_TIMEOUT):
-            merges = await _authoritative_merge_order(gh, notice)
-    # Hold the lock only for persistence, not during the GitHub requests.
+        merges = await _authoritative_merge_order(db, notice)
+    # Hold the lock only for persistence.
     repo = await db.scalar(repo_query.with_for_update(of=AccountRepo).execution_options(populate_existing=True))
     if repo is not None and repo.contribution_backfill_page > 0:
         await db.rollback()

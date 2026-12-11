@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config.schema import RepoConfig
 from app.db.database import Base
-from app.db.models import MilestoneAward, PendingMilestoneNotice
+from app.db.models import CountedMerge, MilestoneAward, PendingMilestoneNotice
 from app.workflows.milestone_notices import (
     _authoritative_merge_order,
     queue_milestone,
@@ -18,85 +18,67 @@ from app.workflows.milestone_notices import (
 
 
 @pytest.mark.asyncio
-async def test_authoritative_merge_order_follows_all_graphql_pages():
-    gh = AsyncMock()
-    gh.graphql.side_effect = [
-        {
-            "repository": {
-                "pullRequests": {
-                    "nodes": [
-                        {
-                            "number": 42,
-                            "mergedAt": "2026-10-08T00:00:00Z",
-                            "author": {"fullDatabaseId": 101},
-                        },
-                        {
-                            "number": 100,
-                            "mergedAt": None,
-                            "author": {"fullDatabaseId": 101},
-                        },
-                        {
-                            "number": 99,
-                            "mergedAt": "2026-10-07T00:00:00Z",
-                            "author": {"fullDatabaseId": 202},
-                        },
-                    ],
-                    "pageInfo": {
-                        "hasNextPage": True,
-                        "endCursor": "cursor-page-1",
-                    },
-                },
-            },
-        },
-        {
-            "repository": {
-                "pullRequests": {
-                    "nodes": [
-                        {
-                            "number": 41,
-                            "mergedAt": "2026-10-07T00:00:00Z",
-                            "author": {"fullDatabaseId": 101},
-                        },
-                        {
-                            "number": 43,
-                            "mergedAt": "2026-10-09T00:00:00Z",
-                            "author": {"fullDatabaseId": 101},
-                        },
-                    ],
-                    "pageInfo": {
-                        "hasNextPage": False,
-                        "endCursor": None,
-                    },
-                },
-            },
-        },
-    ]
+async def test_authoritative_merge_order_uses_stored_history(db):
+    db.add_all([
+        CountedMerge(
+            owner="hiero",
+            repo="sdk",
+            pr_number=42,
+            author_id=101,
+            merged_at=datetime(2026, 10, 8, tzinfo=UTC),
+        ),
+        CountedMerge(
+            owner="hiero",
+            repo="sdk",
+            pr_number=43,
+            author_id=101,
+            merged_at=datetime(2026, 10, 7, tzinfo=UTC),
+        ),
+        CountedMerge(
+            owner="hiero",
+            repo="sdk",
+            pr_number=41,
+            author_id=101,
+            merged_at=datetime(2026, 10, 7, tzinfo=UTC),
+        ),
+        CountedMerge(
+            owner="hiero",
+            repo="sdk",
+            pr_number=99,
+            author_id=202,
+            merged_at=datetime(2026, 10, 6, tzinfo=UTC),
+        ),
+        CountedMerge(
+            owner="other",
+            repo="sdk",
+            pr_number=40,
+            author_id=101,
+            merged_at=datetime(2026, 10, 5, tzinfo=UTC),
+        ),
+        CountedMerge(
+            owner="hiero",
+            repo="other",
+            pr_number=39,
+            author_id=101,
+            merged_at=datetime(2026, 10, 4, tzinfo=UTC),
+        ),
+    ])
+    await db.flush()
+
     notice = SimpleNamespace(
-        owner="hiero",
-        repo="sdk",
-        installation_id=7,
+        owner="Hiero",
+        repo="SDK",
         author_id=101,
         pr_number=42,
     )
 
-    result = await _authoritative_merge_order(gh, notice)
+    result = await _authoritative_merge_order(db, notice)
 
     assert result == [
         (datetime(2026, 10, 7, tzinfo=UTC), 41),
+        (datetime(2026, 10, 7, tzinfo=UTC), 43),
         (datetime(2026, 10, 8, tzinfo=UTC), 42),
-        (datetime(2026, 10, 9, tzinfo=UTC), 43),
     ]
-    assert gh.graphql.await_count == 2
-    assert gh.graphql.await_args_list[0].kwargs["variables"] == {
-        "owner": "hiero",
-        "name": "sdk",
-        "cursor": None,
-    }
-    assert gh.graphql.await_args_list[1].kwargs["variables"] == {
-        "owner": "hiero",
-        "name": "sdk",
-        "cursor": "cursor-page-1",
-    }
 
 
 @pytest.mark.asyncio
