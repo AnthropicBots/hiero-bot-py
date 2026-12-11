@@ -171,6 +171,7 @@ class WebhookRouter:
                         )
                     notice_id = queue_milestone(
                         db, owner, repo, installation_id, pr["number"], kind, login, milestone_count, backfill_page > 0,
+                        author_id=user_id if kind == "merge" else None,
                     )
                 if new_contribution:
                     await db.commit()
@@ -231,7 +232,6 @@ class WebhookRouter:
             "db": db,
             "account": account,
             "new_contribution": new_contribution,
-            "milestone_queued": notice_id is not None,
         }
 
         await self._dispatch(event, payload, ctx)

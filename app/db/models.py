@@ -359,6 +359,7 @@ class AccountRepo(Base):
     account_id: Mapped[int] = mapped_column(Integer, ForeignKey("accounts.id", ondelete="CASCADE"), index=True)
     repo_name: Mapped[str] = mapped_column(String(128), index=True)
     contribution_backfill_page: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    milestone_baseline_at: Mapped[datetime | None] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
 
     __table_args__ = (
@@ -405,8 +406,18 @@ class PendingMilestoneNotice(Base):
     pr_number: Mapped[int] = mapped_column(Integer)
     kind: Mapped[str] = mapped_column(String(8))
     login: Mapped[str] = mapped_column(String(128))
+    author_id: Mapped[int | None] = mapped_column(BigInteger)
     count: Mapped[int] = mapped_column(Integer)
     history_pending: Mapped[bool] = mapped_column(Boolean)
     body: Mapped[str | None] = mapped_column(Text)
     post_started: Mapped[bool] = mapped_column(Boolean, default=False)
     available_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+
+
+class MilestoneAward(Base):
+    __tablename__ = "milestone_awards"
+
+    owner: Mapped[str] = mapped_column(String(128), primary_key=True)
+    repo: Mapped[str] = mapped_column(String(128), primary_key=True)
+    author_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    threshold: Mapped[int] = mapped_column(Integer, primary_key=True)

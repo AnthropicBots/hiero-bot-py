@@ -1,14 +1,113 @@
 import asyncio
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config.schema import RepoConfig
 from app.db.database import Base
-from app.db.models import PendingMilestoneNotice
-from app.workflows.milestone_notices import queue_milestone, retry_milestone_notices
+from app.db.models import CountedMerge, MilestoneAward, PendingMilestoneNotice
+from app.workflows.milestone_notices import (
+    _github_merge_order,
+    _stored_merge_order,
+    queue_milestone,
+    retry_milestone_notices,
+)
+
+
+@pytest.mark.asyncio
+async def test_github_merge_order_reads_all_pages_and_scopes_to_contributor():
+    def connection(number, timestamp, author, next_cursor=None):
+        return {"data": {
+            "repository": {
+                "pullRequest": {"author": {"id": "contributor-node"}},
+                "pullRequests": {
+                    "nodes": [{"number": number, "mergedAt": timestamp, "author": {"id": author}}],
+                    "pageInfo": {"hasNextPage": next_cursor is not None, "endCursor": next_cursor},
+                },
+            },
+        }}
+
+    gh = SimpleNamespace(request=AsyncMock(side_effect=[
+        connection(40, "2026-10-08T00:00:00Z", "contributor-node", "first"),
+        connection(32, "2026-10-06T00:00:00Z", "other-node", "second"),
+        connection(41, "2026-10-07T00:00:00Z", "contributor-node"),
+    ]))
+    notice = SimpleNamespace(owner="hiero", repo="sdk", author_id=101, pr_number=40, installation_id=7)
+    order = await _github_merge_order(gh, notice)
+    assert [number for _, number in order] == [41, 40]
+    assert all(call.args == ("POST", "/graphql", 7) for call in gh.request.await_args_list)
+    assert {call.kwargs["json"]["variables"]["number"] for call in gh.request.await_args_list} == {40}
+    assert [call.kwargs["json"]["variables"]["cursor"] for call in gh.request.await_args_list] == [
+        None, "first", "second",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stored_merge_order_uses_stored_history(db):
+    db.add_all([
+        CountedMerge(
+            owner="hiero",
+            repo="sdk",
+            pr_number=42,
+            author_id=101,
+            merged_at=datetime(2026, 10, 8, tzinfo=UTC),
+        ),
+        CountedMerge(
+            owner="hiero",
+            repo="sdk",
+            pr_number=43,
+            author_id=101,
+            merged_at=datetime(2026, 10, 7, tzinfo=UTC),
+        ),
+        CountedMerge(
+            owner="hiero",
+            repo="sdk",
+            pr_number=41,
+            author_id=101,
+            merged_at=datetime(2026, 10, 7, tzinfo=UTC),
+        ),
+        CountedMerge(
+            owner="hiero",
+            repo="sdk",
+            pr_number=99,
+            author_id=202,
+            merged_at=datetime(2026, 10, 6, tzinfo=UTC),
+        ),
+        CountedMerge(
+            owner="other",
+            repo="sdk",
+            pr_number=40,
+            author_id=101,
+            merged_at=datetime(2026, 10, 5, tzinfo=UTC),
+        ),
+        CountedMerge(
+            owner="hiero",
+            repo="other",
+            pr_number=39,
+            author_id=101,
+            merged_at=datetime(2026, 10, 4, tzinfo=UTC),
+        ),
+    ])
+    await db.flush()
+
+    notice = SimpleNamespace(
+        owner="Hiero",
+        repo="SDK",
+        author_id=101,
+        pr_number=42,
+    )
+
+    result = await _stored_merge_order(db, notice)
+
+    assert result == [
+        (datetime(2026, 10, 7, tzinfo=UTC), 41),
+        (datetime(2026, 10, 7, tzinfo=UTC), 43),
+        (datetime(2026, 10, 8, tzinfo=UTC), 42),
+    ]
 
 
 @pytest.mark.asyncio
@@ -69,6 +168,32 @@ async def test_confirmed_ineligible_role_clears_notice_without_retry(db, role):
     gh.get_collaborator_role.assert_awaited_once()
     gh.post_comment.assert_not_awaited()
     assert (await db.scalars(select(PendingMilestoneNotice))).all() == []
+
+
+@pytest.mark.asyncio
+async def test_unverifiable_crossing_preserves_award_and_retries(db):
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+    loader = AsyncMock()
+    loader.load.return_value = RepoConfig(repo="hiero/sdk")
+    gh = AsyncMock()
+    gh.get_collaborator_role.side_effect = [None, "read"]
+    db.add(MilestoneAward(owner="hiero", repo="sdk", author_id=101, threshold=1))
+    notice_id = queue_milestone(
+        db, "hiero", "sdk", 7, 42, "crossing", "Alice", 1, False, body="First merge",
+    )
+    await db.commit()
+
+    await retry_milestone_notices(gh, loader, sessions)
+    gh.post_comment.assert_not_awaited()
+    assert await db.get(PendingMilestoneNotice, notice_id) is not None
+    assert list(await db.scalars(select(MilestoneAward.threshold))) == [1]
+
+    await db.execute(update(PendingMilestoneNotice).values(available_at=datetime.now(UTC) - timedelta(seconds=1)))
+    await db.commit()
+    await retry_milestone_notices(gh, loader, sessions)
+    await retry_milestone_notices(gh, loader, sessions)
+    gh.post_comment.assert_awaited_once_with("hiero", "sdk", 42, f"First merge\n\n<!-- hiero-bot:milestone:{notice_id} -->", 7)
+    assert await db.get(PendingMilestoneNotice, notice_id) is None
 
 
 @pytest.mark.asyncio
