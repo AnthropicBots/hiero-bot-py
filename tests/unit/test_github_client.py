@@ -714,6 +714,78 @@ async def test_list_installations_retries_secondary_limit_with_wait_cap():
 
 
 @pytest.mark.asyncio
+async def test_graphql_sends_query_and_returns_data():
+    client = GitHubClient()
+    expected_data = {"repository": {"pullRequests": {"nodes": []}}}
+
+    try:
+        with patch.object(
+            client,
+            "post",
+            new=AsyncMock(return_value={"data": expected_data}),
+        ) as mock_post:
+            result = await client.graphql(
+                "query { repository { pullRequests { nodes { number } } } }",
+                42,
+                variables={"cursor": "abc"},
+            )
+
+        assert result == expected_data
+        mock_post.assert_awaited_once_with(
+            "/graphql",
+            42,
+            json={
+                "query": "query { repository { pullRequests { nodes { number } } } }",
+                "variables": {"cursor": "abc"},
+            },
+        )
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_graphql_raises_on_response_errors():
+    client = GitHubClient()
+
+    try:
+        with patch.object(
+            client,
+            "post",
+            new=AsyncMock(return_value={
+                "data": None,
+                "errors": [{"message": "Not authorized"}],
+            }),
+        ), pytest.raises(RuntimeError, match="Not authorized"):
+            await client.graphql("query { viewer { login } }", 42)
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "response",
+    [
+        None,
+        {},
+        {"data": None},
+        {"data": []},
+    ],
+)
+async def test_graphql_rejects_invalid_responses(response):
+    client = GitHubClient()
+
+    try:
+        with patch.object(
+            client,
+            "post",
+            new=AsyncMock(return_value=response),
+        ), pytest.raises(TypeError):
+            await client.graphql("query { viewer { login } }", 42)
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
 async def test_search_issues_passes_query_pagination_and_sort_params():
     client = GitHubClient()
 

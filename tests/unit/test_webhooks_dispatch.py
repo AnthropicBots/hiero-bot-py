@@ -44,11 +44,21 @@ def make_router(config=_UNSET):
 
 
 def mock_merge_history(gh, *merges):
-    gh.paginate = AsyncMock(return_value=[
-        {"number": number, "state": "closed", "merged_at": merged_at,
-         "user": {"id": 101, "login": "Alice"}}
-        for number, merged_at in merges
-    ])
+    gh.graphql = AsyncMock(return_value={
+        "repository": {
+            "pullRequests": {
+                "nodes": [
+                    {
+                        "number": number,
+                        "mergedAt": merged_at,
+                        "author": {"fullDatabaseId": 101},
+                    }
+                    for number, merged_at in merges
+                ],
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+            },
+        },
+    })
 
 
 # ── Timestamp skew (defense-in-depth #2) ────────────────────────────────
@@ -397,10 +407,16 @@ async def test_out_of_order_webhooks_and_notices_preserve_rank_ownership(db, bac
     assert "First merged PR" in calls[0].args[3]
     assert "2 merged PRs" in calls[1].args[3]
     assert "3 merged PRs" in calls[2].args[3]
-    gh.paginate.assert_awaited_once_with(
-        "/repos/hiero/sdk/pulls", 7,
-        params={"state": "all", "sort": "created", "direction": "asc"}, require_complete=True,
-    )
+    gh.graphql.assert_awaited_once()
+    query, installation_id = gh.graphql.await_args.args
+    assert "states: [OPEN, CLOSED, MERGED]" in query
+    assert "orderBy: {field: CREATED_AT, direction: ASC}" in query
+    assert installation_id == 7
+    assert gh.graphql.await_args.kwargs["variables"] == {
+        "owner": "hiero",
+        "name": "sdk",
+        "cursor": None,
+    }
 
 
 @pytest.mark.asyncio

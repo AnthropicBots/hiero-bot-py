@@ -360,6 +360,30 @@ class GitHubClient:
     async def post(self, path: str, installation_id: int, **kwargs: Any) -> Any:
         return await self.request("POST", path, installation_id, **kwargs)
 
+    async def graphql(
+        self,
+        query: str,
+        installation_id: int,
+        *,
+        variables: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        response = await self.post(
+            "/graphql",
+            installation_id,
+            json={"query": query, "variables": variables or {}},
+        )
+        if not isinstance(response, dict):
+            raise TypeError("GitHub GraphQL returned an invalid response")
+
+        if errors := response.get("errors"):
+            raise RuntimeError(f"GitHub GraphQL request failed: {errors}")
+
+        data = response.get("data")
+        if not isinstance(data, dict):
+            raise TypeError("GitHub GraphQL response did not contain valid data")
+
+        return data
+
     async def patch(self, path: str, installation_id: int, **kwargs: Any) -> Any:
         return await self.request("PATCH", path, installation_id, **kwargs)
 

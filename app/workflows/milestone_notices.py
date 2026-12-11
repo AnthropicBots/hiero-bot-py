@@ -21,7 +21,6 @@ from app.db.models import (
 )
 from app.github.client import GitHubClient
 from app.utils.logger import get_logger
-from app.workflows.counters import contributor_id
 from app.workflows.issuemanagement import _is_own_comment
 
 log = get_logger("contributions.milestones")
@@ -84,21 +83,74 @@ async def _claim_thresholds(
 
 
 async def _authoritative_merge_order(gh: GitHubClient, notice: PendingMilestoneNotice) -> list[tuple[datetime, int]]:
-    # Include all PR states so opening or closing a PR doesn't move it between pages.
-    path = f"/repos/{notice.owner}/{notice.repo}/pulls"
-    pulls = await gh.paginate(
-        path, notice.installation_id,
-        params={"state": "all", "sort": "created", "direction": "asc"}, require_complete=True,
-    )
+    query = """
+        query($owner: String!, $name: String!, $cursor: String) {
+          repository(owner: $owner, name: $name) {
+            pullRequests(
+              first: 100,
+              after: $cursor,
+              states: [OPEN, CLOSED, MERGED],
+              orderBy: {field: CREATED_AT, direction: ASC}
+            ) {
+              nodes {
+                number
+                mergedAt
+                author {
+                  ... on User {
+                    fullDatabaseId
+                  }
+                }
+              }
+              pageInfo {
+                hasNextPage
+                endCursor
+              }
+            }
+          }
+        }
+    """
     merges = {}
-    for pr in pulls:
-        if pr["state"] != "closed" or contributor_id(pr.get("user") or {}) != notice.author_id:
-            continue
-        number = pr["number"]
-        if "merged_at" not in pr:
-            pr = await gh.get(f"{path}/{number}", notice.installation_id)
-        if merged_at := pr["merged_at"]:
-            merges[number] = datetime.fromisoformat(merged_at)
+    cursor = None
+
+    while True:
+        data = await gh.graphql(
+            query,
+            notice.installation_id,
+            variables={"owner": notice.owner, "name": notice.repo, "cursor": cursor},
+        )
+        repository = data.get("repository")
+        connection = repository.get("pullRequests") if isinstance(repository, dict) else None
+        if not isinstance(connection, dict):
+            raise TypeError("GitHub GraphQL did not return pull request history")
+
+        nodes = connection.get("nodes")
+        page_info = connection.get("pageInfo")
+        if not isinstance(nodes, list) or not isinstance(page_info, dict):
+            raise TypeError("GitHub GraphQL returned incomplete pull request history")
+
+        for pr in nodes:
+            if not isinstance(pr, dict):
+                continue
+            author = pr.get("author")
+            if not isinstance(author, dict) or author.get("fullDatabaseId") != notice.author_id:
+                continue
+            if merged_at := pr.get("mergedAt"):
+                number = pr.get("number")
+                if not isinstance(number, int):
+                    raise RuntimeError("GitHub GraphQL returned a merged PR without a number")
+                merges[number] = datetime.fromisoformat(merged_at)
+
+        has_next_page = page_info.get("hasNextPage")
+        if not isinstance(has_next_page, bool):
+            raise TypeError("GitHub GraphQL returned invalid pagination information")
+        if not has_next_page:
+            break
+
+        next_cursor = page_info.get("endCursor")
+        if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor:
+            raise RuntimeError("GitHub GraphQL returned an invalid pagination cursor")
+        cursor = next_cursor
+
     if notice.pr_number not in merges:
         raise RuntimeError("The current merge is not yet visible in GitHub's pull requests")
     return sorted((merged_at, number) for number, merged_at in merges.items())
