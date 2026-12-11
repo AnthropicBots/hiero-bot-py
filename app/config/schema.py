@@ -8,6 +8,7 @@ from typing import Annotated, Literal, get_args
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.utils.logger import get_logger
+from app.utils.pr_checks import TEST_FILE_PATTERNS
 from app.utils.safe_regex import validate_pattern
 
 log = get_logger("config.schema")
@@ -80,6 +81,7 @@ class AIReviewConfig(BaseModel):
 # Quality Gates
 class QualityGatesConfig(BaseModel):
     require_tests: bool = True
+    test_file_patterns: list[str] = Field(default_factory=lambda: list(TEST_FILE_PATTERNS))
     require_dco: bool = True
     require_gpg_signature: bool = False
     max_files_changed: int | None = Field(default=None, gt=0)

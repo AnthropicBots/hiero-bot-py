@@ -87,6 +87,9 @@ workflows:
 
     quality_gates:
       require_tests: true
+      # Replaces the default test paths for quality gates and PR health scoring.
+      # Use repository-relative, case-sensitive globs. An empty list matches nothing.
+      # test_file_patterns: ["checks/**/*.scenario"]
       require_dco: true
       require_gpg_signature: false
       # max_files_changed: 50
