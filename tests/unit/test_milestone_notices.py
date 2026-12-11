@@ -11,14 +11,42 @@ from app.config.schema import RepoConfig
 from app.db.database import Base
 from app.db.models import CountedMerge, MilestoneAward, PendingMilestoneNotice
 from app.workflows.milestone_notices import (
-    _authoritative_merge_order,
+    _github_merge_order,
+    _stored_merge_order,
     queue_milestone,
     retry_milestone_notices,
 )
 
 
 @pytest.mark.asyncio
-async def test_authoritative_merge_order_uses_stored_history(db):
+async def test_github_merge_order_reads_all_pages_and_scopes_to_contributor():
+    def connection(number, timestamp, author, next_cursor=None):
+        return {
+            "repository": {
+                "pullRequest": {"author": {"id": "contributor-node"}},
+                "pullRequests": {
+                    "nodes": [{"number": number, "mergedAt": timestamp, "author": {"id": author}}],
+                    "pageInfo": {"hasNextPage": next_cursor is not None, "endCursor": next_cursor},
+                },
+            },
+        }
+
+    gh = SimpleNamespace(graphql=AsyncMock(side_effect=[
+        connection(40, "2026-10-08T00:00:00Z", "contributor-node", "first"),
+        connection(32, "2026-10-06T00:00:00Z", "other-node", "second"),
+        connection(41, "2026-10-07T00:00:00Z", "contributor-node"),
+    ]))
+    notice = SimpleNamespace(owner="hiero", repo="sdk", author_id=101, pr_number=40, installation_id=7)
+    order = await _github_merge_order(gh, notice)
+    assert [number for _, number in order] == [41, 40]
+    assert {call.kwargs["variables"]["number"] for call in gh.graphql.await_args_list} == {40}
+    assert [call.kwargs["variables"]["cursor"] for call in gh.graphql.await_args_list] == [
+        None, "first", "second",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stored_merge_order_uses_stored_history(db):
     db.add_all([
         CountedMerge(
             owner="hiero",
@@ -72,7 +100,7 @@ async def test_authoritative_merge_order_uses_stored_history(db):
         pr_number=42,
     )
 
-    result = await _authoritative_merge_order(db, notice)
+    result = await _stored_merge_order(db, notice)
 
     assert result == [
         (datetime(2026, 10, 7, tzinfo=UTC), 41),
