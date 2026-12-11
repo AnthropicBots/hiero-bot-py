@@ -50,7 +50,7 @@ def make_router(config=_UNSET):
 
 
 def mock_github_merges(gh, *merges):
-    gh.graphql = AsyncMock(return_value={
+    gh.request = AsyncMock(return_value={"data": {
         "repository": {
             "pullRequest": {"author": {"id": "contributor-node"}},
             "pullRequests": {
@@ -61,7 +61,7 @@ def mock_github_merges(gh, *merges):
                 "pageInfo": {"hasNextPage": False},
             },
         },
-    })
+    }})
 
 
 # ── Timestamp skew (defense-in-depth #2) ────────────────────────────────
@@ -446,12 +446,12 @@ async def test_out_of_order_webhooks_after_backfill_use_actual_merge_order(db, t
     await send_merge(40, "2026-10-08T00:00:00Z")
     assert await contribution_counts(db, "hiero", "sdk", 101) == (1, 0)
     if thresholds == [3]:
-        gh.graphql.assert_not_awaited()
+        gh.request.assert_not_awaited()
     await send_merge(42, "2026-10-07T00:00:00Z")
     await send_merge(41, "2026-10-07T00:00:00Z")
 
     assert [call.args[2] for call in gh.post_comment.await_args_list] == expected
-    gh.graphql.assert_awaited_once()
+    gh.request.assert_awaited_once()
 
 
 @pytest.mark.asyncio

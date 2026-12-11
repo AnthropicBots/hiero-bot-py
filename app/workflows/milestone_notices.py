@@ -140,11 +140,16 @@ async def _github_merge_order(gh: GitHubClient, notice: PendingMilestoneNotice) 
     author_id = None
 
     while True:
-        data = await gh.graphql(
-            query,
-            notice.installation_id,
-            variables={"owner": notice.owner, "name": notice.repo, "cursor": cursor, "number": notice.pr_number},
+        response = await gh.request(
+            "POST", "/graphql", notice.installation_id,
+            json={
+                "query": query,
+                "variables": {"owner": notice.owner, "name": notice.repo, "cursor": cursor, "number": notice.pr_number},
+            },
         )
+        data = response.get("data") if isinstance(response, dict) else None
+        if not isinstance(data, dict) or response.get("errors"):
+            raise RuntimeError("GitHub GraphQL returned incomplete pull request history")
         repository = data.get("repository")
         connection = repository.get("pullRequests") if isinstance(repository, dict) else None
         if not isinstance(connection, dict):
