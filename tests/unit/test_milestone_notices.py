@@ -20,30 +20,55 @@ from app.workflows.milestone_notices import (
 
 @pytest.mark.asyncio
 async def test_github_merge_order_reads_all_pages_and_scopes_to_contributor():
-    def connection(number, timestamp, author, next_cursor=None):
+    def connection(number, timestamp, next_cursor=None):
         return {"data": {
             "repository": {
-                "pullRequest": {"author": {"id": "contributor-node"}},
-                "pullRequests": {
-                    "nodes": [{"number": number, "mergedAt": timestamp, "author": {"id": author}}],
-                    "pageInfo": {"hasNextPage": next_cursor is not None, "endCursor": next_cursor},
+                "pullRequest": {
+                    "author": {
+                        "id": "contributor-node",
+                        "login": "Alice",
+                    },
+                },
+            },
+            "search": {
+                "issueCount": 2,
+                "nodes": [{
+                    "number": number,
+                    "mergedAt": timestamp,
+                    "author": {"id": "contributor-node"},
+                }],
+                "pageInfo": {
+                    "hasNextPage": next_cursor is not None,
+                    "endCursor": next_cursor,
                 },
             },
         }}
 
     gh = SimpleNamespace(request=AsyncMock(side_effect=[
-        connection(40, "2026-10-08T00:00:00Z", "contributor-node", "first"),
-        connection(32, "2026-10-06T00:00:00Z", "other-node", "second"),
-        connection(41, "2026-10-07T00:00:00Z", "contributor-node"),
+        connection(40, "2026-10-08T00:00:00Z", "first"),
+        connection(41, "2026-10-07T00:00:00Z"),
     ]))
-    notice = SimpleNamespace(owner="hiero", repo="sdk", author_id=101, pr_number=40, installation_id=7)
+    notice = SimpleNamespace(
+        owner="hiero",
+        repo="sdk",
+        login="Alice",
+        author_id=101,
+        pr_number=40,
+        installation_id=7,
+    )
     order = await _github_merge_order(gh, notice)
     assert [number for _, number in order] == [41, 40]
+    assert len(gh.request.await_args_list) == 2
     assert all(call.args == ("POST", "/graphql", 7) for call in gh.request.await_args_list)
     assert {call.kwargs["json"]["variables"]["number"] for call in gh.request.await_args_list} == {40}
     assert [call.kwargs["json"]["variables"]["cursor"] for call in gh.request.await_args_list] == [
-        None, "first", "second",
+        None, "first",
     ]
+    assert all(
+        call.kwargs["json"]["variables"]["search"]
+        == "repo:hiero/sdk is:pr is:merged author:Alice"
+        for call in gh.request.await_args_list
+    )
 
 
 @pytest.mark.asyncio

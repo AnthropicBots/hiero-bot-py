@@ -104,20 +104,27 @@ async def _stored_merge_order(
 
 async def _github_merge_order(gh: GitHubClient, notice: PendingMilestoneNotice) -> list[tuple[datetime, int]]:
     query = """
-        query($owner: String!, $name: String!, $cursor: String, $number: Int!) {
+        query(
+          $owner: String!,
+          $name: String!,
+          $number: Int!,
+          $search: String!,
+          $cursor: String
+        ) {
           repository(owner: $owner, name: $name) {
             pullRequest(number: $number) {
               author {
-                ... on User { id }
+                ... on User {
+                  id
+                  login
+                }
               }
             }
-            pullRequests(
-              first: 100,
-              after: $cursor,
-              states: [OPEN, CLOSED, MERGED],
-              orderBy: {field: CREATED_AT, direction: ASC}
-            ) {
-              nodes {
+          }
+          search(type: ISSUE, query: $search, first: 100, after: $cursor) {
+            issueCount
+            nodes {
+              ... on PullRequest {
                 number
                 mergedAt
                 author {
@@ -126,10 +133,10 @@ async def _github_merge_order(gh: GitHubClient, notice: PendingMilestoneNotice) 
                   }
                 }
               }
-              pageInfo {
-                hasNextPage
-                endCursor
-              }
+            }
+            pageInfo {
+              hasNextPage
+              endCursor
             }
           }
         }
@@ -138,48 +145,78 @@ async def _github_merge_order(gh: GitHubClient, notice: PendingMilestoneNotice) 
     cursor = None
     seen_cursors = set()
     author_id = None
+    total_count = None
 
     while True:
         response = await gh.request(
             "POST", "/graphql", notice.installation_id,
             json={
                 "query": query,
-                "variables": {"owner": notice.owner, "name": notice.repo, "cursor": cursor, "number": notice.pr_number},
+                "variables": {
+                    "owner": notice.owner,
+                    "name": notice.repo,
+                    "number": notice.pr_number,
+                    "search": (
+                        f"repo:{notice.owner}/{notice.repo} "
+                        f"is:pr is:merged author:{notice.login}"
+                    ),
+                    "cursor": cursor,
+                },
             },
         )
         data = response.get("data") if isinstance(response, dict) else None
         if not isinstance(data, dict) or response.get("errors"):
             raise RuntimeError("GitHub GraphQL returned incomplete pull request history")
-        repository = data.get("repository")
-        connection = repository.get("pullRequests") if isinstance(repository, dict) else None
-        if not isinstance(connection, dict):
-            raise TypeError("GitHub GraphQL did not return pull request history")
 
-        # The current PR anchors the contributor to a stable GraphQL node ID,
-        # including across account renames. The webhook used a REST numeric ID.
-        anchor = repository.get("pullRequest")
+        repository = data.get("repository")
+        anchor = repository.get("pullRequest") if isinstance(repository, dict) else None
         anchor_author = anchor.get("author") if isinstance(anchor, dict) else None
         current_author = anchor_author.get("id") if isinstance(anchor_author, dict) else None
-        if not isinstance(current_author, str) or not current_author or author_id not in (None, current_author):
-            raise RuntimeError("GitHub did not confirm the same merge author on each page")
+        current_login = anchor_author.get("login") if isinstance(anchor_author, dict) else None
+        if (
+            not isinstance(current_author, str)
+            or not current_author
+            or not isinstance(current_login, str)
+            or author_id not in (None, current_author)
+        ):
+            raise RuntimeError("GitHub did not confirm the merge author's identity")
+
         author_id = current_author
+        connection = data.get("search")
+        if not isinstance(connection, dict):
+            raise TypeError("GitHub GraphQL did not return contributor merge history")
+
+        issue_count = connection.get("issueCount")
+        if not isinstance(issue_count, int) or isinstance(issue_count, bool) or issue_count < 0:
+            raise TypeError("GitHub GraphQL returned an invalid search result count")
+        if total_count is None:
+            total_count = issue_count
+            if total_count > 1000:
+                raise RuntimeError("Contributor merge history exceeds GitHub's 1,000-result search limit")
+        elif issue_count != total_count:
+            raise RuntimeError("GitHub search result count changed during pagination")
 
         nodes = connection.get("nodes")
         page_info = connection.get("pageInfo")
         if not isinstance(nodes, list) or not isinstance(page_info, dict):
-            raise TypeError("GitHub GraphQL returned incomplete pull request history")
+            raise TypeError("GitHub GraphQL returned incomplete contributor merge history")
 
         for pr in nodes:
             if not isinstance(pr, dict):
-                continue
+                raise TypeError("GitHub GraphQL returned an invalid pull request")
             author = pr.get("author")
             if not isinstance(author, dict) or author.get("id") != author_id:
-                continue
-            if merged_at := pr.get("mergedAt"):
-                number = pr.get("number")
-                if not isinstance(number, int):
-                    raise RuntimeError("GitHub GraphQL returned a merged PR without a number")
-                merges[number] = datetime.fromisoformat(merged_at)
+                raise RuntimeError("GitHub search returned a pull request with an unexpected author")
+
+            number = pr.get("number")
+            merged_at = pr.get("mergedAt")
+            if not isinstance(number, int) or isinstance(number, bool):
+                raise TypeError("GitHub GraphQL returned an invalid pull request number")
+            if not isinstance(merged_at, str):
+                raise TypeError("GitHub GraphQL returned an invalid merge timestamp")
+            if number in merges:
+                raise RuntimeError("GitHub GraphQL returned a duplicate merged pull request")
+            merges[number] = datetime.fromisoformat(merged_at)
 
         has_next_page = page_info.get("hasNextPage")
         if not isinstance(has_next_page, bool):
@@ -193,8 +230,11 @@ async def _github_merge_order(gh: GitHubClient, notice: PendingMilestoneNotice) 
         seen_cursors.add(next_cursor)
         cursor = next_cursor
 
+    if len(merges) != total_count:
+        raise RuntimeError("GitHub returned incomplete contributor merge history")
     if notice.pr_number not in merges:
         raise RuntimeError("The current merge is not yet visible in GitHub's pull requests")
+
     return sorted((merged_at, number) for number, merged_at in merges.items())
 
 
@@ -227,17 +267,13 @@ async def _expand_crossings(
     known_merges: set[int] = set()
     if backfill_page == 0 and snapshot is not None and remaining:
         stored = await _stored_merge_order(db, notice)
-        cutoff = snapshot.milestone_baseline_at or snapshot.created_at
-        # An earlier webhook can only move a crossing earlier. A crossing that
-        # already predates the baseline can never generate a notice.
-        if any(at <= len(stored) and stored[at - 1][0] >= cutoff for at in remaining):
-            known_merges = {number for _, number in stored}
-            # A webhook can arrive before an earlier merge reaches local storage.
-            # Verify order only when the stored count could cross an unawarded threshold.
-            async with asyncio.timeout(_ATTEMPT_TIMEOUT):
-                merges = await _github_merge_order(gh, notice)
-            if not known_merges.issubset(number for _, number in merges):
-                raise RuntimeError("GitHub's merge history is missing a recorded contribution")
+        known_merges = {number for _, number in stored}
+        # Reconcile every eligible merge notice so a missed webhook cannot
+        # leave the local count permanently below a milestone threshold.
+        async with asyncio.timeout(_ATTEMPT_TIMEOUT):
+            merges = await _github_merge_order(gh, notice)
+        if not known_merges.issubset(number for _, number in merges):
+            raise RuntimeError("GitHub's merge history is missing a recorded contribution")
     # Hold the lock only for persistence, not during the GitHub requests.
     repo = await db.scalar(repo_query.with_for_update(of=AccountRepo).execution_options(populate_existing=True))
     if repo is not None and repo.contribution_backfill_page > 0:
