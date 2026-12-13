@@ -96,6 +96,22 @@ def test_render_falls_back_on_syntax_error_or_undeclared_variable(hiero_caplog):
     assert hiero_caplog.text.count("Invalid override template for message 'milestone'") == 2
 
 
+def test_render_falls_back_on_runtime_error_in_override(hiero_caplog):
+    with hiero_caplog.at_level(logging.WARNING, logger="hiero.messaging.renderer"):
+        rendered = render(
+            "assign_confirmed",
+            overrides={"assign_confirmed": "{{ 1 / 0 }}"},
+            login="alice",
+            issue_number=7,
+        )
+
+    assert rendered == "Assigned #7 to @alice."
+    assert "Invalid override template for message 'assign_confirmed'" in (
+        hiero_caplog.text
+    )
+    assert "division by zero" in hiero_caplog.text
+
+
 def test_render_rejects_callable_placeholder_without_executing_it():
     called = False
 
@@ -166,3 +182,19 @@ def test_placeholder_contract_and_core_managed_markers():
     assert "<!--" not in body
     marked = append_marker(body, "<!-- hiero-bot:pr-health -->")
     assert marked.endswith("\n\n<!-- hiero-bot:pr-health -->")
+
+
+def test_issue_escalated_default_preserves_team_mention_and_title():
+    rendered = render(
+        "issue_escalated",
+        team_mention="@acme/maintainers",
+        issue_number=42,
+        label="needs-attention",
+        title="Fix the broken webhook",
+    )
+
+    assert rendered == (
+        "🔔 @acme/maintainers — issue #42 labeled "
+        "`needs-attention` requires your attention.\n\n"
+        "> **Fix the broken webhook**"
+    )

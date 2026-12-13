@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from jinja2 import StrictUndefined, TemplateError
+from jinja2 import StrictUndefined
 from jinja2.sandbox import SandboxedEnvironment
 
 from app.utils.logger import get_logger
@@ -71,8 +71,14 @@ MESSAGE_SPECS: dict[str, MessageSpec] = {
         placeholders=frozenset({"assignees"}),
     ),
     "issue_escalated": MessageSpec(
-        default="Issue #{{ issue_number }} has label `{{ label }}`; notifying {{ notify_team }}.",
-        placeholders=frozenset({"issue_number", "label", "notify_team"}),
+        default=(
+            "🔔 {{ team_mention }} — issue #{{ issue_number }} labeled "
+            "`{{ label }}` requires your attention.\n\n"
+            "> **{{ title }}**"
+        ),
+        placeholders=frozenset(
+            {"team_mention", "issue_number", "label", "title"}
+        ),
     ),
     "milestone": MessageSpec(
         default="@{{ login }} reached {{ count }} {{ kind }} in this repository!",
@@ -262,7 +268,7 @@ def render(
     if override is not None and override != spec.default:
         try:
             return _render_template(override, safe_context)
-        except TemplateError as exc:
+        except Exception as exc:
             log.warning(
                 "Invalid override template for message %r (%s); falling back to default",
                 key,
