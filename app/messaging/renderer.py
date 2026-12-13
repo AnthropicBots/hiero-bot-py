@@ -24,8 +24,25 @@ class MessageSpec:
 
 MESSAGE_SPECS: dict[str, MessageSpec] = {
     "welcome": MessageSpec(
-        default="Welcome @{{ login }} to {{ project_name }}! Thanks for contributing.",
-        placeholders=frozenset({"login", "project_name", "checklist"}),
+        default=(
+            "## 👋 Welcome to {{ project_name }}, @{{ login }}!\n\n"
+            "Thanks for your first contribution — we're thrilled to have you here."
+            "{% if welcome_message is defined and welcome_message %}\n\n"
+            "{{ welcome_message }}"
+            "{% endif %}"
+            "{% if checklist %}\n\n"
+            "**Getting Started Checklist:**\n{{ checklist }}"
+            "{% endif %}\n\n"
+            "**Quick tips:**\n"
+            "- 📖 Read [CONTRIBUTING.md](CONTRIBUTING.md) before you start\n"
+            "- 💬 Use `/assign` on any open issue to pick it up\n"
+            "- ❓ Use `/help` to see all available bot commands\n"
+            "- 🙋 Ask questions freely — no question is too basic!\n\n"
+            "We look forward to working with you! 🚀"
+        ),
+        placeholders=frozenset(
+            {"login", "project_name", "welcome_message", "checklist"}
+        ),
     ),
     "assign_confirmed": MessageSpec(
         default="Assigned #{{ issue_number }} to @{{ login }}.",
@@ -40,8 +57,21 @@ MESSAGE_SPECS: dict[str, MessageSpec] = {
         placeholders=frozenset({"login", "issue_number"}),
     ),
     "quality_report": MessageSpec(
-        default="## Quality Gate Report\n\n{{ checks_table }}",
-        placeholders=frozenset({"checks_table", "all_passed", "passed_count", "total_count"}),
+        default=(
+            "## 🔍 Quality Gate Report\n\n"
+            "{% if all_passed %}"
+            "✅ All quality gates passed!"
+            "{% else %}"
+            "❌ Some gates need attention."
+            "{% endif %}\n\n"
+            "{{ checks_table }}"
+            "{% if not all_passed %}\n\n"
+            "> Please address failing checks before requesting a review."
+            "{% endif %}"
+        ),
+        placeholders=frozenset(
+            {"checks_table", "all_passed", "passed_count", "total_count"}
+        ),
     ),
     "reviewer_recommended": MessageSpec(
         default="Suggested reviewers for PR #{{ pr_number }}: {{ reviewers }}",
@@ -85,15 +115,42 @@ MESSAGE_SPECS: dict[str, MessageSpec] = {
         placeholders=frozenset({"login", "kind", "count"}),
     ),
     "eligibility_notice": MessageSpec(
-        default="@{{ login }} meets the requirements for the **{{ role }}** role.",
+        default=(
+            "🎉 @{{ login }} — based on your contributions you may now be eligible "
+            "for the **{{ role }}** role!\n\n"
+            "Ask a maintainer to review your nomination. "
+            "Use `/check-eligibility` to see the full breakdown."
+        ),
         placeholders=frozenset({"login", "role", "merged_prs", "reviews"}),
     ),
     "progression_report": MessageSpec(
         default=(
-            "Progression for @{{ login }} (current role: {{ current_role }}): "
-            "{{ merged_prs }} merged PRs, {{ reviews }} reviews."
+            "## 📊 Progression Report for @{{ login }}\n\n"
+            "**Current repository role:** {{ current_role }}\n\n"
+            "**Your stats in this repo:**\n"
+            "- 📦 Merged PRs: **{{ merged_prs }}**\n"
+            "- 👀 Reviews given: **{{ reviews }}**\n"
+            "- 📅 Months active: **{{ months_active }}**\n\n"
+            "**Role eligibility:**\n\n"
+            "{{ details }}"
+            "\n\n> 💡 Once you meet the requirements, ask a maintainer "
+            "to nominate you for the next role!"
+            "{% if partial %}\n\n"
+            "> ℹ️ Your history is large, so only part of it was inspected — "
+            "these counts are a lower bound."
+            "{% endif %}"
         ),
-        placeholders=frozenset({"login", "current_role", "merged_prs", "reviews", "details"}),
+        placeholders=frozenset(
+            {
+                "login",
+                "current_role",
+                "merged_prs",
+                "reviews",
+                "months_active",
+                "details",
+                "partial",
+            }
+        ),
     ),
     "help_intro": MessageSpec(
         default="## Maintainer Bot Help\n\nAvailable commands:",

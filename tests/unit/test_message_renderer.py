@@ -198,3 +198,94 @@ def test_issue_escalated_default_preserves_team_mention_and_title():
         "`needs-attention` requires your attention.\n\n"
         "> **Fix the broken webhook**"
     )
+
+
+def test_welcome_default_includes_configured_checklist():
+    rendered = render(
+        "welcome",
+        login="alice",
+        project_name="Widget",
+        checklist="- [ ] Read the contributing guide\n- [ ] Pick an issue",
+    )
+
+    assert "Welcome to Widget, @alice!" in rendered
+    assert "**Getting Started Checklist:**" in rendered
+    assert "- [ ] Read the contributing guide" in rendered
+    assert "- [ ] Pick an issue" in rendered
+    assert "Use `/assign`" in rendered
+
+
+def test_quality_report_default_preserves_pass_and_failure_guidance():
+    passed = render(
+        "quality_report",
+        checks_table="| ✅ | Tests | Passed |",
+        all_passed=True,
+        passed_count=1,
+        total_count=1,
+    )
+    failed = render(
+        "quality_report",
+        checks_table="| ❌ | Tests | Failed |",
+        all_passed=False,
+        passed_count=0,
+        total_count=1,
+    )
+
+    assert "✅ All quality gates passed!" in passed
+    assert "❌ Some gates need attention." in failed
+    assert "Please address failing checks before requesting a review." in failed
+
+
+def test_eligibility_notice_preserves_nomination_instructions():
+    rendered = render(
+        "eligibility_notice",
+        login="alice",
+        role="committer",
+        merged_prs=10,
+        reviews=5,
+    )
+
+    assert "@alice" in rendered
+    assert "may now be eligible" in rendered
+    assert "Ask a maintainer to review your nomination." in rendered
+    assert "`/check-eligibility`" in rendered
+
+
+def test_progression_report_default_preserves_full_report_details():
+    details = (
+        "| Role | Status | Details |\n"
+        "|------|--------|---------|\n"
+        "| **committer** | ✅ Eligible | Meets all requirements! |"
+    )
+    rendered = render(
+        "progression_report",
+        login="alice",
+        current_role="contributor",
+        merged_prs=10,
+        reviews=5,
+        months_active=8,
+        details=details,
+        partial=True,
+    )
+
+    assert "Progression Report for @alice" in rendered
+    assert "Current repository role:** contributor" in rendered
+    assert "Merged PRs: **10**" in rendered
+    assert "Reviews given: **5**" in rendered
+    assert "Months active: **8**" in rendered
+    assert details in rendered
+    assert "only part of it was inspected" in rendered
+
+
+def test_welcome_default_includes_custom_welcome_message():
+    rendered = render(
+        "welcome",
+        login="alice",
+        project_name="Widget",
+        welcome_message="Join our community Discord!",
+        checklist="",
+    )
+
+    assert "Join our community Discord!" in rendered
+    assert "Getting Started Checklist" not in rendered
+    assert "Use `/assign`" in rendered
