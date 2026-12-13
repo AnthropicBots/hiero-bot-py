@@ -177,6 +177,11 @@ workflows:
     recommendation_count: 3
     celebrate_milestones: true
     milestone_thresholds: [1, 5, 10, 25, 50]
+    # Optional override for merge milestones. Review milestones still use milestone_thresholds.
+    # Each message supports {author} for the GitHub login and {merged_prs} for the total at that merge.
+    # milestones:
+    #   - at: 5
+    #     message: "Congratulations @{author} on {merged_prs} merged PRs!"
 
     requirements_for_junior_committer:
       min_merged_prs: 3

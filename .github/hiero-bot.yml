@@ -50,6 +50,14 @@ workflows:
     enabled: true
     recommend_issues_after_merge: true
     celebrate_milestones: true
+    # Optional custom merge messages. Reviews and default merge thresholds use milestone_thresholds.
+    # milestones:
+    #   - at: 5
+    #     message: "Thanks @{author}! You have {merged_prs} merged pull requests."
+    #   - at: 10
+    #     message: "Congratulations @{author} on {merged_prs} merged pull requests!"
+    # A configured threshold is reserved once per contributor. Imported history
+    # contributes to the total but does not announce pre-installation milestones.
 
   issue_management:
     enabled: true
