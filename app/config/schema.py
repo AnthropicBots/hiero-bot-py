@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from string import Formatter
 from typing import Annotated, Literal, get_args
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.messaging.renderer import default_template
 from app.utils.logger import get_logger
+from app.utils.pr_checks import TEST_FILE_PATTERNS
 from app.utils.safe_regex import validate_pattern
 
 log = get_logger("config.schema")
@@ -80,6 +82,7 @@ class AIReviewConfig(BaseModel):
 # Quality Gates
 class QualityGatesConfig(BaseModel):
     require_tests: bool = True
+    test_file_patterns: list[str] = Field(default_factory=lambda: list(TEST_FILE_PATTERNS))
     require_dco: bool = True
     require_gpg_signature: bool = False
     max_files_changed: int | None = Field(default=None, gt=0)
@@ -99,15 +102,35 @@ class QualityGatesConfig(BaseModel):
 
 
 # Pull Request Configuration
+class ConflictLabelConfig(BaseModel):
+    enabled: bool = False
+
+
 class PullRequestConfig(BaseModel):
     enabled: bool = True
     ai_review: AIReviewConfig = Field(default_factory=AIReviewConfig)
     quality_gates: QualityGatesConfig = Field(default_factory=QualityGatesConfig)
     auto_label: bool = True
     reviewer_recommendation: bool = True  # NEW
+    conflict_label: ConflictLabelConfig = Field(default_factory=ConflictLabelConfig)
 
 
 # Progression
+class MergeMilestone(BaseModel):
+    at: int = Field(gt=0)
+    message: str = Field(min_length=1)
+
+    @field_validator("message")
+    @classmethod
+    def validate_message(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Milestone messages cannot be blank")
+        for _, field, spec, conversion in Formatter().parse(value):
+            if field is not None and (field not in {"author", "merged_prs"} or spec or conversion):
+                raise ValueError("Use only the {author} and {merged_prs} milestone placeholders")
+        return value
+
+
 class ProgressionConfig(BaseModel):
     enabled: bool = True
     recommend_issues_after_merge: bool = True
@@ -131,6 +154,14 @@ class ProgressionConfig(BaseModel):
     milestone_thresholds: list[Annotated[int, Field(gt=0)]] = Field(
         default_factory=lambda: [1, 5, 10, 25, 50],
     )
+    milestones: list[MergeMilestone] | None = None
+
+    @field_validator("milestones")
+    @classmethod
+    def unique_milestones(cls, milestones: list[MergeMilestone] | None) -> list[MergeMilestone] | None:
+        if milestones is not None and len({entry.at for entry in milestones}) != len(milestones):
+            raise ValueError("Merge milestone thresholds must be unique")
+        return milestones
 
 
 # Issue Management
@@ -203,6 +234,25 @@ class PRHealthConfig(BaseModel):
                 "score_weights needs at least one known signal with a positive weight"
             )
         return {name: w / total for name, w in known.items()}
+
+
+class PrSizeBuckets(BaseModel):
+    s: int = Field(default=49, ge=0)
+    m: int = Field(default=199, ge=0)
+    l: int = Field(default=499, ge=0)
+
+    @model_validator(mode="after")
+    def _increasing_limits(self) -> PrSizeBuckets:
+        if not self.s < self.m < self.l:
+            raise ValueError("PR size bucket limits must increase from S to M to L")
+        return self
+
+
+class PrSizeConfig(BaseModel):
+    enabled: bool = False
+    measure: Literal["total"] = "total"
+    buckets: PrSizeBuckets = Field(default_factory=PrSizeBuckets)
+    ignore_paths: list[str] = Field(default_factory=list)
 
 
 # Reviewer Assignment
@@ -282,6 +332,7 @@ class WorkflowsConfig(BaseModel):
     progression: ProgressionConfig = Field(default_factory=ProgressionConfig)
     issue_management: IssueManagementConfig = Field(default_factory=IssueManagementConfig)
     pr_health: PRHealthConfig = Field(default_factory=PRHealthConfig)
+    pr_size: PrSizeConfig = Field(default_factory=PrSizeConfig)
     reviewer_assignment: ReviewerAssignmentConfig = Field(
         default_factory=ReviewerAssignmentConfig
     )

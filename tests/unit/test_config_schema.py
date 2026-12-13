@@ -31,6 +31,18 @@ def test_defaults_applied():
     assert cfg.workflows.pr_health.enabled is True
 
 
+@pytest.mark.parametrize("milestones", [
+    [{"at": 0, "message": "First"}],
+    [{"at": 5, "message": "One"}, {"at": 5, "message": "Two"}],
+    [{"at": 5, "message": " "}],
+    [{"at": 5, "message": "{unknown}"}],
+    [{"at": 5, "message": "{author!r}"}],
+])
+def test_invalid_configured_merge_milestones(milestones):
+    with pytest.raises(ValidationError):
+        RepoConfig.model_validate({"repo": "hiero/sdk-js", "workflows": {"progression": {"milestones": milestones}}})
+
+
 def test_max_concurrent_assignments_validation():
     unlimited = RepoConfig.model_validate(
         {
@@ -412,6 +424,7 @@ def test_shipped_configs_use_only_known_keys(path):
     config = RepoConfig.model_validate(data)
 
     assert config.workflows.reviewer_assignment.notify_comment == "off"
+    assert config.workflows.pull_request.conflict_label.enabled is False
 
 
 def test_every_schema_field_has_a_runtime_reader():
@@ -528,6 +541,22 @@ def test_every_schema_field_has_a_runtime_reader():
     schema_paths = collect_field_paths(RepoConfig)
 
     indirect_reader_contracts = {
+        "workflows.progression.celebrate_milestones": [
+            ("app/workflows/milestone_notices.py", None, "deliver_milestone", "cfg.celebrate_milestones"),
+        ],
+        "workflows.progression.milestone_thresholds": [
+            ("app/workflows/milestone_notices.py", None, "_expand_crossings", "cfg.milestone_thresholds"),
+            ("app/workflows/milestone_notices.py", None, "_qualify", "cfg.milestone_thresholds"),
+        ],
+        "workflows.progression.milestones": [
+            ("app/workflows/milestone_notices.py", None, "_expand_crossings", "cfg.milestones"),
+        ],
+        "workflows.progression.milestones.at": [
+            ("app/workflows/milestone_notices.py", None, "_expand_crossings", "milestone.at"),
+        ],
+        "workflows.progression.milestones.message": [
+            ("app/workflows/milestone_notices.py", None, "_expand_crossings", "milestone.message"),
+        ],
         "labels.stale": [
             ("app/config/schema.py", "RepoConfig", "stale_label", "self.labels.stale"),
         ],
@@ -635,8 +664,8 @@ def test_every_schema_field_has_a_runtime_reader():
     # These configuration keys reserve names for workflows that do not yet apply them.
     schema_only_fields = {
         "repo", "labels.size_s", "labels.size_m", "labels.size_l", "labels.size_xl",
-        "labels.conflict", "labels.difficulty_beginner", "labels.difficulty_advanced",
-        # Reserved by #234 (`messages:` config block) until #235 migrates workflows onto MessageRenderer.
+        "labels.difficulty_beginner", "labels.difficulty_advanced",
+        # Reserved by #234 (`messages:` config block) until workflows migrate onto MessageRenderer.
         "messages",
         "messages.welcome",
         "messages.assign_confirmed",
@@ -657,6 +686,10 @@ def test_every_schema_field_has_a_runtime_reader():
     source_trees = {}
 
     def find_method(tree, class_name, method_name):
+        if class_name is None:
+            return next((node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                         and node.name == method_name), None)
+
         for node in ast.walk(tree):
             if not isinstance(node, ast.ClassDef) or node.name != class_name:
                 continue

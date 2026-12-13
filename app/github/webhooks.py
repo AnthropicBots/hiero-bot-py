@@ -23,6 +23,7 @@ from app.github.client import GitHubClient
 from app.github.replay_guard import is_replay, release_delivery
 from app.utils.logger import get_logger
 from app.utils.settings import settings
+from app.workflows.conflict_label import ConflictLabelWorkflow
 from app.workflows.counters import (
     contributor_id,
     lock_contribution_repository,
@@ -33,6 +34,7 @@ from app.workflows.counters import (
 from app.workflows.issuemanagement import IssueManagementWorkflow
 from app.workflows.milestone_notices import deliver_milestone, queue_milestone
 from app.workflows.onboarding import OnboardingWorkflow
+from app.workflows.pr_size import PRSizeWorkflow
 from app.workflows.prhealth import PRHealthWorkflow
 from app.workflows.progression import ProgressionWorkflow
 from app.workflows.pullrequest import PullRequestWorkflow
@@ -169,6 +171,7 @@ class WebhookRouter:
                         )
                     notice_id = queue_milestone(
                         db, owner, repo, installation_id, pr["number"], kind, login, milestone_count, backfill_page > 0,
+                        author_id=user_id if kind == "merge" else None,
                     )
                 if new_contribution:
                     await db.commit()
@@ -229,7 +232,6 @@ class WebhookRouter:
             "db": db,
             "account": account,
             "new_contribution": new_contribution,
-            "milestone_queued": notice_id is not None,
         }
 
         await self._dispatch(event, payload, ctx)
@@ -253,6 +255,7 @@ class WebhookRouter:
                         await self._handle_slash_command(body, payload, ctx)
 
             elif event == "push":
+                await ConflictLabelWorkflow(self._gh).handle_push(ctx, payload)
                 log.debug("Processed push event for %s/%s", owner, repo)
 
             else:
@@ -315,6 +318,17 @@ class WebhookRouter:
 
             # PR health scoring is available to all accounts (free feature).
             await self._run_step("health scoring", wf_health.score_pr(ctx, payload), ctx)
+            if not pr.get("draft"):
+                await self._run_step(
+                    "PR size labeling", PRSizeWorkflow(self._gh).label_pr(ctx, pr.get("number")), ctx
+                )
+
+            if not pr.get("draft"):
+                await self._run_step(
+                    "conflict labeling",
+                    ConflictLabelWorkflow(self._gh).handle_pr_event(ctx, payload, action),
+                    ctx,
+                )
 
         elif action == "closed" and pr.get("merged"):
             await wf_prog.handle_merged_pr(ctx, payload)

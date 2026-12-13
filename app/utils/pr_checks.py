@@ -4,30 +4,48 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
-# Anchored so `contest_utils.py` or `src/latest/handler.py` don't count as tests:
-# each pattern must start at the beginning of the path or right after a "/".
-TEST_FILE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
-    re.compile(p)
-    for p in (
-        r"(?:^|/)[^/]*\.test\.[jt]sx?$",
-        r"(?:^|/)[^/]*\.spec\.[jt]sx?$",
-        r"(?:^|/)(?:tests?|__tests__)/",
-        r"(?:^|/)test_[^/]*\.py$",
-        r"(?:^|/)[^/]*_test\.py$",
-    )
+from app.utils.path_globs import matches_path
+
+TEST_FILE_PATTERNS = (
+    "**/*.test.*",
+    "**/*.spec.*",
+    "**/test/**/*",
+    "**/tests/**/*",
+    "**/__tests__/**/*",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/*_test.go",
+    "**/test_*.rb",
+    "**/*_test.rb",
+    "**/*_spec.rb",
+    "**/*_test.rs",
+    "**/*Test.java",
+    "**/Test*.java",
+    "**/*Tests.java",
+    "**/*Test.swift",
+    "**/*Tests.swift",
+    "**/*Test.kt",
+    "**/*Test.php",
+    "**/*Test.cs",
+    "**/*Tests.cs",
+    "**/test_*.c",
+    "**/*_test.c",
+    "**/test_*.cc",
+    "**/*_test.cc",
+    "**/test_*.cpp",
+    "**/*_test.cpp",
+    "**/test_*.cxx",
+    "**/*_test.cxx",
 )
 
 SIGNED_OFF_RE = re.compile(
     r"^Signed-off-by:\s+\S.*<[^<>\s]+@[^<>\s]+>\s*$", re.IGNORECASE | re.MULTILINE
 )
 
-# Supported GitHub closing references:
-# Resolve #123, Resolves #123, Fix #123, Fixes: #123,
-# Closes #123, and Close #123.
 LINKED_ISSUE_RE = re.compile(
-    r"\b(?:resolve|resolves|fix|close|closes)\s+#\d+"
-    r"|\bfixes:\s+#\d+",
+    r"\b(?:closes?|fix(?:es)?|resolves?):?\s+#[1-9][0-9]*(?!\w|/|[.-][0-9])",
     re.IGNORECASE,
 )
 
@@ -37,9 +55,11 @@ def has_linked_issue(body: str) -> bool:
     return bool(LINKED_ISSUE_RE.search(body or ""))
 
 
-def is_test_file(filename: str) -> bool:
-    """True if `filename` (a repo-relative path) looks like a test file."""
-    return any(p.search(filename) for p in TEST_FILE_PATTERNS)
+def is_test_file(filename: str, patterns: Sequence[str] = TEST_FILE_PATTERNS) -> bool:
+    """Match a repo-relative filename against case-sensitive POSIX path globs."""
+    if any(part in {"", ".", ".."} for part in filename.split("/")):
+        return False
+    return any(matches_path(filename, pattern) for pattern in patterns)
 
 
 def commits_have_signoff(commits: list[dict]) -> bool:

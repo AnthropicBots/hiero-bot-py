@@ -784,6 +784,33 @@ class GitHubClient:
             params=params,
         )
 
+    async def get_pull_request(
+        self, owner: str, repo: str, pr_number: int, installation_id: int
+    ) -> dict:
+        """Fetch a single pull request payload including mergeability fields."""
+        return await self.get(
+            f"/repos/{owner}/{repo}/pulls/{pr_number}",
+            installation_id,
+        )
+
+    async def list_open_pull_requests(
+        self,
+        owner: str,
+        repo: str,
+        installation_id: int,
+        *,
+        base: str | None = None,
+    ) -> list[dict]:
+        """List open pull requests, optionally filtered by target base branch."""
+        params: dict[str, str] = {"state": "open"}
+        if base is not None:
+            params["base"] = base
+        return await self.paginate(
+            f"/repos/{owner}/{repo}/pulls",
+            installation_id,
+            params=params,
+        )
+
     async def list_pr_files(
         self, owner: str, repo: str, pr_number: int, installation_id: int
     ) -> list[dict]:
