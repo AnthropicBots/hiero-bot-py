@@ -401,7 +401,7 @@ async def _expand_crossings(
     if backfill_page:
         return []  # The existing lease schedules another attempt after the history import.
 
-    merges = []
+    merges: list[tuple[datetime, int]] = []
     known_merges: set[int] = set()
     if backfill_page == 0 and snapshot is not None and remaining:
         stored = await _stored_merge_order(db, notice)
