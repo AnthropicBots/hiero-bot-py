@@ -7,10 +7,17 @@ import pytest
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.config.schema import RepoConfig
+from app.config.schema import ProgressionConfig, RepoConfig
 from app.db.database import Base
-from app.db.models import CountedMerge, MilestoneAward, PendingMilestoneNotice
+from app.db.models import (
+    Account,
+    AccountRepo,
+    CountedMerge,
+    MilestoneAward,
+    PendingMilestoneNotice,
+)
 from app.workflows.milestone_notices import (
+    _expand_crossings,
     _github_merge_order,
     _stored_merge_order,
     queue_milestone,
@@ -20,16 +27,21 @@ from app.workflows.milestone_notices import (
 
 @pytest.mark.asyncio
 async def test_github_merge_order_reads_all_pages_and_scopes_to_contributor():
-    def connection(number, timestamp, next_cursor=None):
-        return {"data": {
+    author_response = {
+        "data": {
             "repository": {
                 "pullRequest": {
                     "author": {
                         "id": "contributor-node",
-                        "login": "Alice",
+                        "login": "AliceNew",
                     },
                 },
             },
+        },
+    }
+
+    def connection(number, timestamp, next_cursor=None):
+        return {"data": {
             "search": {
                 "issueCount": 2,
                 "nodes": [{
@@ -45,6 +57,7 @@ async def test_github_merge_order_reads_all_pages_and_scopes_to_contributor():
         }}
 
     gh = SimpleNamespace(request=AsyncMock(side_effect=[
+        author_response,
         connection(40, "2026-10-08T00:00:00Z", "first"),
         connection(41, "2026-10-07T00:00:00Z"),
     ]))
@@ -56,33 +69,44 @@ async def test_github_merge_order_reads_all_pages_and_scopes_to_contributor():
         pr_number=40,
         installation_id=7,
     )
-    order = await _github_merge_order(gh, notice)
+
+    order, current_login = await _github_merge_order(gh, notice)
+
     assert [number for _, number in order] == [41, 40]
-    assert len(gh.request.await_args_list) == 2
+    assert current_login == "AliceNew"
+    assert len(gh.request.await_args_list) == 3
     assert all(call.args == ("POST", "/graphql", 7) for call in gh.request.await_args_list)
-    assert {call.kwargs["json"]["variables"]["number"] for call in gh.request.await_args_list} == {40}
-    assert [call.kwargs["json"]["variables"]["cursor"] for call in gh.request.await_args_list] == [
+    assert gh.request.await_args_list[0].kwargs["json"]["variables"] == {
+        "owner": "hiero",
+        "name": "sdk",
+        "number": 40,
+    }
+    assert [call.kwargs["json"]["variables"]["cursor"] for call in gh.request.await_args_list[1:]] == [
         None, "first",
     ]
     assert all(
         call.kwargs["json"]["variables"]["search"]
-        == "repo:hiero/sdk is:pr is:merged author:Alice"
-        for call in gh.request.await_args_list
+        == "repo:hiero/sdk is:pr is:merged author:AliceNew"
+        for call in gh.request.await_args_list[1:]
     )
 
 
 @pytest.mark.asyncio
 async def test_github_merge_order_falls_back_when_search_limit_is_exceeded():
-    search_response = {
+    author_response = {
         "data": {
             "repository": {
                 "pullRequest": {
                     "author": {
                         "id": "contributor-node",
-                        "login": "Alice",
+                        "login": "AliceNew",
                     },
                 },
             },
+        },
+    }
+    search_response = {
+        "data": {
             "search": {
                 "issueCount": 1001,
                 "nodes": [],
@@ -111,6 +135,7 @@ async def test_github_merge_order_falls_back_when_search_limit_is_exceeded():
         }
 
     gh = SimpleNamespace(request=AsyncMock(side_effect=[
+        author_response,
         search_response,
         repository_connection([
             {
@@ -141,12 +166,23 @@ async def test_github_merge_order_falls_back_when_search_limit_is_exceeded():
         installation_id=7,
     )
 
-    order = await _github_merge_order(gh, notice)
+    order, current_login = await _github_merge_order(gh, notice)
 
     assert [number for _, number in order] == [40, 42]
-    assert len(gh.request.await_args_list) == 3
+    assert current_login == "AliceNew"
+    assert len(gh.request.await_args_list) == 4
 
-    fallback_calls = gh.request.await_args_list[1:]
+    author_call, search_call = gh.request.await_args_list[:2]
+    assert author_call.kwargs["json"]["variables"] == {
+        "owner": "hiero",
+        "name": "sdk",
+        "number": 42,
+    }
+    assert search_call.kwargs["json"]["variables"]["search"] == (
+        "repo:hiero/sdk is:pr is:merged author:AliceNew"
+    )
+
+    fallback_calls = gh.request.await_args_list[2:]
     assert [call.kwargs["json"]["variables"]["cursor"] for call in fallback_calls] == [
         None, "first",
     ]
@@ -344,3 +380,85 @@ async def test_concurrent_workers_claim_only_one_delivery(tmp_path):
             assert (await db.scalars(select(PendingMilestoneNotice))).all() == []
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_crossing_notice_uses_current_github_login_after_rename(db):
+    baseline = datetime(2026, 10, 6, tzinfo=UTC)
+    merged_at = datetime(2026, 10, 7, tzinfo=UTC)
+
+    account = Account(github_installation_id=7, org_login="hiero")
+    db.add(account)
+    await db.flush()
+
+    db.add(AccountRepo(
+        account_id=account.id,
+        repo_name="sdk",
+        contribution_backfill_page=0,
+        milestone_baseline_at=baseline,
+    ))
+    db.add(CountedMerge(
+        owner="hiero",
+        repo="sdk",
+        pr_number=40,
+        author_id=101,
+        merged_at=merged_at,
+    ))
+
+    notice_id = queue_milestone(
+        db, "hiero", "sdk", 7, 40, "merge", "Alice", 1, False,
+        author_id=101,
+    )
+    await db.commit()
+
+    notice = await db.get(PendingMilestoneNotice, notice_id)
+    assert notice is not None
+
+    author_response = {
+        "data": {
+            "repository": {
+                "pullRequest": {
+                    "author": {
+                        "id": "contributor-node",
+                        "login": "AliceNew",
+                    },
+                },
+            },
+        },
+    }
+    search_response = {
+        "data": {
+            "search": {
+                "issueCount": 1,
+                "nodes": [{
+                    "number": 40,
+                    "mergedAt": "2026-10-07T00:00:00Z",
+                    "author": {"id": "contributor-node"},
+                }],
+                "pageInfo": {
+                    "hasNextPage": False,
+                    "endCursor": None,
+                },
+            },
+        },
+    }
+    gh = SimpleNamespace(request=AsyncMock(side_effect=[
+        author_response,
+        search_response,
+    ]))
+
+    crossing_ids = await _expand_crossings(
+        db,
+        gh,
+        notice,
+        notice.available_at,
+        ProgressionConfig(milestone_thresholds=[1]),
+    )
+
+    assert len(crossing_ids) == 1
+
+    crossing = await db.get(PendingMilestoneNotice, crossing_ids[0])
+    assert crossing is not None
+    assert crossing.login == "AliceNew"
+    assert "@AliceNew" in crossing.body
+    assert "Alice" not in crossing.body.replace("@AliceNew", "")

@@ -220,15 +220,11 @@ async def _github_repository_merge_order(
     return sorted((merged_at, number) for number, merged_at in merges.items())
 
 
-async def _github_merge_order(gh: GitHubClient, notice: PendingMilestoneNotice) -> list[tuple[datetime, int]]:
-    query = """
-        query(
-          $owner: String!,
-          $name: String!,
-          $number: Int!,
-          $search: String!,
-          $cursor: String
-        ) {
+async def _github_merge_order(
+    gh: GitHubClient, notice: PendingMilestoneNotice,
+) -> tuple[list[tuple[datetime, int]], str]:
+    author_query = """
+        query($owner: String!, $name: String!, $number: Int!) {
           repository(owner: $owner, name: $name) {
             pullRequest(number: $number) {
               author {
@@ -239,6 +235,15 @@ async def _github_merge_order(gh: GitHubClient, notice: PendingMilestoneNotice) 
               }
             }
           }
+        }
+    """
+    query = """
+        query(
+          $owner: String!,
+          $name: String!,
+          $search: String!,
+          $cursor: String
+        ) {
           search(type: ISSUE, query: $search, first: 100, after: $cursor) {
             issueCount
             nodes {
@@ -259,10 +264,36 @@ async def _github_merge_order(gh: GitHubClient, notice: PendingMilestoneNotice) 
           }
         }
     """
+    author_response = await gh.request(
+        "POST", "/graphql", notice.installation_id,
+        json={
+            "query": author_query,
+            "variables": {
+                "owner": notice.owner,
+                "name": notice.repo,
+                "number": notice.pr_number,
+            },
+        },
+    )
+    if not isinstance(author_response, dict) or author_response.get("errors"):
+        raise RuntimeError("GitHub GraphQL could not resolve the merge author")
+
+    author_data = author_response.get("data")
+    repository = author_data.get("repository") if isinstance(author_data, dict) else None
+    anchor = repository.get("pullRequest") if isinstance(repository, dict) else None
+    anchor_author = anchor.get("author") if isinstance(anchor, dict) else None
+    author_id = anchor_author.get("id") if isinstance(anchor_author, dict) else None
+    current_login = anchor_author.get("login") if isinstance(anchor_author, dict) else None
+    if (
+        not isinstance(author_id, str)
+        or not author_id
+        or not isinstance(current_login, str)
+        or not current_login
+    ):
+        raise RuntimeError("GitHub did not confirm the merge author's identity")
     merges = {}
     cursor = None
     seen_cursors = set()
-    author_id = None
     total_count = None
 
     while True:
@@ -273,10 +304,9 @@ async def _github_merge_order(gh: GitHubClient, notice: PendingMilestoneNotice) 
                 "variables": {
                     "owner": notice.owner,
                     "name": notice.repo,
-                    "number": notice.pr_number,
                     "search": (
                         f"repo:{notice.owner}/{notice.repo} "
-                        f"is:pr is:merged author:{notice.login}"
+                        f"is:pr is:merged author:{current_login}"
                     ),
                     "cursor": cursor,
                 },
@@ -286,20 +316,6 @@ async def _github_merge_order(gh: GitHubClient, notice: PendingMilestoneNotice) 
         if not isinstance(data, dict) or response.get("errors"):
             raise RuntimeError("GitHub GraphQL returned incomplete pull request history")
 
-        repository = data.get("repository")
-        anchor = repository.get("pullRequest") if isinstance(repository, dict) else None
-        anchor_author = anchor.get("author") if isinstance(anchor, dict) else None
-        current_author = anchor_author.get("id") if isinstance(anchor_author, dict) else None
-        current_login = anchor_author.get("login") if isinstance(anchor_author, dict) else None
-        if (
-            not isinstance(current_author, str)
-            or not current_author
-            or not isinstance(current_login, str)
-            or author_id not in (None, current_author)
-        ):
-            raise RuntimeError("GitHub did not confirm the merge author's identity")
-
-        author_id = current_author
         connection = data.get("search")
         if not isinstance(connection, dict):
             raise TypeError("GitHub GraphQL did not return contributor merge history")
@@ -310,7 +326,9 @@ async def _github_merge_order(gh: GitHubClient, notice: PendingMilestoneNotice) 
         if total_count is None:
             total_count = issue_count
             if total_count > 1000:
-                return await _github_repository_merge_order(gh, notice, current_author)
+                return await _github_repository_merge_order(
+                    gh, notice, author_id,
+                ), current_login
         elif issue_count != total_count:
             raise RuntimeError("GitHub search result count changed during pagination")
 
@@ -353,7 +371,9 @@ async def _github_merge_order(gh: GitHubClient, notice: PendingMilestoneNotice) 
     if notice.pr_number not in merges:
         raise RuntimeError("The current merge is not yet visible in GitHub's pull requests")
 
-    return sorted((merged_at, number) for number, merged_at in merges.items())
+    return sorted(
+        (merged_at, number) for number, merged_at in merges.items()
+    ), current_login
 
 
 async def _expand_crossings(
@@ -389,7 +409,7 @@ async def _expand_crossings(
         # Reconcile every eligible merge notice so a missed webhook cannot
         # leave the local count permanently below a milestone threshold.
         async with asyncio.timeout(_ATTEMPT_TIMEOUT):
-            merges = await _github_merge_order(gh, notice)
+            merges, current_login = await _github_merge_order(gh, notice)
         if not known_merges.issubset(number for _, number in merges):
             raise RuntimeError("GitHub's merge history is missing a recorded contribution")
     # Hold the lock only for persistence, not during the GitHub requests.
@@ -422,9 +442,9 @@ async def _expand_crossings(
     )
     reserved = await _claim_thresholds(db, notice, suppressed + due)
     notices = [queue_milestone(
-        db, notice.owner, notice.repo, notice.installation_id, merges[at - 1][1], "crossing", notice.login,
-        at, False, body=templates[at].format(author=notice.login, merged_prs=at)
-        if templates[at] is not None else milestone_body("merge", at, False, notice.login),
+        db, notice.owner, notice.repo, notice.installation_id, merges[at - 1][1], "crossing", current_login,
+        at, False, body=templates[at].format(author=current_login, merged_prs=at)
+        if templates[at] is not None else milestone_body("merge", at, False, current_login),
     ) for at in due if at in reserved]
     await db.commit()
     return notices

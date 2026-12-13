@@ -468,7 +468,7 @@ async def test_out_of_order_webhooks_after_backfill_use_actual_merge_order(db, t
     await send_merge(41, "2026-10-07T00:00:00Z")
 
     assert [call.args[2] for call in gh.post_comment.await_args_list] == expected
-    gh.request.assert_awaited_once()
+    assert gh.request.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -522,7 +522,7 @@ async def test_missing_merge_webhook_does_not_hide_milestone_crossing(db):
     })
     assert await router.handle(request, db) == {"ok": True}
 
-    gh.request.assert_awaited_once()
+    assert gh.request.await_count == 2
     gh.post_comment.assert_awaited_once()
     assert gh.post_comment.await_args.args[2] == 50
     assert "5 merged PRs" in gh.post_comment.await_args.args[3]
@@ -589,7 +589,7 @@ async def test_prebaseline_milestones_are_suppressed_without_repeated_reconcilia
     assert list(await db.scalars(
         select(MilestoneAward.threshold).order_by(MilestoneAward.threshold)
     )) == [1, 2, 3]
-    gh.request.assert_awaited_once()
+    assert gh.request.await_count == 2
     gh.post_comment.assert_awaited_once()
     assert "3 merged PRs" in gh.post_comment.await_args.args[3]
 
