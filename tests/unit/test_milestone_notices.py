@@ -72,6 +72,92 @@ async def test_github_merge_order_reads_all_pages_and_scopes_to_contributor():
 
 
 @pytest.mark.asyncio
+async def test_github_merge_order_falls_back_when_search_limit_is_exceeded():
+    search_response = {
+        "data": {
+            "repository": {
+                "pullRequest": {
+                    "author": {
+                        "id": "contributor-node",
+                        "login": "Alice",
+                    },
+                },
+            },
+            "search": {
+                "issueCount": 1001,
+                "nodes": [],
+                "pageInfo": {
+                    "hasNextPage": False,
+                    "endCursor": None,
+                },
+            },
+        },
+    }
+
+    def repository_connection(nodes, next_cursor=None):
+        return {
+            "data": {
+                "repository": {
+                    "pullRequests": {
+                        "totalCount": 3,
+                        "nodes": nodes,
+                        "pageInfo": {
+                            "hasNextPage": next_cursor is not None,
+                            "endCursor": next_cursor,
+                        },
+                    },
+                },
+            },
+        }
+
+    gh = SimpleNamespace(request=AsyncMock(side_effect=[
+        search_response,
+        repository_connection([
+            {
+                "number": 40,
+                "mergedAt": "2026-10-06T00:00:00Z",
+                "author": {"id": "contributor-node"},
+            },
+            {
+                "number": 41,
+                "mergedAt": "2026-10-07T00:00:00Z",
+                "author": {"id": "other-node"},
+            },
+        ], "first"),
+        repository_connection([
+            {
+                "number": 42,
+                "mergedAt": "2026-10-08T00:00:00Z",
+                "author": {"id": "contributor-node"},
+            },
+        ]),
+    ]))
+    notice = SimpleNamespace(
+        owner="hiero",
+        repo="sdk",
+        login="Alice",
+        author_id=101,
+        pr_number=42,
+        installation_id=7,
+    )
+
+    order = await _github_merge_order(gh, notice)
+
+    assert [number for _, number in order] == [40, 42]
+    assert len(gh.request.await_args_list) == 3
+
+    fallback_calls = gh.request.await_args_list[1:]
+    assert [call.kwargs["json"]["variables"]["cursor"] for call in fallback_calls] == [
+        None, "first",
+    ]
+    assert all(call.args == ("POST", "/graphql", 7) for call in fallback_calls)
+    assert all(
+        "pullRequests(states: [MERGED]" in call.kwargs["json"]["query"]
+        for call in fallback_calls
+    )
+
+
+@pytest.mark.asyncio
 async def test_stored_merge_order_uses_stored_history(db):
     db.add_all([
         CountedMerge(

@@ -102,6 +102,124 @@ async def _stored_merge_order(
     return [(merged_at, number) for merged_at, number in merges]
 
 
+async def _github_repository_merge_order(
+    gh: GitHubClient, notice: PendingMilestoneNotice, author_id: str,
+) -> list[tuple[datetime, int]]:
+    query = """
+        query(
+          $owner: String!,
+          $name: String!,
+          $cursor: String
+        ) {
+          repository(owner: $owner, name: $name) {
+            pullRequests(states: [MERGED], first: 100, after: $cursor) {
+              totalCount
+              nodes {
+                number
+                mergedAt
+                author {
+                  ... on User {
+                    id
+                  }
+                }
+              }
+              pageInfo {
+                hasNextPage
+                endCursor
+              }
+            }
+          }
+        }
+    """
+    merges = {}
+    cursor = None
+    seen_cursors = set()
+    total_count = None
+    seen_count = 0
+
+    while True:
+        response = await gh.request(
+            "POST", "/graphql", notice.installation_id,
+            json={
+                "query": query,
+                "variables": {
+                    "owner": notice.owner,
+                    "name": notice.repo,
+                    "cursor": cursor,
+                },
+            },
+        )
+        data = response.get("data") if isinstance(response, dict) else None
+        if not isinstance(data, dict) or response.get("errors"):
+            raise RuntimeError("GitHub GraphQL returned incomplete repository pull request history")
+
+        repository = data.get("repository")
+        connection = repository.get("pullRequests") if isinstance(repository, dict) else None
+        if not isinstance(connection, dict):
+            raise TypeError("GitHub GraphQL did not return repository pull request history")
+
+        page_count = connection.get("totalCount")
+        if (
+            not isinstance(page_count, int)
+            or isinstance(page_count, bool)
+            or page_count < 0
+        ):
+            raise TypeError("GitHub GraphQL returned an invalid repository pull request count")
+        if total_count is None:
+            total_count = page_count
+        elif page_count != total_count:
+            raise RuntimeError("GitHub repository pull request count changed during pagination")
+
+        nodes = connection.get("nodes")
+        page_info = connection.get("pageInfo")
+        if not isinstance(nodes, list) or not isinstance(page_info, dict):
+            raise TypeError("GitHub GraphQL returned incomplete repository pull request history")
+
+        seen_count += len(nodes)
+
+        for pr in nodes:
+            if not isinstance(pr, dict):
+                raise TypeError("GitHub GraphQL returned an invalid pull request")
+
+            author = pr.get("author")
+            if author is None:
+                continue
+            if not isinstance(author, dict):
+                raise TypeError("GitHub GraphQL returned an invalid pull request author")
+            if author.get("id") != author_id:
+                continue
+
+            number = pr.get("number")
+            merged_at = pr.get("mergedAt")
+            if not isinstance(number, int) or isinstance(number, bool):
+                raise TypeError("GitHub GraphQL returned an invalid pull request number")
+            if not isinstance(merged_at, str):
+                raise TypeError("GitHub GraphQL returned an invalid merge timestamp")
+            if number in merges:
+                raise RuntimeError("GitHub GraphQL returned a duplicate merged pull request")
+
+            merges[number] = datetime.fromisoformat(merged_at)
+
+        has_next_page = page_info.get("hasNextPage")
+        if not isinstance(has_next_page, bool):
+            raise TypeError("GitHub GraphQL returned invalid pagination information")
+        if not has_next_page:
+            break
+
+        next_cursor = page_info.get("endCursor")
+        if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
+            raise RuntimeError("GitHub GraphQL returned an invalid pagination cursor")
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
+
+    if seen_count != total_count:
+        raise RuntimeError("GitHub returned incomplete repository pull request history")
+    if notice.pr_number not in merges:
+        raise RuntimeError("The current merge is not yet visible in GitHub's pull requests")
+
+    return sorted((merged_at, number) for number, merged_at in merges.items())
+
+
 async def _github_merge_order(gh: GitHubClient, notice: PendingMilestoneNotice) -> list[tuple[datetime, int]]:
     query = """
         query(
@@ -192,7 +310,7 @@ async def _github_merge_order(gh: GitHubClient, notice: PendingMilestoneNotice) 
         if total_count is None:
             total_count = issue_count
             if total_count > 1000:
-                raise RuntimeError("Contributor merge history exceeds GitHub's 1,000-result search limit")
+                return await _github_repository_merge_order(gh, notice, current_author)
         elif issue_count != total_count:
             raise RuntimeError("GitHub search result count changed during pagination")
 
@@ -294,8 +412,15 @@ async def _expand_crossings(
     # A previous notice may have arrived too early to cross the stored-count gate.
     # Allow this notice to claim crossings up to the latest merge we have actually recorded.
     observed_rank = max((rank for rank, (_, number) in enumerate(merges, 1) if number in known_merges), default=0)
-    due = sorted(at for at in remaining if at <= observed_rank and merges[at - 1][0] >= baseline)
-    reserved = await _claim_thresholds(db, notice, due)
+    suppressed = sorted(
+        at for at in remaining
+        if at <= observed_rank and merges[at - 1][0] < baseline
+    )
+    due = sorted(
+        at for at in remaining
+        if at <= observed_rank and merges[at - 1][0] >= baseline
+    )
+    reserved = await _claim_thresholds(db, notice, suppressed + due)
     notices = [queue_milestone(
         db, notice.owner, notice.repo, notice.installation_id, merges[at - 1][1], "crossing", notice.login,
         at, False, body=templates[at].format(author=notice.login, merged_prs=at)

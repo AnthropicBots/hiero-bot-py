@@ -253,7 +253,7 @@ async def test_default_merge_milestones_wait_for_backfill_and_catch_up(db):
     assert [call.args[2] for call in gh.post_comment.await_args_list] == [41, 42]
     assert ["2 merged PRs" in call.args[3] for call in gh.post_comment.await_args_list] == [True, False]
     assert "3 merged PRs" in gh.post_comment.await_args_list[1].args[3]
-    assert list(await db.scalars(select(MilestoneAward.threshold).order_by(MilestoneAward.threshold))) == [2, 3]
+    assert list(await db.scalars(select(MilestoneAward.threshold).order_by(MilestoneAward.threshold))) == [1, 2, 3]
 
 
 @pytest.mark.asyncio
@@ -308,7 +308,7 @@ async def test_configured_merge_milestones_wait_for_backfill_and_fire_once_at_cr
     assert [call.args[2] for call in gh.post_comment.await_args_list] == [41, 42]
     assert bodies == ["Milestone three for @Alice: 3 merged pull requests",
                       "Milestone four for @Alice: 4 merged pull requests"]
-    assert list(await db.scalars(select(MilestoneAward.threshold).order_by(MilestoneAward.threshold))) == [3, 4]
+    assert list(await db.scalars(select(MilestoneAward.threshold).order_by(MilestoneAward.threshold))) == [1, 3, 4]
 
     await send_merge(42)
     await send_merge(43, login="AliceRenamed")
@@ -527,6 +527,83 @@ async def test_missing_merge_webhook_does_not_hide_milestone_crossing(db):
     assert gh.post_comment.await_args.args[2] == 50
     assert "5 merged PRs" in gh.post_comment.await_args.args[3]
     assert list(await db.scalars(select(MilestoneAward.threshold))) == [5]
+
+
+@pytest.mark.asyncio
+async def test_prebaseline_milestones_are_suppressed_without_repeated_reconciliation(db):
+    config = RepoConfig(repo="hiero/sdk")
+    config.workflows.progression.milestone_thresholds = [1, 2, 3]
+    router, gh, loader = make_router(config=config)
+    router._dispatch = AsyncMock()
+    gh.get_collaborator_role = AsyncMock(return_value="read")
+    gh.post_comment = AsyncMock()
+
+    account = Account(github_installation_id=7, org_login="hiero")
+    db.add(account)
+    await db.flush()
+    baseline = datetime(2026, 10, 6, tzinfo=UTC)
+    db.add(AccountRepo(
+        account_id=account.id,
+        repo_name="sdk",
+        contribution_backfill_page=0,
+        milestone_baseline_at=baseline,
+    ))
+    await db.flush()
+
+    await record_merge(db, "hiero", "sdk", 10, 101, baseline - timedelta(days=2))
+    await record_merge(db, "hiero", "sdk", 20, 101, baseline - timedelta(days=1))
+    await db.commit()
+
+    mock_github_merges(
+        gh,
+        (10, "2026-10-04T00:00:00Z"),
+        (20, "2026-10-05T00:00:00Z"),
+        (30, "2026-10-07T00:00:00Z"),
+    )
+
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+
+    async def send_merge(number, merged_at):
+        request = make_request({"X-GitHub-Event": "pull_request"}, {
+            "action": "closed",
+            "repository": {"owner": {"login": "hiero"}, "name": "sdk"},
+            "installation": {"id": 7},
+            "pull_request": {
+                "number": number,
+                "merged": True,
+                "merged_at": merged_at,
+                "user": {"id": 101, "login": "Alice"},
+            },
+        })
+        assert await router.handle(request, db) == {"ok": True}
+        await db.execute(
+            update(PendingMilestoneNotice).values(
+                available_at=datetime.now(UTC) - timedelta(seconds=1)
+            )
+        )
+        await db.commit()
+        await retry_milestone_notices(gh, loader, sessions)
+
+    await send_merge(30, "2026-10-07T00:00:00Z")
+
+    assert list(await db.scalars(
+        select(MilestoneAward.threshold).order_by(MilestoneAward.threshold)
+    )) == [1, 2, 3]
+    gh.request.assert_awaited_once()
+    gh.post_comment.assert_awaited_once()
+    assert "3 merged PRs" in gh.post_comment.await_args.args[3]
+
+    mock_github_merges(
+        gh,
+        (10, "2026-10-04T00:00:00Z"),
+        (20, "2026-10-05T00:00:00Z"),
+        (30, "2026-10-07T00:00:00Z"),
+        (40, "2026-10-08T00:00:00Z"),
+    )
+    await send_merge(40, "2026-10-08T00:00:00Z")
+
+    gh.request.assert_not_awaited()
+    assert gh.post_comment.await_count == 1
 
 
 @pytest.mark.asyncio
