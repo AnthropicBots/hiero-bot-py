@@ -682,6 +682,21 @@ def test_every_schema_field_has_a_runtime_reader():
         "messages.eligibility_notice",
         "messages.progression_report",
         "messages.help_intro",
+        "messages.assign_already_assigned",
+        "messages.assign_taken",
+        "messages.mentor_assigned",
+        "messages.eligibility_unavailable",
+        "messages.suggested_issues",
+        "messages.ai_review_failed",
+        "messages.ai_review_result",
+        "messages.reviewer_assignment_notice",
+        "messages.issue_closed_inactive",
+        "messages.unassign_confirmed",
+        "messages.assign_count_unavailable",
+        "messages.assign_limit_reached",
+        "messages.assign_account_too_new",
+        "messages.assign_insufficient_public_repos",
+        "messages.assign_cla_required",
     }
     source_trees = {}
 

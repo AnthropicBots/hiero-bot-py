@@ -96,6 +96,44 @@ def test_render_falls_back_on_syntax_error_or_undeclared_variable(hiero_caplog):
     assert hiero_caplog.text.count("Invalid override template for message 'milestone'") == 2
 
 
+def test_render_rejects_callable_placeholder_without_executing_it():
+    called = False
+
+    def payload():
+        nonlocal called
+        called = True
+        return "executed"
+
+    with pytest.raises(TypeError, match="Unsafe value for message placeholder"):
+        render(
+            "assign_confirmed",
+            login="alice",
+            issue_number=payload,
+        )
+
+    assert called is False
+
+
+def test_render_rejects_non_string_override_without_calling_str():
+    called = False
+
+    class MaliciousOverride:
+        def __str__(self):
+            nonlocal called
+            called = True
+            return "Malicious {{ issue_number() }}"
+
+    with pytest.raises(TypeError, match="must be a string"):
+        render(
+            "assign_confirmed",
+            overrides={"assign_confirmed": MaliciousOverride()},
+            login="alice",
+            issue_number=7,
+        )
+
+    assert called is False
+
+
 def test_render_none_override_uses_default():
     rendered = render(
         "unassigned",

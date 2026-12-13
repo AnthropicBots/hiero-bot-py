@@ -53,10 +53,11 @@ MESSAGE_SPECS: dict[str, MessageSpec] = {
     ),
     "issue_stale": MessageSpec(
         default=(
-            "This issue has had no activity for {{ stale_days }} days and has been marked "
-            "`{{ stale_label }}`. It may be closed after {{ close_days }} more days without updates."
+            "⚠️ This issue has been marked **stale** due to inactivity.\n\n"
+            "If it's still relevant please comment to keep it open. "
+            "Remove the `{{ stale_label }}` label to exempt it permanently."
         ),
-        placeholders=frozenset({"author", "stale_days", "close_days", "stale_label"}),
+        placeholders=frozenset({"stale_label"}),
     ),
     "issue_closed_stale": MessageSpec(
         default="Closing this issue after remaining inactive with the `{{ stale_label }}` label.",
@@ -64,10 +65,10 @@ MESSAGE_SPECS: dict[str, MessageSpec] = {
     ),
     "issue_unassigned_inactive": MessageSpec(
         default=(
-            "Unassigned @{{ assignee }} from #{{ issue_number }} after "
-            "{{ inactive_days }} days without updates."
+            "⏰ {{ assignees }} — auto-unassigned due to inactivity. "
+            "Re-assign yourself with `/assign` if you're still working on this!"
         ),
-        placeholders=frozenset({"assignee", "issue_number", "inactive_days"}),
+        placeholders=frozenset({"assignees"}),
     ),
     "issue_escalated": MessageSpec(
         default="Issue #{{ issue_number }} has label `{{ label }}`; notifying {{ notify_team }}.",
@@ -92,6 +93,106 @@ MESSAGE_SPECS: dict[str, MessageSpec] = {
         default="## Maintainer Bot Help\n\nAvailable commands:",
         placeholders=frozenset(),
     ),
+    "assign_already_assigned": MessageSpec(
+        default="@{{ login }} You're already assigned! 🎉",
+        placeholders=frozenset({"login"}),
+    ),
+    "assign_taken": MessageSpec(
+        default="@{{ login }} This issue is already assigned to @{{ assignee }}. Try another one!",
+        placeholders=frozenset({"login", "assignee"}),
+    ),
+    "mentor_assigned": MessageSpec(
+        default="👋 @{{ mentor }} has been assigned as mentor to support @{{ contributor }}.",
+        placeholders=frozenset({"mentor", "contributor"}),
+    ),
+    "eligibility_unavailable": MessageSpec(
+        default=(
+            "@{{ login }} — `/check-eligibility` is temporarily unavailable because "
+            "I couldn't verify your current repository role. Please try again later."
+        ),
+        placeholders=frozenset({"login"}),
+    ),
+    "suggested_issues": MessageSpec(
+        default=(
+            "🎉 Great work @{{ login }}! Here are some suggested next issues:\n\n"
+            "{{ issue_list }}\n\nUse `/assign` to pick one up!"
+        ),
+        placeholders=frozenset({"login", "issue_list"}),
+    ),
+    "ai_review_failed": MessageSpec(
+        default=(
+            "## 🤖 AI Code Review\n\n"
+            "{{ summary }}\n\n"
+            "---\n_Automated AI review — a human maintainer will also review._"
+        ),
+        placeholders=frozenset({"summary"}),
+    ),
+    "ai_review_result": MessageSpec(
+        default=(
+            "## 🤖 AI Code Review\n\n"
+            "{{ emoji }} **Score: {{ score }}/100** | `{{ verdict }}`\n\n"
+            "{{ summary }}\n\n"
+            "---\n_Automated AI review — a human maintainer will also review._"
+        ),
+        placeholders=frozenset({"emoji", "score", "verdict", "summary"}),
+    ),
+    "reviewer_assignment_notice": MessageSpec(
+        default="{{ reviewers }} please review this PR 🙏",
+        placeholders=frozenset({"reviewers"}),
+    ),
+    "issue_closed_inactive": MessageSpec(
+        default=(
+            "🔒 This issue has been **automatically closed** due to "
+            "continued inactivity.\n\nFeel free to re-open if still relevant."
+        ),
+        placeholders=frozenset(),
+    ),
+    "unassign_confirmed": MessageSpec(
+        default="✅ @{{ login }} removed from this issue.",
+        placeholders=frozenset({"login"}),
+    ),
+    "assign_count_unavailable": MessageSpec(
+        default=(
+            "⚠️ @{{ login }} We couldn't verify your current issue "
+            "assignments. Please try again later."
+        ),
+        placeholders=frozenset({"login"}),
+    ),
+    "assign_limit_reached": MessageSpec(
+        default=(
+            "⚠️ @{{ login }} You already have {{ current }} open issue(s) "
+            "assigned in this repository. Please finish one before "
+            "taking another issue."
+        ),
+        placeholders=frozenset({"login", "current"}),
+    ),
+    "assign_account_too_new": MessageSpec(
+        default=(
+            "⚠️ @{{ login }} Your account must be at least "
+            "**{{ minimum_age_days }} days old** to self-assign "
+            "(current: {{ age_days }} days)."
+        ),
+        placeholders=frozenset({"login", "minimum_age_days", "age_days"}),
+    ),
+    "assign_insufficient_public_repos": MessageSpec(
+        default=(
+            "⚠️ @{{ login }} Your account needs at least "
+            "**{{ minimum_public_repos }} public repos** to qualify."
+        ),
+        placeholders=frozenset({"login", "minimum_public_repos"}),
+    ),
+    "assign_cla_required": MessageSpec(
+        default=(
+            "⚠️ @{{ login }} This repository requires a signed Contributor License "
+            "Agreement before you can be assigned an issue."
+            "{% if cla_document_url %}\n\nSign it here: {{ cla_document_url }}{% endif %}"
+            "\n\nOnce your signature appears in `{{ cla_signatures_file }}`, "
+            "comment `/assign` again."
+        ),
+        placeholders=frozenset(
+            {"login", "cla_document_url", "cla_signatures_file"}
+        ),
+    ),
 }
 
 _SANDBOX_ENV = SandboxedEnvironment(undefined=StrictUndefined, autoescape=False)
@@ -112,10 +213,14 @@ def _lookup_override(
 ) -> str | None:
     if overrides is None:
         return None
+
     raw = overrides.get(key) if isinstance(overrides, Mapping) else getattr(overrides, key, None)
     if raw is None:
         return None
-    return str(raw)
+    if type(raw) is not str:
+        raise TypeError(f"Message override for {key!r} must be a string")
+
+    return raw
 
 
 def _render_template(template_text: str, safe_context: dict[str, Any]) -> str:
@@ -139,7 +244,19 @@ def render(
     if spec is None:
         raise KeyError(f"Unknown message template key: {key!r}")
 
-    safe_context = {name: context[name] for name in spec.placeholders if name in context}
+    safe_context = {}
+    for name in spec.placeholders:
+        if name not in context:
+            continue
+
+        value = context[name]
+        if value is not None and type(value) not in (str, int, float, bool):
+            raise TypeError(
+                f"Unsafe value for message placeholder {name!r}: "
+                "expected a string, number, boolean, or None"
+            )
+
+        safe_context[name] = value
     override = _lookup_override(overrides, key)
 
     if override is not None and override != spec.default:
