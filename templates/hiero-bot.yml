@@ -158,17 +158,18 @@ workflows:
   pr_health:
     enabled: true
 
-    # Relative weights: signals you leave out count for nothing, and the rest
-    # are scaled so that they add up to 1 (a perfect PR always scores 100).
-    score_weights:
-      has_tests: 0.25
-      has_linked_issue: 0.15
-      has_description: 0.15
-      dco_signed: 0.20
-      review_count: 0.15
-      small_diff: 0.10
-    comment_threshold: 60    # Post comment only if score < this
-    label_healthy_above: 75  # Apply "healthy" label if score >= this
+    # Relative weights are applied only to enabled, applicable signals.
+    signals:
+      tests:
+        weight: 0.30
+        enabled: true
+        # test_file_patterns defaults to the quality gate's list.
+        skip_when_only: ["docs/**", "**/*.md", "**/*.rst", "**/*.adoc"]
+      ci_passing: {weight: 0.30, enabled: true}
+      dco: {weight: 0.20, enabled: true}
+      linked_issue: {weight: 0.20, enabled: true}
+    comment_below: 60
+    healthy_at_or_above: 75
 
   # Developer Progression
   progression:

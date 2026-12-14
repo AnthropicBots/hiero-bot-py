@@ -5,7 +5,14 @@ from __future__ import annotations
 from string import Formatter
 from typing import Annotated, Literal, get_args
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    Field,
+    TypeAdapter,
+    field_validator,
+    model_validator,
+)
 
 from app.messaging.renderer import default_template
 from app.utils.logger import get_logger
@@ -189,51 +196,73 @@ class IssueManagementConfig(BaseModel):
 
 
 # PR Health
-HEALTH_SIGNALS = frozenset({
-    "has_tests",
-    "has_linked_issue",
-    "has_description",
-    "dco_signed",
-    "review_count",
-    "small_diff",
-})
+class HealthSignalConfig(BaseModel):
+    weight: float = Field(ge=0, allow_inf_nan=False)
+    enabled: bool = True
+
+
+class HealthTestsConfig(HealthSignalConfig):
+    weight: float = Field(default=0.30, ge=0, allow_inf_nan=False)
+    test_file_patterns: list[str] | None = None
+    skip_when_only: list[str] = ["docs/**", "**/*.md", "**/*.rst", "**/*.adoc"]
+
+
+class HealthCISignalConfig(HealthSignalConfig):
+    weight: float = Field(default=0.30, ge=0, allow_inf_nan=False)
+
+
+class HealthQualitySignalConfig(HealthSignalConfig):
+    weight: float = Field(default=0.20, ge=0, allow_inf_nan=False)
+
+
+class HealthSignalsConfig(BaseModel):
+    tests: HealthTestsConfig = Field(default_factory=HealthTestsConfig)
+    ci_passing: HealthCISignalConfig = Field(default_factory=HealthCISignalConfig)
+    dco: HealthQualitySignalConfig = Field(default_factory=HealthQualitySignalConfig)
+    linked_issue: HealthQualitySignalConfig = Field(default_factory=HealthQualitySignalConfig)
+
+
+_LEGACY_HEALTH_SIGNALS = {
+    "has_tests": "tests",
+    "ci_passing": "ci_passing",
+    "dco_signed": "dco",
+    "has_linked_issue": "linked_issue",
+}
 
 
 class PRHealthConfig(BaseModel):
     enabled: bool = True
-    score_weights: dict[str, float] = {
-        "has_tests": 0.25,
-        "has_linked_issue": 0.15,
-        "has_description": 0.15,
-        "dco_signed": 0.20,
-        "review_count": 0.15,
-        "small_diff": 0.10,
-    }
-    comment_threshold: int = Field(default=60, ge=0, le=100)   # only comment if score < threshold
-    label_healthy_above: int = Field(default=75, ge=0, le=100)
+    signals: HealthSignalsConfig = Field(default_factory=HealthSignalsConfig)
+    comment_below: int = Field(
+        default=60, ge=0, le=100,
+        validation_alias=AliasChoices("comment_below", "comment_threshold"),
+    )
+    healthy_at_or_above: int = Field(
+        default=75, ge=0, le=100,
+        validation_alias=AliasChoices("healthy_at_or_above", "label_healthy_above"),
+    )
 
-    @field_validator("score_weights")
+    @model_validator(mode="before")
     @classmethod
-    def _normalise_score_weights(cls, weights: dict[str, float]) -> dict[str, float]:
-        """Keep known signals only and scale the weights so they sum to 1.
+    def _convert_legacy_weights(cls, data: object) -> object:
+        if not isinstance(data, dict) or "score_weights" not in data or "signals" in data:
+            return data
 
-        Without this, overriding a single weight capped the best possible score
-        (``{has_tests: 0.5}`` topped out at 50) and a typo'd key scored nothing.
-        """
-        unknown = sorted(set(weights) - HEALTH_SIGNALS)
-        if unknown:
-            log.warning(
-                "Ignoring unknown pr_health.score_weights keys: %s", ", ".join(unknown)
-            )
-        known = {name: w for name, w in weights.items() if name in HEALTH_SIGNALS}
-        if any(w < 0 for w in known.values()):
-            raise ValueError("score_weights must not be negative")
-        total = sum(known.values())
-        if total <= 0:
-            raise ValueError(
-                "score_weights needs at least one known signal with a positive weight"
-            )
-        return {name: w / total for name, w in known.items()}
+        weights = TypeAdapter(dict[str, float]).validate_python(data["score_weights"])
+
+        dropped = sorted(set(weights) - _LEGACY_HEALTH_SIGNALS.keys())
+        if dropped:
+            log.warning("Ignoring retired or unknown pr_health.score_weights keys: %s", dropped)
+        signals: dict[str, dict] = {}
+        for old, new in _LEGACY_HEALTH_SIGNALS.items():
+            if old in weights:
+                signals[new] = {"weight": weights[old]}
+            else:
+                signals[new] = {"weight": 0, "enabled": False}
+        parsed = HealthSignalsConfig.model_validate(signals)
+        if not any(getattr(parsed, name).weight > 0 for name in signals):
+            raise ValueError("score_weights needs at least one supported signal with a positive weight")
+        return {**data, "signals": parsed}
 
 
 class PrSizeBuckets(BaseModel):

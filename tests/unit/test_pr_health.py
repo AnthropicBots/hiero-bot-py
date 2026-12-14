@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import select
 
+from app.config.schema import PRHealthConfig
 from app.db.models import PRHealthScore
 from app.workflows.prhealth import PRHealthWorkflow
 from app.workflows.pullrequest import PullRequestWorkflow
@@ -138,7 +139,7 @@ async def test_no_comment_above_threshold(mock_gh, ctx):
         {"user": {"login": "reviewer2"}, "state": "APPROVED"},
     ])
 
-    ctx["config"].workflows.pr_health.comment_threshold = 0  # never comment
+    ctx["config"].workflows.pr_health.comment_below = 0  # never comment
     wf = PRHealthWorkflow(mock_gh)
     await wf.score_pr(ctx, make_payload(make_pr(body="Closes #5")))
     mock_gh.post_comment.assert_not_awaited()
@@ -168,19 +169,12 @@ async def test_needs_work_label_without_comment_between_thresholds(mock_gh, ctx)
         "enough detail for reviewers to understand the scope."
     )
     pr = make_pr(body=body)
+    cfg = ctx["config"].workflows.pr_health
+    cfg.healthy_at_or_above = 80
     await wf.score_pr(ctx, make_payload(pr))
 
-    cfg = ctx["config"].workflows.pr_health
-    signals = PRHealthWorkflow._compute_signals(pr, files, reviews, status)
-    score = PRHealthWorkflow._compute_score(signals, cfg.score_weights)
-
-    assert cfg.comment_threshold <= score < cfg.label_healthy_above, (
-        f"fixture score {score} is not between comment_threshold="
-        f"{cfg.comment_threshold} and label_healthy_above="
-        f"{cfg.label_healthy_above}; this test no longer covers the "
-        "boundary case — adjust the PR/files/reviews "
-        "fixture above so the score lands back in that gap."
-    )
+    row = (await ctx["db"].scalars(select(PRHealthScore))).one()
+    assert cfg.comment_below <= row.score < cfg.healthy_at_or_above
 
     label = mock_gh.add_label.call_args[0][3]
     assert label == ctx["config"].labels.health_needs_work
@@ -201,7 +195,6 @@ def test_compute_signals_detects_tests():
     signals = PRHealthWorkflow._compute_signals(pr, files, [], {})
     assert signals["has_tests"] is True
     assert signals["has_linked_issue"] is True
-    assert signals["small_diff"] is True
 
 
 @pytest.mark.parametrize(
@@ -251,39 +244,78 @@ async def test_score_pr_detects_test_file_from_second_page(mock_gh, ctx):
     assert row.has_tests is True
 
 
-def test_compute_signals_large_diff():
-    pr = {"body": "", "additions": 300, "deletions": 200}
-    signals = PRHealthWorkflow._compute_signals(pr, [], [], {})
-    assert signals["small_diff"] is False
+@pytest.mark.parametrize("value,expected", [(True, 100), (False, 0), (None, None)])
+def test_compute_score_boundaries(value, expected):
+    weights = {name: signal.weight for name, signal in PRHealthConfig().signals}
+    assert PRHealthWorkflow._compute_score(dict.fromkeys(weights, value), weights) == expected
 
 
-def test_score_weights_sum_to_100():
-    from app.config.schema import PRHealthConfig
-    cfg = PRHealthConfig()
-    total = sum(cfg.score_weights.values())
-    assert abs(total - 1.0) < 1e-9
+def test_compute_score_with_large_relative_weights_does_not_overflow():
+    weights = {"tests": 1e308, "dco": 1e308}
+    assert PRHealthWorkflow._compute_score({"tests": True, "dco": False}, weights) == 50
 
 
-def test_compute_score_all_passing():
-    signals = {
-        "has_tests": True, "has_linked_issue": True, "has_description": True,
-        "dco_signed": True, "review_count": 2, "small_diff": True,
-    }
-    from app.config.schema import PRHealthConfig
-    score = PRHealthWorkflow._compute_score(signals, PRHealthConfig().score_weights)
-    assert score == 100.0
+@pytest.mark.asyncio
+async def test_disabled_signals_reweight_and_hide_comment_rows(mock_gh, ctx, db):
+    cfg = ctx["config"].workflows.pr_health
+    cfg.signals.tests.enabled = False
+    await PRHealthWorkflow(mock_gh).score_pr(ctx, make_payload(), ci_passing=False)
+
+    row = (await db.scalars(select(PRHealthScore))).one()
+    assert row.score == pytest.approx(28.6)
+    comment = mock_gh.post_comment.call_args.args[3]
+    assert "Test coverage" not in comment
+    assert "| ❌ | Passing CI |" in comment
+    assert "| ✅ | Linked issue |" in comment
+    assert "Approvals" not in comment
 
 
-def test_compute_score_all_failing():
-    signals = {
-        "has_tests": False, "has_linked_issue": False, "has_description": False,
-        "dco_signed": False, "review_count": 0, "small_diff": False,
-    }
-    from app.config.schema import PRHealthConfig
-    score = PRHealthWorkflow._compute_score(signals, PRHealthConfig().score_weights)
-    assert score == 0.0
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("filenames", "expected", "test_status"), [
+    (["README.md", "docs/install.rst"], 28.6, "N/A (docs-only)"),
+    (["docs/install.rst", "app/setup.py"], 20, "❌"),
+    ([], 20, "❌"),
+])
+async def test_docs_only_skip_and_score_renormalization(mock_gh, ctx, db, filenames, expected, test_status):
+    mock_gh.list_pr_files.return_value = [{"filename": name} for name in filenames]
+    await PRHealthWorkflow(mock_gh).score_pr(ctx, make_payload(), ci_passing=False)
+
+    row = (await db.scalars(select(PRHealthScore))).one()
+    assert row.score == pytest.approx(expected)
+    assert f"| {test_status} | Test coverage |" in mock_gh.post_comment.call_args.args[3]
 
 
+@pytest.mark.asyncio
+async def test_health_test_patterns_override_quality_gate_patterns(mock_gh, ctx, db):
+    ctx["config"].workflows.pr_health.signals.tests.test_file_patterns = ["checks/**/*.scenario"]
+    mock_gh.list_pr_files.return_value = [{"filename": "checks/payment/card.scenario"}]
+    await PRHealthWorkflow(mock_gh).score_pr(ctx, make_payload())
+    assert (await db.scalars(select(PRHealthScore))).one().has_tests
+
+
+@pytest.mark.asyncio
+async def test_all_signals_disabled_skips_scoring_without_requests(mock_gh, ctx, db):
+    for _, signal in ctx["config"].workflows.pr_health.signals:
+        signal.enabled = False
+    await PRHealthWorkflow(mock_gh).score_pr(ctx, make_payload())
+
+    mock_gh.list_pr_files.assert_not_called()
+    mock_gh.add_label.assert_not_called()
+    assert (await db.scalars(select(PRHealthScore))).all() == []
+
+
+@pytest.mark.asyncio
+async def test_no_applicable_signal_skips_score_and_comment(mock_gh, ctx, db):
+    cfg = ctx["config"].workflows.pr_health
+    cfg.signals.dco.enabled = False
+    cfg.signals.linked_issue.enabled = False
+    cfg.signals.tests.skip_when_only = ["notes/**"]
+    mock_gh.list_pr_files.return_value = [{"filename": "notes/setup.txt"}]
+    await PRHealthWorkflow(mock_gh).score_pr(ctx, make_payload())
+
+    mock_gh.add_label.assert_not_called()
+    mock_gh.post_comment.assert_not_called()
+    assert (await db.scalars(select(PRHealthScore))).all() == []
 
 
 @pytest.mark.asyncio

@@ -23,8 +23,8 @@ async def test_healthy_label_can_coexist_with_comment_when_comment_threshold_is_
 ):
     """A score can be healthy by label threshold but still require a comment."""
     cfg = ctx["config"].workflows.pr_health
-    cfg.comment_threshold = 85
-    cfg.label_healthy_above = 75
+    cfg.comment_below = 85
+    cfg.healthy_at_or_above = 75
 
     monkeypatch.setattr(
         PRHealthWorkflow,
@@ -50,8 +50,8 @@ async def test_score_equal_to_comment_threshold_does_not_post_comment(
 ):
     """The comment condition is strictly score < comment_threshold."""
     cfg = ctx["config"].workflows.pr_health
-    cfg.comment_threshold = 60
-    cfg.label_healthy_above = 75
+    cfg.comment_below = 60
+    cfg.healthy_at_or_above = 75
 
     monkeypatch.setattr(
         PRHealthWorkflow,
@@ -72,8 +72,8 @@ async def test_recovery_updates_existing_health_comment_without_duplicate(
 ):
     """Crossing the comment threshold updates the existing warning comment."""
     cfg = ctx["config"].workflows.pr_health
-    cfg.comment_threshold = 60
-    cfg.label_healthy_above = 75
+    cfg.comment_below = 60
+    cfg.healthy_at_or_above = 75
 
     scores = iter((50.0, 70.0))
     monkeypatch.setattr(

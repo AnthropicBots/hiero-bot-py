@@ -10,11 +10,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config.schema import PRHealthConfig
 from app.db.models import PRHealthScore
 from app.github.client import GitHubClient
 from app.utils import audit
 from app.utils.comments import find_bot_comment
 from app.utils.logger import get_logger
+from app.utils.path_globs import matches_path
 from app.utils.pr_checks import (
     TEST_FILE_PATTERNS,
     commits_have_signoff,
@@ -25,15 +27,28 @@ from app.utils.pr_checks import (
 log = get_logger("workflow.prhealth")
 
 HEALTH_MARKER = "<!-- hiero-bot:pr-health -->"
+SIGNAL_LABELS = {
+    "tests": "Test coverage",
+    "ci_passing": "Passing CI",
+    "dco": "DCO sign-off",
+    "linked_issue": "Linked issue",
+}
 
 
 class PRHealthWorkflow:
     def __init__(self, gh: GitHubClient) -> None:
         self._gh = gh
 
-    async def score_pr(self, ctx: dict, payload: dict) -> None:
+    async def score_pr(
+        self, ctx: dict, payload: dict, *, ci_passing: bool | None = None,
+    ) -> None:
         cfg = ctx["config"].workflows.pr_health
-        if not cfg.enabled:
+        weights = {
+            name: signal.weight
+            for name, signal in cfg.signals
+            if signal.enabled and signal.weight > 0
+        }
+        if not cfg.enabled or not weights:
             return
 
         pr = payload.get("pull_request", {})
@@ -54,12 +69,30 @@ class PRHealthWorkflow:
         except Exception:
             commits = []
 
-        patterns = ctx["config"].workflows.pull_request.quality_gates.test_file_patterns
+        test_cfg = cfg.signals.tests
+        patterns = test_cfg.test_file_patterns
+        if patterns is None:
+            patterns = ctx["config"].workflows.pull_request.quality_gates.test_file_patterns
         signals = self._compute_signals(pr, files, reviews, status_data, commits, patterns)
-        score = self._compute_score(signals, cfg.score_weights)
+        docs_only = bool(files) and all(
+            any(matches_path(file["filename"], glob) for glob in test_cfg.skip_when_only)
+            for file in files
+        )
+        health_signals = {
+            "tests": None if docs_only else signals["has_tests"],
+            "ci_passing": ci_passing,
+            "dco": signals["dco_signed"],
+            "linked_issue": signals["has_linked_issue"],
+        }
+        score = self._compute_score(health_signals, weights)
+        if score is None:
+            return
+        visible_signals = {
+            name: health_signals[name] for name, signal in cfg.signals if signal.enabled
+        }
 
         labels = ctx["config"].labels
-        healthy = score >= cfg.label_healthy_above
+        healthy = score >= cfg.healthy_at_or_above
         label = labels.health_healthy if healthy else labels.health_needs_work
         stale_label = labels.health_needs_work if healthy else labels.health_healthy
         applied = await self._gh.add_label(
@@ -83,24 +116,25 @@ class PRHealthWorkflow:
         await self._upsert_score(db, owner, repo, pr_number, fields)
 
         # Comment when below the comment threshold. Labels are governed
-        # separately by label_healthy_above so the two knobs stay independent.
+        # separately by healthy_at_or_above so the two knobs stay independent.
         # One comment per PR: later pushes edit it rather than stacking new ones.
         await self._sync_health_comment(
-            ctx, pr_number, score, signals, cfg,
-            due=score < cfg.comment_threshold,
+            ctx, pr_number, score, visible_signals, cfg,
+            due=score < cfg.comment_below,
         )
 
         await audit.record(
             db, action="pr.health_scored", owner=owner, repo=repo,
             target_number=pr_number, target_login=author,
             reason=f"PR health score: {score:.0f}/100",
-            metadata={"score": round(score, 1), "signals": signals},
+            metadata={"score": round(score, 1), "signals": visible_signals},
         )
         await db.commit()
         log.info("PR #%d health score: %.0f/100 (%s)", pr_number, score, fields["label_applied"])
 
     async def _sync_health_comment(
-        self, ctx: dict, pr_number: int, score: float, signals: dict, cfg, *, due: bool
+        self, ctx: dict, pr_number: int, score: float, signals: dict[str, bool | None],
+        cfg: PRHealthConfig, *, due: bool,
     ) -> None:
         owner, repo, inst = ctx["owner"], ctx["repo"], ctx["installation_id"]
 
@@ -109,14 +143,14 @@ class PRHealthWorkflow:
 
         if due:
             body = f"{HEALTH_MARKER}\n" + self._build_health_comment(
-                score, signals, cfg.comment_threshold
+                score, signals, cfg.comment_below
             )
         elif existing:
             # The PR reached the comment threshold: replace the stale warning.
             body = (
                 f"{HEALTH_MARKER}\n## 💚 PR Health Score: {score:.0f}/100\n\n"
                 f"This PR has reached or exceeded the "
-                f"**{cfg.comment_threshold}/100** comment threshold. "
+                f"**{cfg.comment_below}/100** comment threshold. "
                 "Thanks for the improvements!"
             )
         else:
@@ -201,41 +235,30 @@ class PRHealthWorkflow:
             "has_description": len(body.strip()) >= 50,
             "dco_signed": dco_ok,
             "review_count": len(approvers),
-            "small_diff": (pr.get("additions", 0) + pr.get("deletions", 0)) < 400,
         }
 
     @staticmethod
-    def _compute_score(signals: dict, weights: dict) -> float:
-        score = 0.0
-        for key, weight in weights.items():
-            value = signals.get(key, False)
-            if key == "review_count":
-                score += weight * min(value / 2.0, 1.0) * 100
-            elif isinstance(value, bool):
-                score += weight * (100 if value else 0)
-        return min(max(score, 0), 100)
+    def _compute_score(signals: dict[str, bool | None], weights: dict[str, float]) -> float | None:
+        applicable = {name: weight for name, weight in weights.items() if signals[name] is not None}
+        largest = max(applicable.values(), default=0)
+        if largest == 0:
+            return None
+        scaled = {name: weight / largest for name, weight in applicable.items()}
+        earned = sum(weight for name, weight in scaled.items() if signals[name])
+        return 100 * earned / sum(scaled.values())
 
     @staticmethod
     def _build_health_comment(
-        score: float, signals: dict, comment_threshold: int
+        score: float, signals: dict[str, bool | None], comment_threshold: int,
     ) -> str:
         emoji = "🔴" if score < 50 else "🟡"
         rows = []
-        labels = {
-            "has_tests": "Test coverage",
-            "has_linked_issue": "Linked issue",
-            "has_description": "PR description (≥50 chars)",
-            "dco_signed": "DCO sign-off",
-            "review_count": "Approvals",
-            "small_diff": "Diff size < 400 lines",
-        }
-        for key, label in labels.items():
-            val = signals.get(key, False)
-            if key == "review_count":
-                status_str = f"{'✅' if val >= 1 else '⬜'} {val} approval(s)"
+        for name, value in signals.items():
+            if value is None:
+                status = "N/A (docs-only)" if name == "tests" else "N/A"
             else:
-                status_str = "✅" if val else "❌"
-            rows.append(f"| {status_str} | {label} |")
+                status = "✅" if value else "❌"
+            rows.append(f"| {status} | {SIGNAL_LABELS[name]} |")
 
         table = "\n".join(rows)
         return f"""## {emoji} PR Health Score: {score:.0f}/100
