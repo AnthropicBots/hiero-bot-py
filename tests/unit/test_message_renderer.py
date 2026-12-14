@@ -96,7 +96,7 @@ def test_render_falls_back_on_syntax_error_or_undeclared_variable(hiero_caplog):
     assert hiero_caplog.text.count("Invalid override template for message 'milestone'") == 2
 
 
-def test_render_falls_back_on_runtime_error_in_override(hiero_caplog):
+def test_render_falls_back_on_disallowed_operation_in_override(hiero_caplog):
     with hiero_caplog.at_level(logging.WARNING, logger="hiero.messaging.renderer"):
         rendered = render(
             "assign_confirmed",
@@ -109,7 +109,7 @@ def test_render_falls_back_on_runtime_error_in_override(hiero_caplog):
     assert "Invalid override template for message 'assign_confirmed'" in (
         hiero_caplog.text
     )
-    assert "division by zero" in hiero_caplog.text
+    assert "Template uses a disallowed operation" in hiero_caplog.text
 
 
 def test_render_rejects_callable_placeholder_without_executing_it():
@@ -289,3 +289,76 @@ def test_welcome_default_includes_custom_welcome_message():
     assert "Join our community Discord!" in rendered
     assert "Getting Started Checklist" not in rendered
     assert "Use `/assign`" in rendered
+
+
+def test_render_rejects_unrestricted_jinja_globals(hiero_caplog):
+    with hiero_caplog.at_level(logging.WARNING, logger="hiero.messaging.renderer"):
+        rendered = render(
+            "assign_confirmed",
+            overrides={"assign_confirmed": "{{ lipsum(n=1000000) }}"},
+            login="alice",
+            issue_number=7,
+        )
+
+    assert rendered == "Assigned #7 to @alice."
+    assert "Invalid override template" in hiero_caplog.text
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{% for item in login %}{{ item }}{% endfor %}",
+        "{{ issue_number * 1000000000 }}",
+        "{{ login.upper() }}",
+    ],
+)
+def test_render_rejects_disallowed_template_operations(template, hiero_caplog):
+    with hiero_caplog.at_level(logging.WARNING, logger="hiero.messaging.renderer"):
+        rendered = render(
+            "assign_confirmed",
+            overrides={"assign_confirmed": template},
+            login="alice",
+            issue_number=7,
+        )
+
+    assert rendered == "Assigned #7 to @alice."
+    assert "Invalid override template" in hiero_caplog.text
+
+
+def test_render_rejects_oversized_template(hiero_caplog):
+    with hiero_caplog.at_level(logging.WARNING, logger="hiero.messaging.renderer"):
+        rendered = render(
+            "assign_confirmed",
+            overrides={"assign_confirmed": "x" * 16_385},
+            login="alice",
+            issue_number=7,
+        )
+
+    assert rendered == "Assigned #7 to @alice."
+    assert "Invalid override template" in hiero_caplog.text
+
+
+def test_render_rejects_oversized_placeholder():
+    with pytest.raises(ValueError, match="maximum allowed size"):
+        render(
+            "assign_confirmed",
+            issue_number=7,
+            login="a" * 16_385,
+        )
+
+
+def test_render_falls_back_when_output_exceeds_limit(hiero_caplog):
+    template = "{{ title }}" * 5
+
+    with hiero_caplog.at_level(logging.WARNING, logger="hiero.messaging.renderer"):
+        rendered = render(
+            "issue_escalated",
+            overrides={"issue_escalated": template},
+            team_mention="@maintainers",
+            issue_number=7,
+            label="needs-attention",
+            title="x" * 16_000,
+        )
+
+    assert rendered.startswith("🔔 @maintainers")
+    assert "Invalid override template" in hiero_caplog.text

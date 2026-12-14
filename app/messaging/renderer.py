@@ -6,8 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from jinja2 import StrictUndefined
-from jinja2.sandbox import SandboxedEnvironment
+from jinja2 import StrictUndefined, nodes
+from jinja2.sandbox import SandboxedEnvironment, SecurityError
 
 from app.utils.logger import get_logger
 
@@ -21,6 +21,9 @@ class MessageSpec:
     default: str
     placeholders: frozenset[str]
 
+_MAX_TEMPLATE_LENGTH = 16_384
+_MAX_PLACEHOLDER_LENGTH = 16_384
+_MAX_RENDERED_LENGTH = 65_536
 
 MESSAGE_SPECS: dict[str, MessageSpec] = {
     "welcome": MessageSpec(
@@ -258,7 +261,55 @@ MESSAGE_SPECS: dict[str, MessageSpec] = {
     ),
 }
 
-_SANDBOX_ENV = SandboxedEnvironment(undefined=StrictUndefined, autoescape=False)
+_SANDBOX_ENV = SandboxedEnvironment(
+    undefined=StrictUndefined,
+    autoescape=False,
+)
+_SANDBOX_ENV.globals.clear()
+_SANDBOX_ENV.filters.clear()
+_SANDBOX_ENV.tests = {
+    "defined": _SANDBOX_ENV.tests["defined"],
+}
+
+_ALLOWED_TEMPLATE_NODES = (
+    nodes.Template,
+    nodes.Output,
+    nodes.TemplateData,
+    nodes.Name,
+    nodes.Const,
+    nodes.If,
+    nodes.Not,
+    nodes.And,
+    nodes.Or,
+    nodes.Test,
+)
+
+
+def _render_template(template_text: str, safe_context: dict[str, Any]) -> str:
+    if len(template_text) > _MAX_TEMPLATE_LENGTH:
+        raise SecurityError("Template exceeds the maximum allowed size")
+
+    parsed = _SANDBOX_ENV.parse(template_text)
+
+    if any(
+        not isinstance(node, _ALLOWED_TEMPLATE_NODES)
+        for node in parsed.find_all(nodes.Node)
+    ):
+        raise SecurityError("Template uses a disallowed operation")
+
+    compiled = _SANDBOX_ENV.from_string(template_text)
+    chunks = []
+    total_length = 0
+
+    for chunk in compiled.generate(**safe_context):
+        total_length += len(chunk)
+        if total_length > _MAX_RENDERED_LENGTH:
+            raise SecurityError(
+                "Rendered message exceeds the maximum allowed size"
+            )
+        chunks.append(chunk)
+
+    return "".join(chunks)
 
 
 def default_template(key: str) -> str:
@@ -284,11 +335,6 @@ def _lookup_override(
         raise TypeError(f"Message override for {key!r} must be a string")
 
     return raw
-
-
-def _render_template(template_text: str, safe_context: dict[str, Any]) -> str:
-    compiled = _SANDBOX_ENV.from_string(template_text)
-    return str(compiled.render(**safe_context))
 
 
 def render(
@@ -317,6 +363,11 @@ def render(
             raise TypeError(
                 f"Unsafe value for message placeholder {name!r}: "
                 "expected a string, number, boolean, or None"
+            )
+
+        if isinstance(value, str) and len(value) > _MAX_PLACEHOLDER_LENGTH:
+            raise ValueError(
+                f"Message placeholder {name!r} exceeds the maximum allowed size"
             )
 
         safe_context[name] = value
