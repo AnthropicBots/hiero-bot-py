@@ -7,6 +7,7 @@ from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.messaging.renderer import default_template
 from app.utils.logger import get_logger
 from app.utils.pr_checks import TEST_FILE_PATTERNS
 from app.utils.safe_regex import validate_pattern
@@ -296,6 +297,79 @@ class DifficultyLabels(BaseModel):
 
 
 # Root Workflow Configuration
+class MessagesConfig(BaseModel):
+    welcome: str = Field(default_factory=lambda: default_template("welcome"))
+    assign_confirmed: str = Field(default_factory=lambda: default_template("assign_confirmed"))
+    assign_denied: str = Field(default_factory=lambda: default_template("assign_denied"))
+    unassigned: str = Field(default_factory=lambda: default_template("unassigned"))
+    quality_report: str = Field(default_factory=lambda: default_template("quality_report"))
+    reviewer_recommended: str = Field(
+        default_factory=lambda: default_template("reviewer_recommended")
+    )
+    pr_health: str = Field(default_factory=lambda: default_template("pr_health"))
+    issue_stale: str = Field(default_factory=lambda: default_template("issue_stale"))
+    issue_closed_stale: str = Field(
+        default_factory=lambda: default_template("issue_closed_stale")
+    )
+    issue_unassigned_inactive: str = Field(
+        default_factory=lambda: default_template("issue_unassigned_inactive")
+    )
+    issue_escalated: str = Field(default_factory=lambda: default_template("issue_escalated"))
+    milestone: str = Field(default_factory=lambda: default_template("milestone"))
+    eligibility_notice: str = Field(
+        default_factory=lambda: default_template("eligibility_notice")
+    )
+    progression_report: str = Field(
+        default_factory=lambda: default_template("progression_report")
+    )
+    help_intro: str = Field(default_factory=lambda: default_template("help_intro"))
+    assign_already_assigned: str = Field(
+        default_factory=lambda: default_template("assign_already_assigned")
+    )
+    assign_taken: str = Field(
+        default_factory=lambda: default_template("assign_taken")
+    )
+    mentor_assigned: str = Field(
+        default_factory=lambda: default_template("mentor_assigned")
+    )
+    eligibility_unavailable: str = Field(
+        default_factory=lambda: default_template("eligibility_unavailable")
+    )
+    suggested_issues: str = Field(
+        default_factory=lambda: default_template("suggested_issues")
+    )
+    ai_review_failed: str = Field(
+        default_factory=lambda: default_template("ai_review_failed")
+    )
+    ai_review_result: str = Field(
+        default_factory=lambda: default_template("ai_review_result")
+    )
+    reviewer_assignment_notice: str = Field(
+        default_factory=lambda: default_template("reviewer_assignment_notice")
+    )
+    issue_closed_inactive: str = Field(
+        default_factory=lambda: default_template("issue_closed_inactive")
+    )
+    unassign_confirmed: str = Field(
+        default_factory=lambda: default_template("unassign_confirmed")
+    )
+    assign_count_unavailable: str = Field(
+        default_factory=lambda: default_template("assign_count_unavailable")
+    )
+    assign_limit_reached: str = Field(
+        default_factory=lambda: default_template("assign_limit_reached")
+    )
+    assign_account_too_new: str = Field(
+        default_factory=lambda: default_template("assign_account_too_new")
+    )
+    assign_insufficient_public_repos: str = Field(
+        default_factory=lambda: default_template("assign_insufficient_public_repos")
+    )
+    assign_cla_required: str = Field(
+        default_factory=lambda: default_template("assign_cla_required")
+    )
+
+# Root Workflow Configuration
 class WorkflowsConfig(BaseModel):
     onboarding: OnboardingConfig = Field(default_factory=OnboardingConfig)
     pull_request: PullRequestConfig = Field(default_factory=PullRequestConfig)
@@ -315,6 +389,7 @@ class RepoConfig(BaseModel):
     teams: TeamsConfig = Field(default_factory=TeamsConfig)
     branding: BrandingConfig = Field(default_factory=BrandingConfig)
     labels: LabelsConfig = Field(default_factory=LabelsConfig)
+    messages: MessagesConfig = Field(default_factory=MessagesConfig)
 
     @property
     def stale_label(self) -> str:
