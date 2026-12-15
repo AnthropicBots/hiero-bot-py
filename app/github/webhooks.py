@@ -425,7 +425,13 @@ class WebhookRouter:
 
         elif command == "/help":
             if issue_number:
-                help_text = build_help_message(ctx)
+                config = ctx.get("config")
+                intro_template = (
+                    config.messages.help_intro
+                    if config and hasattr(config, "messages")
+                    else HELP_INTRO
+                )
+                help_text = build_help_message(ctx, intro_template)
                 await gh.post_comment(
                     ctx["owner"],
                     ctx["repo"],

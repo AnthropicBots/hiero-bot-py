@@ -1082,10 +1082,31 @@ async def test_slash_help_posts_help_text(ctx):
     router, gh, _ = make_router()
     gh.post_comment = AsyncMock()
 
-    await router._handle_slash_command("/help", slash_payload("/help", issue_number=9), ctx)
+    await router._handle_slash_command(
+        "/help",
+        slash_payload("/help", issue_number=9),
+        ctx,
+    )
 
     gh.post_comment.assert_awaited_once()
-    assert "Hiero Bot Help" in gh.post_comment.call_args[0][3]
+    assert "Maintainer Bot Help" in gh.post_comment.call_args[0][3]
+
+
+@pytest.mark.asyncio
+async def test_slash_help_uses_configured_intro(ctx):
+    router, gh, _ = make_router()
+    gh.post_comment = AsyncMock()
+    ctx["config"].messages.help_intro = "## Custom repository help"
+
+    await router._handle_slash_command(
+        "/help",
+        slash_payload("/help", issue_number=9),
+        ctx,
+    )
+
+    gh.post_comment.assert_awaited_once()
+    help_body = gh.post_comment.call_args.args[3]
+    assert help_body.startswith("## Custom repository help")
 
 
 @pytest.mark.asyncio

@@ -575,15 +575,25 @@ class ProgressionWorkflow:
             reviews = stats.get("reviews_given", stats.get("reviews", 0))
 
             if (
-                "active_days" not in stats
-                or not stats.get("activity_complete", False)
+                reqs.min_active_days > 0
+                and (
+                    "active_days" not in stats
+                    or not stats.get("activity_complete", False)
+                )
             ):
                 continue
 
             if (
                 stats.get("merged_prs", 0) >= reqs.min_merged_prs
                 and reviews >= reqs.min_reviews_given
-                and stats["active_days"] >= reqs.min_active_days
+                and (
+                    reqs.min_active_days == 0
+                    or stats["active_days"] >= reqs.min_active_days
+                )
+                and (
+                    reqs.min_months_active is None
+                    or stats.get("months_active", 0) >= reqs.min_months_active
+                )
             ):
                 return role
 
@@ -619,12 +629,23 @@ class ProgressionWorkflow:
             if reviews < reqs.min_reviews_given:
                 missing.append(f"{reqs.min_reviews_given - reviews} more reviews")
 
-            if not stats.get("activity_complete", False) or "active_days" not in stats:
-                missing.append("active-day history unavailable or incomplete")
-            elif stats["active_days"] < reqs.min_active_days:
-                missing.append(
-                    f"{reqs.min_active_days - stats['active_days']} more active days"
-                )
+            if reqs.min_active_days > 0:
+                if (
+                    not stats.get("activity_complete", False)
+                    or "active_days" not in stats
+                ):
+                    missing.append("active-day history unavailable or incomplete")
+                elif stats["active_days"] < reqs.min_active_days:
+                    missing.append(
+                        f"{reqs.min_active_days - stats['active_days']} more active days"
+                    )
+
+            if reqs.min_months_active is not None:
+                months_active = stats.get("months_active", 0)
+                if months_active < reqs.min_months_active:
+                    missing.append(
+                        f"{reqs.min_months_active - months_active} more months active"
+                    )
 
             eligible = not missing
             detail = "Meets all requirements!" if eligible else "; ".join(missing)

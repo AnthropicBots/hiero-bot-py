@@ -26,7 +26,8 @@ Verdict = Literal["approve", "request_changes", "comment"]
 class RoleRequirements(BaseModel):
     min_merged_prs: int = Field(ge=0)
     min_reviews_given: int = Field(ge=0)
-    min_active_days: int = Field(ge=0)
+    min_active_days: int = Field(default=0, ge=0)
+    min_months_active: int | None = Field(default=None, ge=0)
 
 
 # Onboarding
@@ -173,6 +174,25 @@ class ProgressionConfig(BaseModel):
         if milestones is not None and len({entry.at for entry in milestones}) != len(milestones):
             raise ValueError("Merge milestone thresholds must be unique")
         return milestones
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_legacy_role_requirements(cls, value):
+        if not isinstance(value, dict):
+            return value
+
+        data = dict(value)
+        legacy = data.pop("requirements_for_junior_committer", None)
+
+        if legacy is not None and "requirements_for_triager" not in data:
+            data["requirements_for_triager"] = legacy
+        elif legacy is not None:
+            log.warning(
+                "Ignoring deprecated requirements_for_junior_committer "
+                "because requirements_for_triager is configured"
+            )
+
+        return data
 
 
 # Issue Management

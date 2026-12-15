@@ -31,6 +31,43 @@ def test_defaults_applied():
     assert cfg.workflows.pr_health.enabled is True
 
 
+def test_legacy_progression_config_remains_valid():
+    cfg = RepoConfig.model_validate(
+        {
+            "repo": "hiero/sdk",
+            "workflows": {
+                "progression": {
+                    "requirements_for_junior_committer": {
+                        "min_merged_prs": 3,
+                        "min_reviews_given": 2,
+                        "min_months_active": 1,
+                    },
+                    "requirements_for_committer": {
+                        "min_merged_prs": 15,
+                        "min_reviews_given": 10,
+                        "min_months_active": 6,
+                    },
+                    "requirements_for_maintainer": {
+                        "min_merged_prs": 50,
+                        "min_reviews_given": 30,
+                        "min_months_active": 12,
+                    },
+                }
+            },
+        }
+    )
+
+    progression = cfg.workflows.progression
+
+    assert progression.requirements_for_triager.min_merged_prs == 3
+    assert progression.requirements_for_triager.min_reviews_given == 2
+    assert progression.requirements_for_triager.min_months_active == 1
+    assert progression.requirements_for_triager.min_active_days == 0
+
+    assert progression.requirements_for_committer.min_months_active == 6
+    assert progression.requirements_for_maintainer.min_months_active == 12
+
+
 @pytest.mark.parametrize("milestones", [
     [{"at": 0, "message": "First"}],
     [{"at": 5, "message": "One"}, {"at": 5, "message": "Two"}],
@@ -643,6 +680,18 @@ def test_every_schema_field_has_a_runtime_reader():
         "workflows.progression.requirements_for_maintainer.min_active_days": [
             ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_active_days"),
             ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_active_days"),
+        ],
+        "workflows.progression.requirements_for_triager.min_months_active": [
+            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_months_active"),
+            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_months_active"),
+        ],
+        "workflows.progression.requirements_for_committer.min_months_active": [
+            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_months_active"),
+            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_months_active"),
+        ],
+        "workflows.progression.requirements_for_maintainer.min_months_active": [
+            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_months_active"),
+            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_months_active"),
         ],
         "workflows.pull_request.ai_review.focus_areas": [
             ("app/ai/reviewer.py", "AIReviewer", "_build_prompt", "cfg.focus_areas"),

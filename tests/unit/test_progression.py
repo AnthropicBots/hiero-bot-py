@@ -437,6 +437,41 @@ def test_check_eligibility_uses_custom_role_requirements():
     ) == "maintainer"
 
 
+def test_check_eligibility_supports_legacy_months_active():
+    from app.config.schema import ProgressionConfig
+
+    cfg = ProgressionConfig.model_validate(
+        {
+            "requirements_for_junior_committer": {
+                "min_merged_prs": 3,
+                "min_reviews_given": 2,
+                "min_months_active": 1,
+            },
+            "requirements_for_committer": {
+                "min_merged_prs": 15,
+                "min_reviews_given": 10,
+                "min_months_active": 6,
+            },
+            "requirements_for_maintainer": {
+                "min_merged_prs": 50,
+                "min_reviews_given": 30,
+                "min_months_active": 12,
+            },
+        }
+    )
+
+    stats = {
+        "merged_prs": 3,
+        "reviews_given": 2,
+        "months_active": 1,
+    }
+
+    assert ProgressionWorkflow._check_eligibility(stats, cfg) == "triager"
+
+    stats["months_active"] = 0
+    assert ProgressionWorkflow._check_eligibility(stats, cfg) is None
+
+
 def test_build_full_report_uses_custom_role_requirements():
     from app.config.schema import ProgressionConfig, RoleRequirements
 
