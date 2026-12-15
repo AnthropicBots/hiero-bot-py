@@ -7,7 +7,7 @@ import difflib
 import hashlib
 import hmac
 import time  # #5
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from fastapi import HTTPException, Request
@@ -51,6 +51,51 @@ ACTIVITY_EVENTS = frozenset({
     "push",
     "commit_comment",
 })
+
+
+def _activity_timestamp(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _activity_entries(event: str, payload: dict) -> list[tuple[dict, str | None]]:
+    if event == "push":
+        return [
+            (commit.get("author") or {}, commit.get("timestamp"))
+            for commit in payload.get("commits") or []
+        ]
+
+    sender = payload.get("sender") or {}
+    if event == "issues":
+        return [(sender, (payload.get("issue") or {}).get("updated_at"))]
+    if event == "pull_request":
+        pull_request = payload.get("pull_request") or {}
+        timestamp = (
+            pull_request.get("merged_at")
+            if pull_request.get("merged") is True
+            else pull_request.get("updated_at") or pull_request.get("created_at")
+        )
+        return [(sender, timestamp)]
+
+    object_key = {
+        "issue_comment": "comment",
+        "pull_request_review_comment": "comment",
+        "commit_comment": "comment",
+        "pull_request_review": "review",
+    }.get(event)
+    if object_key:
+        activity = payload.get(object_key) or {}
+        timestamp = activity.get("submitted_at") or activity.get("created_at")
+        return [(activity.get("user") or sender, timestamp)]
+    return []
+
 
 HELP_INTRO = "## 🤖 Hiero Bot Help"
 
@@ -189,36 +234,50 @@ class WebhookRouter:
         repo = repo_data["name"]
         installation_id = installation_data["id"]
 
-        if event in ACTIVITY_EVENTS and event not in {
-            "pull_request",
-            "pull_request_review",
-        }:
-            actor_id = contributor_id(payload.get("sender") or {})
-            if actor_id is not None:
-                try:
-                    await record_activity_day(db, owner, repo, actor_id, datetime.now(UTC))
-                    await db.commit()
-                except Exception:
-                    await db.rollback()
-                    if delivery_id:
-                        try:
-                            await release_delivery(db, delivery_id)
-                        except Exception:
-                            log.exception(
-                                "Failed to release webhook delivery %s after activity error",
-                                delivery_id,
-                            )
-                    raise
+        if event in ACTIVITY_EVENTS:
+            try:
+                activity_days: dict[tuple[int, date], datetime] = {}
+                user_cache: dict[str, dict] = {}
+                for actor, timestamp in _activity_entries(event, payload):
+                    occurred_at = _activity_timestamp(timestamp)
+                    if occurred_at is None:
+                        continue
+
+                    actor_id = contributor_id(actor)
+                    if actor_id is None and event == "push":
+                        login = actor.get("username") or actor.get("login")
+                        if isinstance(login, str) and login:
+                            if login not in user_cache:
+                                user_cache[login] = await self._gh.get_user(
+                                    login, installation_id
+                                )
+                            actor_id = contributor_id(user_cache[login])
+
+                    if actor_id is not None:
+                        activity_days[(actor_id, occurred_at.date())] = occurred_at
+
+                for (actor_id, _), occurred_at in activity_days.items():
+                    await record_activity_day(
+                        db, owner, repo, actor_id, occurred_at
+                    )
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                if delivery_id:
+                    try:
+                        await release_delivery(db, delivery_id)
+                    except Exception:
+                        log.exception(
+                            "Failed to release webhook delivery %s after activity error",
+                            delivery_id,
+                        )
+                raise
 
         new_contribution = False
         backfill_page = None
         notice_id = None
         if event in {"pull_request", "pull_request_review"}:
             try:
-                actor_id = contributor_id(payload.get("sender") or {})
-                if event in ACTIVITY_EVENTS and actor_id is not None:
-                    await record_activity_day(db, owner, repo, actor_id, datetime.now(UTC))
-
                 pr = payload.get("pull_request") or {}
                 actor: dict[str, Any] = {}
                 if event == "pull_request_review" and payload.get("action") == "submitted":
@@ -629,6 +688,7 @@ class WebhookRouter:
         installation_id: int,
         account_info: dict,
         error_detail: str,
+        installed_at: datetime,
     ) -> Account:
         github_account_id = account_info.get("id")
         org_login = account_info.get("login")
@@ -657,6 +717,7 @@ class WebhookRouter:
                 org_login=org_login,
                 account_type=account_type,
                 plan_tier="free",
+                installed_at=installed_at,
                 suspended_at=None,
             )
             .on_conflict_do_update(
@@ -754,11 +815,15 @@ class WebhookRouter:
                 repo_names.add(normalized_name)
 
             async with self._installation_transaction(db):
+                installed_at = _activity_timestamp(inst.get("created_at"))
+                if installed_at is None:
+                    installed_at = datetime.now(UTC)
                 acc = await self._upsert_installation_account(
                     db,
                     inst_id,
                     account_info,
                     "Invalid installation payload: account information is invalid",
+                    installed_at,
                 )
                 org_login = acc.org_login
 
@@ -900,6 +965,8 @@ class WebhookRouter:
                     inst_id,
                     account_info,
                     "Invalid repository event: installation account information is invalid",
+                    _activity_timestamp(installation.get("created_at"))
+                    or datetime.now(UTC),
                 )
 
                 log.info(
