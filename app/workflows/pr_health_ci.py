@@ -175,9 +175,15 @@ async def _run_check(
         else:
             ci_passing = state is CIState.PASSED
 
+    description_changed = False
+
     async def before_publish() -> bool:
+        nonlocal description_changed
         current = await gh.get_pull_request(owner, repo, number, inst)
         if not _is_current(current, sha):
+            return False
+        if current.get("body") != pr.get("body"):
+            description_changed = True
             return False
         active = await db.scalar(select(PendingPRHealthCheck.id).where(
             PendingPRHealthCheck.id == job["id"],
@@ -191,7 +197,7 @@ async def _run_check(
     await PRHealthWorkflow(gh).score_pr(
         ctx, {"pull_request": pr}, ci_passing=ci_passing, before_publish=before_publish,
     )
-    return None
+    return datetime.now(UTC) if description_changed else None
 
 
 async def _finish_check(db: AsyncSession, job: RowMapping, run_after: datetime | None) -> None:

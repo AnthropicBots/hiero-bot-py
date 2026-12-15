@@ -49,7 +49,7 @@ class PRHealthWorkflow:
             for name, signal in cfg.signals
             if signal.enabled and signal.weight > 0
         }
-        if not cfg.enabled or not weights:
+        if not cfg.enabled:
             return
 
         pr = payload.get("pull_request", {})
@@ -58,6 +58,11 @@ class PRHealthWorkflow:
         pr_number = pr["number"]
         author = (pr.get("user") or {}).get("login") or ""
         if not author:
+            return
+
+        if not weights:
+            if before_publish is None or await before_publish():
+                await self._clear_score(ctx, pr_number)
             return
 
         # Gather signals
@@ -86,15 +91,15 @@ class PRHealthWorkflow:
             "linked_issue": signals["has_linked_issue"],
         }
         score = self._compute_score(health_signals, weights)
-        if score is None:
+        if before_publish is not None and not await before_publish():
             return
+        if score is None:
+            await self._clear_score(ctx, pr_number)
+            return
+
         visible_signals = {
             name: health_signals[name] for name, signal in cfg.signals if signal.enabled
         }
-
-        if before_publish is not None and not await before_publish():
-            return
-
         labels = ctx["config"].labels
         healthy = score >= cfg.healthy_at_or_above
         label = labels.health_healthy if healthy else labels.health_needs_work
@@ -109,6 +114,7 @@ class PRHealthWorkflow:
             "pr_author": author,
             "score": round(score, 1),
             "has_tests": health_signals["tests"],
+            "ci_passing": ci_passing if "ci_passing" in weights else None,
             "has_linked_issue": signals["has_linked_issue"],
             "has_description": signals["has_description"],
             "dco_signed": signals["dco_signed"],
@@ -135,6 +141,30 @@ class PRHealthWorkflow:
         )
         await db.commit()
         log.info("PR #%d health score: %.0f/100 (%s)", pr_number, score, fields["label_applied"])
+
+    async def _clear_score(self, ctx: dict, pr_number: int) -> None:
+        owner, repo, inst = ctx["owner"], ctx["repo"], ctx["installation_id"]
+        db: AsyncSession = ctx["db"]
+        existing = await self._find_score(db, owner, repo, pr_number)
+        if existing is None:
+            return
+
+        # Keep the row until GitHub cleanup succeeds so another event can retry it.
+        if existing.label_applied:
+            await self._gh.remove_label(owner, repo, pr_number, existing.label_applied, inst)
+
+        comments = await self._gh.list_issue_comments(owner, repo, pr_number, inst)
+        comment = find_bot_comment(comments, marker=HEALTH_MARKER)
+        if comment:
+            body = f"{HEALTH_MARKER}\n## PR Health Score: N/A\n\nNo health signals apply to this PR."
+            try:
+                await self._gh.update_comment(owner, repo, comment["id"], body, inst)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 404:
+                    raise
+
+        await db.delete(existing)
+        await db.commit()
 
     async def _sync_health_comment(
         self, ctx: dict, pr_number: int, score: float, signals: dict[str, bool | None],
@@ -172,8 +202,20 @@ class PRHealthWorkflow:
         await self._gh.post_comment(owner, repo, pr_number, body, inst)
 
     @staticmethod
+    async def _find_score(
+        db: AsyncSession, owner: str, repo: str, pr_number: int
+    ) -> PRHealthScore | None:
+        return await db.scalar(
+            select(PRHealthScore).where(
+                PRHealthScore.owner == owner,
+                PRHealthScore.repo == repo,
+                PRHealthScore.pr_number == pr_number,
+            )
+        )
+
+    @classmethod
     async def _upsert_score(
-        db: AsyncSession, owner: str, repo: str, pr_number: int, fields: dict
+        cls, db: AsyncSession, owner: str, repo: str, pr_number: int, fields: dict
     ) -> None:
         try:
             async with db.begin_nested():
@@ -183,14 +225,7 @@ class PRHealthWorkflow:
         except IntegrityError:
             pass
 
-        result = await db.execute(
-            select(PRHealthScore).where(
-                PRHealthScore.owner == owner,
-                PRHealthScore.repo == repo,
-                PRHealthScore.pr_number == pr_number,
-            )
-        )
-        existing = result.scalar_one_or_none()
+        existing = await cls._find_score(db, owner, repo, pr_number)
         if existing is None:
             db.add(PRHealthScore(owner=owner, repo=repo, pr_number=pr_number, **fields))
             return

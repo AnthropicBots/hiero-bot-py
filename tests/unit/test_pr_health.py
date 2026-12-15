@@ -322,6 +322,43 @@ async def test_no_applicable_signal_skips_score_and_comment(mock_gh, ctx, db):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("disable_tests", [False, True])
+async def test_unscorable_pr_clears_the_old_score_label_and_comment(mock_gh, ctx, db, disable_tests):
+    config = ctx["config"].workflows.pr_health
+    config.signals.ci_passing.enabled = False
+    config.signals.dco.enabled = False
+    config.signals.linked_issue.enabled = False
+    workflow = PRHealthWorkflow(mock_gh)
+    payload = make_payload(make_pr(number=42))
+
+    mock_gh.list_pr_files.return_value = [{"filename": "src/implementation.py"}]
+    await workflow.score_pr(ctx, payload)
+    old = (await db.scalars(select(PRHealthScore))).one()
+    assert old.label_applied is not None
+    label = old.label_applied
+    comment = mock_gh.post_comment.call_args.args[3]
+
+    mock_gh.list_issue_comments.return_value = [
+        {"id": 11, "user": {"type": "User"}, "body": comment},
+        {"id": 12, "user": {"type": "Bot"}, "body": comment},
+    ]
+    mock_gh.list_pr_files.return_value = [{"filename": "docs/guide.md"}]
+    mock_gh.remove_label.reset_mock()
+    mock_gh.post_comment.reset_mock()
+    config.signals.tests.enabled = not disable_tests
+
+    await workflow.score_pr(ctx, payload)
+    await workflow.score_pr(ctx, payload)
+
+    assert (await db.scalars(select(PRHealthScore))).all() == []
+    mock_gh.remove_label.assert_awaited_once_with("hiero", "sdk-js", 42, label, 42)
+    mock_gh.update_comment.assert_awaited_once()
+    assert mock_gh.update_comment.call_args.args[2] == 12
+    assert "PR Health Score: N/A" in mock_gh.update_comment.call_args.args[3]
+    mock_gh.post_comment.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_rescoring_same_pr_updates_the_existing_row_instead_of_inserting(
     mock_gh, ctx
 ):

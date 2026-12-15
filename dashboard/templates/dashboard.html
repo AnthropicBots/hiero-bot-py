@@ -996,16 +996,6 @@ function switchTab(tabId, btn) {
 }
 
 // Fallback demo data for immediate visual fidelity
-const DEMO_STATS = { total_stale_marked: 12, total_stale_closed: 3, total_auto_unassigned: 5, total_contributors_welcomed: 24, total_prs_scored: 76 };
-const DEMO_HEALTH_STATS = { avg_score: 88.5 };
-
-const DEMO_PRS = [
-  { pr_number: 142, pr_author: 'octocat', score: 94, has_tests: true, has_linked_issue: true, dco_signed: true, review_count: 3, files_changed: 4, label_applied: 'health: 💚 healthy', created_at: new Date(Date.now() - 1000*60*15).toISOString() },
-  { pr_number: 139, pr_author: 'alex_dev', score: 82, has_tests: true, has_linked_issue: true, dco_signed: true, review_count: 2, files_changed: 8, label_applied: 'health: 💚 healthy', created_at: new Date(Date.now() - 1000*60*120).toISOString() },
-  { pr_number: 137, pr_author: 'sam_c', score: 58, has_tests: false, has_linked_issue: true, dco_signed: false, review_count: 1, files_changed: 14, label_applied: 'health: 🔧 needs work', created_at: new Date(Date.now() - 1000*60*450).toISOString() },
-  { pr_number: 135, pr_author: 'sarah_m', score: 91, has_tests: true, has_linked_issue: true, dco_signed: true, review_count: 4, files_changed: 2, label_applied: 'health: 💚 healthy', created_at: new Date(Date.now() - 1000*60*1400).toISOString() },
-];
-
 const DEMO_AUDIT = [
   { timestamp: new Date(Date.now() - 1000*60*12).toISOString(), action: 'pr.health_scored', owner: 'AnthropicBots', repo: 'hiero-bot-py', target_number: 142, target_login: 'octocat', reason: 'Health evaluation score: 94/100' },
   { timestamp: new Date(Date.now() - 1000*60*45).toISOString(), action: 'contributor.welcomed', owner: 'AnthropicBots', repo: 'hiero-bot-py', target_number: 142, target_login: 'octocat', reason: 'First-time contributor welcomed' },
@@ -1036,20 +1026,23 @@ async function loadStats() {
     ]);
   }
 
-  const s = (stats && stats.total_prs_scored > 0) ? stats : DEMO_STATS;
-  const h = (healthStats && healthStats.avg_score > 0) ? healthStats : DEMO_HEALTH_STATS;
-
-  document.getElementById('staleMarked').textContent = s.total_stale_marked;
-  document.getElementById('autoUnassigned').textContent = s.total_auto_unassigned + s.total_stale_closed;
-  document.getElementById('totalPRs').textContent = s.total_prs_scored;
-  document.getElementById('avgScore').textContent = h.avg_score.toFixed(0);
+  document.getElementById('staleMarked').textContent = stats?.total_stale_marked ?? '—';
+  document.getElementById('autoUnassigned').textContent = stats
+    ? stats.total_auto_unassigned + stats.total_stale_closed : '—';
+  document.getElementById('totalPRs').textContent = stats?.total_prs_scored ?? '—';
+  document.getElementById('avgScore').textContent = healthStats?.total_prs
+    ? healthStats.avg_score.toFixed(0) : '—';
 }
 
 async function loadPRHealth() {
-  let rows = await api(`/pr-health${qs({owner: owner(), repo: repo(), limit: 50})}`);
-  if (!rows || !rows.length) rows = DEMO_PRS;
-
+  const rows = await api(`/pr-health${qs({owner: owner(), repo: repo(), limit: 50})}`);
   const tbody = document.getElementById('prHealthTable');
+  if (!rows?.length) {
+    const message = rows ? 'No current PR health evaluations.' : 'Could not load PR health evaluations.';
+    tbody.innerHTML = `<tr><td colspan="9" class="empty-state">${message}</td></tr>`;
+    return;
+  }
+
   tbody.innerHTML = rows.map(r => `
     <tr>
       <td class="mono"><span class="copyable" data-copy="#${esc(r.pr_number)}" style="font-weight:700; color:#60a5fa;">#${esc(r.pr_number)}</span></td>
@@ -1070,8 +1063,7 @@ async function loadPRHealth() {
 }
 
 async function loadCharts() {
-  let rows = await api(`/pr-health${qs({owner: owner(), repo: repo(), limit: 100})}`);
-  if (!rows || !rows.length) rows = DEMO_PRS;
+  const rows = await api(`/pr-health${qs({owner: owner(), repo: repo(), limit: 100})}`) ?? [];
 
   const buckets = {'<60': 0, '60-75': 0, '75-90': 0, '90-100': 0};
   rows.forEach(r => {
@@ -1124,16 +1116,17 @@ async function loadCharts() {
     options: chartOpts
   });
 
-  const total = rows.length || 1;
-  const testRows = rows.filter(r => r.has_tests !== null);
-  const signals = {
-    'Tests': testRows.length
-      ? Math.round(testRows.filter(r => r.has_tests).length / testRows.length * 100)
-      : null,
-    'Linked Issue': Math.round(rows.filter(r => r.has_linked_issue).length / total * 100),
-    'DCO Signed': Math.round(rows.filter(r => r.dco_signed).length / total * 100),
-    'Reviewed': Math.round(rows.filter(r => r.review_count > 0).length / total * 100),
+  const signalFields = {
+    'Tests': 'has_tests',
+    'Passing CI': 'ci_passing',
+    'DCO Signed': 'dco_signed',
+    'Linked Issue': 'has_linked_issue',
   };
+  const signals = Object.fromEntries(Object.entries(signalFields).map(([label, field]) => {
+    const applicable = rows.filter(row => typeof row[field] === 'boolean');
+    const passing = applicable.filter(row => row[field]).length;
+    return [label, applicable.length ? Math.round(passing / applicable.length * 100) : null];
+  }));
 
   if (signalsChart) signalsChart.destroy();
   const ctxSignals = document.getElementById('signalsChart').getContext('2d');

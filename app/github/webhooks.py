@@ -366,6 +366,9 @@ class WebhookRouter:
                     ctx,
                 )
 
+        elif action == "edited" and not pr.get("draft") and "body" in (payload.get("changes") or {}):
+            await self._run_step("health scoring", self._schedule_health_score(ctx, payload), ctx)
+
         elif action == "closed" and pr.get("merged"):
             await wf_prog.handle_merged_pr(ctx, payload)
 

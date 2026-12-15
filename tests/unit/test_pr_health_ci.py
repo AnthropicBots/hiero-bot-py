@@ -138,7 +138,9 @@ async def test_absent_ci_waits_then_renormalizes_the_score(ctx, db, mock_gh):
     await db.commit()
     await ci.run_pending_health_checks(mock_gh, loader, factory)
 
-    assert (await db.scalars(select(PRHealthScore))).one().score == 28.6
+    row = (await db.scalars(select(PRHealthScore))).one()
+    assert row.score == 28.6
+    assert row.ci_passing is None
     assert (await db.scalars(select(PendingPRHealthCheck))).all() == []
 
 
@@ -152,7 +154,9 @@ async def test_failed_ci_contributes_zero_to_the_score(ctx, db, mock_gh):
     await ci.queue_health_check(ctx, pr)
     await ci.run_pending_health_checks(mock_gh, make_config_loader(ctx), factory)
 
-    assert (await db.scalars(select(PRHealthScore))).one().score == 20
+    row = (await db.scalars(select(PRHealthScore))).one()
+    assert row.score == 20
+    assert row.ci_passing is False
 
 
 @pytest.mark.asyncio
@@ -179,6 +183,66 @@ async def test_head_change_during_scoring_prevents_effects(ctx, db, mock_gh):
 
     mock_gh.add_label.assert_not_awaited()
     assert (await db.scalars(select(PRHealthScore))).all() == []
+
+
+@pytest.mark.asyncio
+async def test_edited_pr_description_rescores_the_existing_head(ctx, db, mock_gh):
+    original = make_pr()
+    edited = {**original, "body": "No linked issue now."}
+    mock_gh.get_pull_request = AsyncMock(return_value=original)
+    make_ci(mock_gh, runs=[{"status": "completed", "conclusion": "success"}])
+    loader = make_config_loader(ctx)
+    factory = async_sessionmaker(db.bind, expire_on_commit=False)
+    router = WebhookRouter(mock_gh, loader)
+
+    await ci.queue_health_check(ctx, original)
+    await ci.run_pending_health_checks(mock_gh, loader, factory)
+    original_score = (await db.scalars(select(PRHealthScore))).one()
+    assert original_score.score == 50
+    assert original_score.ci_passing is True
+
+    await router._dispatch("pull_request", {
+        "action": "edited", "pull_request": edited, "changes": {"title": {"from": "old"}},
+    }, ctx)
+    assert (await db.scalars(select(PendingPRHealthCheck))).all() == []
+
+    await router._dispatch("pull_request", {
+        "action": "edited", "pull_request": edited, "changes": {"body": {"from": original["body"]}},
+    }, ctx)
+    pending = (await db.scalars(select(PendingPRHealthCheck))).one()
+    assert pending.head_sha == HEAD
+
+    mock_gh.get_pull_request.return_value = edited
+    await ci.run_pending_health_checks(mock_gh, loader, factory)
+    rows = (await db.scalars(select(PRHealthScore).execution_options(populate_existing=True))).all()
+    assert len(rows) == 1
+    assert rows[0].score == 30
+    assert rows[0].has_linked_issue is False
+    assert rows[0].ci_passing is True
+
+
+@pytest.mark.asyncio
+async def test_description_change_during_scoring_requeues_without_publishing(ctx, db, mock_gh):
+    original = make_pr()
+    edited = {**original, "body": "No linked issue now."}
+    await ci.queue_health_check(ctx, original)
+    mock_gh.get_pull_request = AsyncMock(side_effect=[original, edited, edited, edited])
+    make_ci(mock_gh, runs=[{"status": "completed", "conclusion": "success"}])
+    factory = async_sessionmaker(db.bind, expire_on_commit=False)
+    loader = make_config_loader(ctx)
+
+    await ci.run_pending_health_checks(mock_gh, loader, factory)
+
+    mock_gh.add_label.assert_not_awaited()
+    assert (await db.scalars(select(PRHealthScore))).all() == []
+    pending = (await db.scalars(select(PendingPRHealthCheck))).one()
+    assert pending.head_sha == HEAD
+    assert pending.lease_until is None
+
+    await ci.run_pending_health_checks(mock_gh, loader, factory)
+
+    assert (await db.scalars(select(PRHealthScore))).one().has_linked_issue is False
+    assert (await db.scalars(select(PendingPRHealthCheck))).all() == []
 
 
 @pytest.mark.asyncio

@@ -91,6 +91,7 @@ class PRHealthScore(Base):
     has_tests: Mapped[bool | None] = mapped_column(
         Boolean().evaluates_none(), default=False, server_default=false()
     )
+    ci_passing: Mapped[bool | None] = mapped_column(Boolean)
     has_linked_issue: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=false()
     )

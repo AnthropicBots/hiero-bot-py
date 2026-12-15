@@ -111,11 +111,11 @@ async def test_pr_health_empty(client):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("has_tests", [True, False, None])
-async def test_pr_health_with_data(client, test_db, has_tests):
+@pytest.mark.parametrize("has_tests,ci_passing", [(True, False), (False, True), (None, None)])
+async def test_pr_health_with_data(client, test_db, has_tests, ci_passing):
     test_db.add(PRHealthScore(
         owner="hiero", repo="sdk", pr_number=7, pr_author="bob",
-        score=82.5, has_tests=has_tests, has_linked_issue=True,
+        score=82.5, has_tests=has_tests, ci_passing=ci_passing, has_linked_issue=True,
         has_description=True, dco_signed=True, review_count=1,
         files_changed=3, label_applied="health: healthy",
     ))
@@ -125,6 +125,7 @@ async def test_pr_health_with_data(client, test_db, has_tests):
     assert len(data) == 1
     assert data[0]["score"] == 82.5
     assert data[0]["has_tests"] is has_tests
+    assert data[0]["ci_passing"] is ci_passing
 
 
 @pytest.mark.asyncio
