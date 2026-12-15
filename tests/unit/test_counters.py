@@ -22,6 +22,12 @@ MERGED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 REVIEWED_AT = datetime(2026, 1, 2, tzinfo=UTC)
 
 
+def test_reconciliation_timestamp_parser_accepts_utc_z_suffix():
+    assert contribution_backfill._parse_utc_timestamp(
+        "2026-12-15T12:00:00Z"
+    ) == datetime(2026, 12, 15, 12, tzinfo=UTC)
+
+
 @pytest.mark.asyncio
 async def test_activity_days_count_in_window_uses_inclusive_utc_dates(db):
     today = datetime.now(UTC).date()
