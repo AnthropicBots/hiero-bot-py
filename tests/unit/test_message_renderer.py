@@ -271,7 +271,7 @@ def test_progression_report_default_preserves_full_report_details():
     assert "Progression Report for @alice" in rendered
     assert "Current repository role:** contributor" in rendered
     assert "Merged PRs: **10**" in rendered
-    assert "Reviews given: **5**" in rendered
+    assert "Distinct PRs reviewed: **5**" in rendered
     assert "Months active: **8**" in rendered
     assert details in rendered
     assert "only part of it was inspected" in rendered

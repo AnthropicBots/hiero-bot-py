@@ -1,13 +1,19 @@
 """Persist distinct human contributions inside the caller's transaction."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Account, AccountRepo, CountedMerge, CountedReview
+from app.db.models import (
+    Account,
+    AccountRepo,
+    ContributorActivityDay,
+    CountedMerge,
+    CountedReview,
+)
 from app.workflows.onboarding import looks_like_bot
 
 
@@ -18,6 +24,40 @@ def contributor_id(user: dict) -> int | None:
     if looks_like_bot(user.get("login") or "", user.get("type") or ""):
         return None
     return user_id
+
+
+async def record_activity_day(
+    db: AsyncSession,
+    owner: str,
+    repo: str,
+    user_id: int,
+    occurred_at: datetime,
+) -> None:
+    if occurred_at.tzinfo is None:
+        occurred_at = occurred_at.replace(tzinfo=UTC)
+    else:
+        occurred_at = occurred_at.astimezone(UTC)
+
+    values = {
+        "owner": owner.lower(),
+        "repo": repo.lower(),
+        "user_id": user_id,
+        "activity_date": occurred_at.date(),
+    }
+
+    dialect = db.get_bind().dialect.name
+    if dialect == "postgresql":
+        statement = postgresql_insert(ContributorActivityDay.__table__)
+    elif dialect == "sqlite":
+        statement = sqlite_insert(ContributorActivityDay.__table__)
+    else:
+        raise ValueError(f"Unsupported activity-day database: {dialect}")
+
+    await db.execute(
+        statement.values(**values).on_conflict_do_nothing(
+            index_elements=list(ContributorActivityDay.__table__.primary_key.columns),
+        )
+    )
 
 
 async def _record(
@@ -62,7 +102,7 @@ async def record_merge(
     *,
     from_webhook: bool = False,
 ) -> bool:
-    return await _record(
+    recorded = await _record(
         db,
         CountedMerge,
         from_webhook=from_webhook,
@@ -72,6 +112,8 @@ async def record_merge(
         author_id=author_id,
         merged_at=merged_at,
     )
+    await record_activity_day(db, owner, repo, author_id, merged_at)
+    return recorded
 
 
 async def record_review(
@@ -80,10 +122,11 @@ async def record_review(
     repo: str,
     number: int,
     reviewer_id: int,
+    submitted_at: datetime,
     *,
     from_webhook: bool = False,
 ) -> bool:
-    return await _record(
+    recorded = await _record(
         db,
         CountedReview,
         from_webhook=from_webhook,
@@ -92,6 +135,8 @@ async def record_review(
         pr_number=number,
         reviewer_id=reviewer_id,
     )
+    await record_activity_day(db, owner, repo, reviewer_id, submitted_at)
+    return recorded
 
 
 async def record_contribution_event(
@@ -105,22 +150,30 @@ async def record_contribution_event(
     action = payload.get("action")
     if (event, action) == ("pull_request", "closed") and pr.get("merged") is True:
         author_id = contributor_id(pr.get("user") or {})
-        if author_id is not None and pr.get("merged_at"):
+        merged_at = pr.get("merged_at")
+        if author_id is not None and merged_at:
             return await record_merge(
                 db,
                 owner,
                 repo,
                 number,
                 author_id,
-                datetime.fromisoformat(pr["merged_at"]),
+                datetime.fromisoformat(merged_at),
                 from_webhook=True,
             )
     elif (event, action) == ("pull_request_review", "submitted"):
         review = payload.get("review") or {}
         reviewer_id = contributor_id(review.get("user") or {})
-        if reviewer_id is not None:
+        submitted_at = review.get("submitted_at")
+        if reviewer_id is not None and submitted_at:
             return await record_review(
-                db, owner, repo, number, reviewer_id, from_webhook=True,
+                db,
+                owner,
+                repo,
+                number,
+                reviewer_id,
+                datetime.fromisoformat(submitted_at),
+                from_webhook=True,
             )
     return False
 
@@ -158,6 +211,34 @@ async def backfill_complete(db: AsyncSession, account_id: int, repo: str) -> boo
         AccountRepo.account_id == account_id, func.lower(AccountRepo.repo_name) == repo.lower(),
     ))
     return page == 0
+
+
+async def activity_backfill_complete(
+    db: AsyncSession, account_id: int, repo: str,
+) -> bool:
+    page = await db.scalar(
+        select(AccountRepo.activity_backfill_page).where(
+            AccountRepo.account_id == account_id,
+            func.lower(AccountRepo.repo_name) == repo.lower(),
+        )
+    )
+    return page == 0
+
+
+async def activity_days_count(
+    db: AsyncSession,
+    owner: str,
+    repo: str,
+    user_id: int,
+) -> int:
+    count = await db.scalar(
+        select(func.count()).select_from(ContributorActivityDay).where(
+            ContributorActivityDay.owner == owner.lower(),
+            ContributorActivityDay.repo == repo.lower(),
+            ContributorActivityDay.user_id == user_id,
+        )
+    )
+    return count or 0
 
 
 async def first_merge_time(db: AsyncSession, owner: str, repo: str, user_id: int) -> datetime | None:
