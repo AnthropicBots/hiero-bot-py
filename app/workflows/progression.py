@@ -561,6 +561,11 @@ class ProgressionWorkflow:
         db: AsyncSession, owner: str, repo: str, login: str, role: str
     ) -> bool:
         """True when the audit log shows this role was already suggested."""
+        suggested_roles = {role}
+        if role == "triager":
+            # Preserve deduplication across the junior-committer rename.
+            suggested_roles.add("junior-committer")
+
         result = await db.execute(
             select(AuditLog).where(
                 AuditLog.action == "contributor.role_suggested",
@@ -573,9 +578,12 @@ class ProgressionWorkflow:
         )
         for entry in result.scalars():
             # Entries written before #122 carry the role only in the reason.
-            if (entry.metadata_json or {}).get("eligible_for") == role:
+            if (entry.metadata_json or {}).get("eligible_for") in suggested_roles:
                 return True
-            if (entry.reason or "").endswith(f"eligible_for={role}"):
+            if any(
+                (entry.reason or "").endswith(f"eligible_for={suggested_role}")
+                for suggested_role in suggested_roles
+            ):
                 return True
         return False
 

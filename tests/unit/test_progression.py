@@ -1093,6 +1093,41 @@ async def test_notice_deduplicated_against_legacy_audit_entry(mock_gh, ctx):
 
 
 @pytest.mark.asyncio
+async def test_notice_deduplicated_against_renamed_junior_committer_audit_entry(
+    mock_gh, ctx
+):
+    """A historical junior-committer suggestion suppresses a triager notice."""
+    from app.utils import audit
+
+    await audit.record(
+        ctx["db"],
+        action="contributor.role_suggested",
+        owner="hiero",
+        repo="sdk-js",
+        target_login="alice",
+        target_number=1,
+        reason="Post-merge check: eligible_for=junior-committer",
+        metadata={
+            "merged_prs": 5,
+            "eligible_for": "junior-committer",
+        },
+    )
+    stats = {
+        "merged_prs": 5,
+        "reviews_given": 3,
+        "active_days": 1,
+        "activity_complete": True,
+        "months_active": 3,
+        "login": "alice",
+    }
+    wf = ProgressionWorkflow(mock_gh)
+    with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
+        await wf.handle_merged_pr(ctx, merged_pr_payload())
+
+    assert eligibility_notices(mock_gh) == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("permission, role", [
     ("admin", "admin"),
     ("maintain", "maintainer"),
