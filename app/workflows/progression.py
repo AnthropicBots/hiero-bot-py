@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.billing.gating import is_premium
 from app.db.models import AuditLog, ContributorSnapshot
 from app.github.client import GitHubClient
+from app.messaging.renderer import render
 from app.utils import audit
 from app.utils.logger import get_logger
 from app.workflows.counters import (
@@ -133,8 +134,18 @@ class ProgressionWorkflow:
                 db, owner, repo, login, eligible_for
             ):
                 await self._gh.post_comment(
-                    owner, repo, pr_number,
-                    self._build_eligibility_notice(login, eligible_for), inst,
+                    owner,
+                    repo,
+                    pr_number,
+                    self._build_eligibility_notice(
+                        login,
+                        eligible_for,
+                        merged_prs=stats["merged_prs"],
+                        reviews=stats["reviews_given"],
+                        check_eligibility_available=is_premium(ctx.get("account")),
+                        overrides=ctx["config"].messages,
+                    ),
+                    inst,
                 )
                 announced = True
 
@@ -194,7 +205,13 @@ class ProgressionWorkflow:
         if stats is None:
             stats = await self._collect_stats(owner, repo, login, inst)
 
-        report = self._build_full_report(login, stats, cfg, current_role)
+        report = self._build_full_report(
+            login,
+            stats,
+            cfg,
+            current_role,
+            overrides=ctx["config"].messages,
+        )
         await self._gh.post_comment(owner, repo, issue_number, report, inst)
 
         eligible_for = self._next_eligible_role(stats, cfg, current_role)
@@ -606,16 +623,33 @@ class ProgressionWorkflow:
         return None
 
     @staticmethod
-    def _build_eligibility_notice(login: str, role: str) -> str:
-        return (
-            f"🎉 @{login} — based on your contributions you may now be eligible for the "
-            f"**{role}** role!\n\n"
-            f"Ask a maintainer to review your nomination. "
-            f"Use `/check-eligibility` to see the full breakdown."
+    def _build_eligibility_notice(
+        login: str,
+        role: str,
+        *,
+        merged_prs: int = 0,
+        reviews: int = 0,
+        check_eligibility_available: bool = True,
+        overrides=None,
+    ) -> str:
+        return render(
+            "eligibility_notice",
+            overrides=overrides,
+            login=login,
+            role=role,
+            merged_prs=merged_prs,
+            reviews=reviews,
+            check_eligibility_available=check_eligibility_available,
         )
 
     @staticmethod
-    def _build_full_report(login: str, stats: dict, cfg, current_role: str = "contributor") -> str:
+    def _build_full_report(
+        login: str,
+        stats: dict,
+        cfg,
+        current_role: str = "contributor",
+        overrides=None,
+    ) -> str:
         def row(role: str, reqs) -> str:
             if ROLE_ORDER.index(role) <= ROLE_ORDER.index(current_role):
                 return f"| **{role}** | Already covered by your current role | — |"
@@ -652,47 +686,35 @@ class ProgressionWorkflow:
             status = "✅ Eligible" if eligible else "⏳ Not yet"
             return f"| **{role}** | {status} | {detail} |"
 
-        rows = "\n".join(
+        details = "\n".join(
             [
+                "| Role | Status | Details |",
+                "|------|--------|---------|",
                 row("triager", cfg.requirements_for_triager),
                 row("committer", cfg.requirements_for_committer),
                 row("maintainer", cfg.requirements_for_maintainer),
+                "| **admin** | Manual assignment | Requires an authorized maintainer |",
             ]
         )
 
-        admin_note = (
-            "\n| **admin** | Manual assignment | Requires an authorized maintainer |"
-        )
-
-        partial_note = (
-            "\n\n> ℹ️ Your history is large, so only part of it was inspected — "
-            "these counts are lower bounds."
-            if stats.get("partial") else ""
-        )
-
-        active_val = (
+        active_days = (
             str(stats["active_days"])
             if stats.get("activity_complete", False) and "active_days" in stats
             else "Unavailable"
         )
-        reviews_val = stats.get("reviews_given", stats.get("reviews", 0))
 
-        return f"""## 📊 Progression Report for @{login}
-
-**Current repository role:** {current_role}
-
-**Your stats in this repo:**
-- 📦 Merged PRs: **{stats.get('merged_prs', 0)}**
-- 👀 Distinct PRs reviewed: **{reviews_val}**
-- 📅 Active days (UTC): **{active_val}**
-
-**Role eligibility:**
-
-| Role | Status | Details |
-|------|--------|---------|
-{rows}{admin_note}
-
-> 💡 Meeting the requirements makes you eligible for a nomination; it does not automatically grant repository permissions. Ask an authorized maintainer to review your nomination.{partial_note}"""
+        return render(
+            "progression_report",
+            overrides=overrides,
+            login=login,
+            current_role=current_role,
+            merged_prs=stats.get("merged_prs", 0),
+            reviews=stats.get("reviews_given", stats.get("reviews", 0)),
+            active_days=active_days,
+            months_active=stats.get("months_active", 0),
+            details=details,
+            partial=bool(stats.get("partial")),
+        )
 
 
     async def _recommend_issues(

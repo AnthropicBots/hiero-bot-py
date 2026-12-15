@@ -1,4 +1,3 @@
-
 # tests/unit/test_progression.py
 
 import types
@@ -94,6 +93,36 @@ async def test_check_and_report_posts_table(mock_gh, ctx):
     assert "Progression Report" in body
     assert "triager" in body
     assert "committer" in body
+
+
+@pytest.mark.asyncio
+async def test_check_and_report_uses_custom_progression_report_template(
+    mock_gh, ctx
+):
+    custom_template = "CUSTOM PROGRESSION REPORT FOR @{{ login }}"
+    ctx["config"].messages.progression_report = custom_template
+
+    stats = {
+        "merged_prs": 10,
+        "reviews_given": 5,
+        "active_days": 4,
+        "activity_complete": True,
+        "months_active": 4,
+        "login": "alice",
+    }
+    wf = ProgressionWorkflow(mock_gh)
+    payload = {
+        "issue": {"number": 3},
+        "comment": {"user": {"login": "alice"}},
+    }
+
+    with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
+        await wf.check_and_report(ctx, payload)
+
+    mock_gh.post_comment.assert_awaited_once()
+    body = mock_gh.post_comment.call_args[0][3]
+
+    assert body == "CUSTOM PROGRESSION REPORT FOR @alice"
 
 
 @pytest.mark.asyncio
@@ -199,6 +228,67 @@ async def test_eligible_role_announced_after_merge(mock_gh, ctx):
     with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
         await wf.handle_merged_pr(ctx, merged_pr_payload())
     assert any("triager" in c for c in all_comments(mock_gh))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("plan_tier", "command_available"),
+    [
+        ("free", False),
+        ("premium", True),
+    ],
+)
+async def test_eligibility_notice_respects_account_tier(
+    mock_gh, ctx, plan_tier, command_available
+):
+    ctx["account"] = types.SimpleNamespace(plan_tier=plan_tier)
+    stats = {
+        "merged_prs": 5,
+        "reviews_given": 3,
+        "active_days": 1,
+        "activity_complete": True,
+        "months_active": 3,
+        "login": "alice",
+    }
+    mock_gh.list_issues = AsyncMock(return_value=[])
+
+    wf = ProgressionWorkflow(mock_gh)
+    with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
+        await wf.handle_merged_pr(ctx, merged_pr_payload())
+
+    notices = eligibility_notices(mock_gh)
+    assert len(notices) == 1
+    assert ("/check-eligibility" in notices[0]) is command_available
+
+
+@pytest.mark.asyncio
+async def test_eligibility_notice_uses_custom_template_and_real_stats(
+    mock_gh, ctx
+):
+    ctx["config"].messages.eligibility_notice = (
+        "@{{ login }}: {{ role }}; "
+        "merged={{ merged_prs }}; reviews={{ reviews }}"
+    )
+    ctx["account"] = types.SimpleNamespace(plan_tier="premium")
+
+    stats = {
+        "merged_prs": 5,
+        "reviews_given": 3,
+        "active_days": 1,
+        "activity_complete": True,
+        "months_active": 3,
+        "login": "alice",
+    }
+    mock_gh.list_issues = AsyncMock(return_value=[])
+
+    wf = ProgressionWorkflow(mock_gh)
+    with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
+        await wf.handle_merged_pr(ctx, merged_pr_payload())
+
+    mock_gh.post_comment.assert_awaited_once()
+    body = mock_gh.post_comment.call_args[0][3]
+
+    assert body == "@alice: triager; merged=5; reviews=3"
 
 
 @pytest.mark.asyncio

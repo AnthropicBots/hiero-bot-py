@@ -121,10 +121,14 @@ MESSAGE_SPECS: dict[str, MessageSpec] = {
         default=(
             "🎉 @{{ login }} — based on your contributions you may now be eligible "
             "for the **{{ role }}** role!\n\n"
-            "Ask a maintainer to review your nomination. "
+            "Ask a maintainer to review your nomination."
+            "{% if check_eligibility_available is not defined or check_eligibility_available %}\n\n"
             "Use `/check-eligibility` to see the full breakdown."
+            "{% endif %}"
         ),
-        placeholders=frozenset({"login", "role", "merged_prs", "reviews"}),
+        placeholders=frozenset(
+            {"login", "role", "merged_prs", "reviews", "check_eligibility_available"}
+        ),
     ),
     "progression_report": MessageSpec(
         default=(
@@ -132,15 +136,19 @@ MESSAGE_SPECS: dict[str, MessageSpec] = {
             "**Current repository role:** {{ current_role }}\n\n"
             "**Your stats in this repo:**\n"
             "- 📦 Merged PRs: **{{ merged_prs }}**\n"
-            "- 👀 Reviews given: **{{ reviews }}**\n"
-            "- 📅 Months active: **{{ months_active }}**\n\n"
+            "- 👀 Distinct PRs reviewed: **{{ reviews }}**\n"
+            "{% if active_days is defined %}"
+            "- 📅 Active days (UTC): **{{ active_days }}**\n"
+            "{% endif %}"
+            "- 🗓️ Months active: **{{ months_active }}**\n\n"
             "**Role eligibility:**\n\n"
             "{{ details }}"
-            "\n\n> 💡 Once you meet the requirements, ask a maintainer "
-            "to nominate you for the next role!"
+            "\n\n> 💡 Meeting the requirements makes you eligible for a nomination; "
+            "it does not automatically grant repository permissions. Ask an "
+            "authorized maintainer to review your nomination."
             "{% if partial %}\n\n"
             "> ℹ️ Your history is large, so only part of it was inspected — "
-            "these counts are a lower bound."
+            "these counts are lower bounds."
             "{% endif %}"
         ),
         placeholders=frozenset(
@@ -149,6 +157,7 @@ MESSAGE_SPECS: dict[str, MessageSpec] = {
                 "current_role",
                 "merged_prs",
                 "reviews",
+                "active_days",
                 "months_active",
                 "details",
                 "partial",
