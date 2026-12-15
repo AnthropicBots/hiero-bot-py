@@ -5,7 +5,7 @@
 # handlers, and several installation-event edge cases had no tests at all.
 
 import types
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -213,7 +213,7 @@ async def test_delayed_activity_webhook_uses_event_day_not_delivery_day(db):
             ContributorActivityDay.user_id == 101
         )
     )
-    assert activity_date == datetime(2026, 12, 15).date()
+    assert activity_date == date(2026, 12, 15)
 
 
 @pytest.mark.asyncio
@@ -314,15 +314,15 @@ async def test_webhooks_record_all_activity_types_and_push_commit_authors(db):
         )
     ).all()
     assert activity_rows == [
-        (101, datetime(2026, 12, 15).date()),
-        (102, datetime(2026, 12, 15).date()),
-        (103, datetime(2026, 12, 15).date()),
-        (104, datetime(2026, 12, 15).date()),
-        (105, datetime(2026, 12, 15).date()),
-        (106, datetime(2026, 12, 15).date()),
-        (106, datetime(2026, 12, 16).date()),
-        (107, datetime(2026, 12, 15).date()),
-        (108, datetime(2026, 12, 16).date()),
+        (101, date(2026, 12, 15)),
+        (102, date(2026, 12, 15)),
+        (103, date(2026, 12, 15)),
+        (104, date(2026, 12, 15)),
+        (105, date(2026, 12, 15)),
+        (106, date(2026, 12, 15)),
+        (106, date(2026, 12, 16)),
+        (107, date(2026, 12, 15)),
+        (108, date(2026, 12, 16)),
     ]
     assert gh.get_user.await_count == 2
 

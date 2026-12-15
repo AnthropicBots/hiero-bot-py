@@ -222,7 +222,7 @@ async def _reconcile_repo_activity(
 
         items = await gh.get(path, installation_id, params=params)
         if not isinstance(items, list):
-            raise ValueError(f"Unexpected activity page from {path}")
+            raise TypeError(f"Unexpected activity page from {path}")
         pages_read += 1
 
         reached_boundary = False
