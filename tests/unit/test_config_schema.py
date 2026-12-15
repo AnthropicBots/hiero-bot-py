@@ -68,6 +68,49 @@ def test_legacy_progression_config_remains_valid():
     assert progression.requirements_for_maintainer.min_months_active == 12
 
 
+def test_legacy_progression_key_is_not_reported_as_unknown():
+    unknown = find_unknown_keys(
+        {
+            "workflows": {
+                "progression": {
+                    "requirements_for_junior_committer": {
+                        "min_merged_prs": 3,
+                        "min_reviews_given": 2,
+                        "min_months_active": 1,
+                    },
+                },
+            },
+        },
+        RepoConfig,
+    )
+
+    assert unknown == []
+
+
+def test_unknown_nested_key_inside_legacy_progression_config_is_reported():
+    unknown = find_unknown_keys(
+        {
+            "workflows": {
+                "progression": {
+                    "requirements_for_junior_committer": {
+                        "min_merged_prs": 3,
+                        "min_reviews_given": 2,
+                        "unexpected_requirement": 10,
+                    },
+                },
+            },
+        },
+        RepoConfig,
+    )
+
+    assert unknown == [
+        (
+            "workflows.progression.requirements_for_junior_committer."
+            "unexpected_requirement"
+        )
+    ]
+
+
 @pytest.mark.parametrize("milestones", [
     [{"at": 0, "message": "First"}],
     [{"at": 5, "message": "One"}, {"at": 5, "message": "Two"}],

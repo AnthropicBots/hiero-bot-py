@@ -195,6 +195,13 @@ class ProgressionConfig(BaseModel):
         return data
 
 
+_LEGACY_FIELD_ALIASES: dict[type[BaseModel], dict[str, str]] = {
+    ProgressionConfig: {
+        "requirements_for_junior_committer": "requirements_for_triager",
+    },
+}
+
+
 # Issue Management
 class LabelEscalationRule(BaseModel):
     label: str
@@ -459,22 +466,33 @@ def find_unknown_keys(
 
     Pydantic ignores unknown keys, so a typo such as ``quality_gate:`` silently
     leaves the defaults in force. Callers report these so the owner can fix them.
+    Supported legacy aliases are checked against their canonical field.
     """
     unknown: list[str] = []
     if not isinstance(data, dict):
         return unknown
+
+    aliases = _LEGACY_FIELD_ALIASES.get(model, {})
+
     for key, value in data.items():
         path = f"{prefix}{key}"
-        field = model.model_fields.get(key)
+        field_name = aliases.get(key, key)
+        field = model.model_fields.get(field_name)
+
         if field is None:
             unknown.append(path)
             continue
+
         nested = _model_types(field.annotation)
         if not nested:
             continue
+
         if isinstance(value, dict):
             unknown.extend(find_unknown_keys(value, nested[0], f"{path}."))
         elif isinstance(value, list):
             for index, item in enumerate(value):
-                unknown.extend(find_unknown_keys(item, nested[0], f"{path}[{index}]."))
+                unknown.extend(
+                    find_unknown_keys(item, nested[0], f"{path}[{index}].")
+                )
+
     return unknown
