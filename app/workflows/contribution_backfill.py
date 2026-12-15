@@ -206,7 +206,7 @@ async def _reconcile_repo_activity(
     while pages_read < MAX_PAGES:
         if source == "events":
             path = f"/repos/{owner}/{repo}/events"
-            params = {
+            params: dict[str, int | str] = {
                 "per_page": ACTIVITY_EVENTS_PER_PAGE,
                 "page": page,
             }

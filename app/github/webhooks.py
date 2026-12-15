@@ -238,14 +238,16 @@ class WebhookRouter:
             try:
                 activity_days: dict[tuple[int, date], datetime] = {}
                 user_cache: dict[str, dict] = {}
-                for actor, timestamp in _activity_entries(event, payload):
+                for activity_actor, timestamp in _activity_entries(event, payload):
                     occurred_at = _activity_timestamp(timestamp)
                     if occurred_at is None:
                         continue
 
-                    actor_id = contributor_id(actor)
+                    actor_id = contributor_id(activity_actor)
                     if actor_id is None and event == "push":
-                        login = actor.get("username") or actor.get("login")
+                        login = activity_actor.get("username") or activity_actor.get(
+                            "login"
+                        )
                         if isinstance(login, str) and login:
                             if login not in user_cache:
                                 user_cache[login] = await self._gh.get_user(
