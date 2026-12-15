@@ -4,6 +4,7 @@
 # timestamp-skew replay defense, the event dispatcher, the slash-command
 # handlers, and several installation-event edge cases had no tests at all.
 
+import types
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -141,7 +142,10 @@ async def test_review_webhook_counts_once_without_requiring_repository_config(db
         "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
         "installation": {"id": 7},
         "pull_request": {"number": 42},
-        "review": {"user": {"login": "Alice", "id": 101}},
+        "review": {
+            "user": {"login": "Alice", "id": 101},
+            "submitted_at": "2026-12-14T12:00:00Z",
+        },
     }
     for delivery_id in ("review-one", "review-two"):
         request = make_request({
@@ -185,7 +189,10 @@ async def test_submitted_review_announces_only_new_exact_milestone(db, permissio
                 "repository": {"owner": {"login": "hiero"}, "name": "SDK"},
                 "installation": {"id": 7},
                 "pull_request": {"number": pr_number},
-                "review": {"user": {"login": "Alice", "id": 101}},
+                "review": {
+                    "user": {"login": "Alice", "id": 101},
+                    "submitted_at": "2026-12-14T12:00:00Z",
+                },
             },
         )
         assert await router.handle(request, db) == {"ok": True}
@@ -714,7 +721,10 @@ async def test_milestone_comment_retries_without_recounting(db, monkeypatch, eve
         "pull_request": {
             "number": 42, "user": reviewer, "merged": True, "merged_at": "2026-10-06T16:00:00Z",
         },
-        "review": {"user": reviewer},
+        "review": {
+            "user": reviewer,
+            "submitted_at": "2026-12-14T12:00:00Z",
+        },
     }
     for delivery in ("first-delivery", "duplicate-contribution"):
         request = make_request({"X-GitHub-Event": event, "X-GitHub-Delivery": delivery}, body)
@@ -1032,6 +1042,23 @@ async def test_slash_check_eligibility_calls_progression(ctx):
         await router._handle_slash_command(
             "/check-eligibility", slash_payload("/check-eligibility"), ctx
         )
+        mock_cls.return_value.check_and_report.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_slash_check_eligibility_delegates_when_progression_disabled(ctx):
+    router, _gh, _ = make_router()
+    ctx["config"].workflows.progression.enabled = False
+
+    with patch("app.github.webhooks.ProgressionWorkflow") as mock_cls:
+        mock_cls.return_value.check_and_report = AsyncMock()
+
+        await router._handle_slash_command(
+            "/check-eligibility",
+            slash_payload("/check-eligibility", issue_number=10),
+            ctx,
+        )
+
         mock_cls.return_value.check_and_report.assert_awaited_once()
 
 

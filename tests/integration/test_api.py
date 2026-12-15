@@ -148,13 +148,13 @@ async def test_contributors_endpoint(client, test_db):
     test_db.add(ContributorSnapshot(
         owner="hiero", repo="sdk", login="charlie",
         merged_prs=5, reviews_given=3, months_active=2,
-        current_role="contributor", eligible_for="junior-committer",
+        current_role="contributor", eligible_for="triager",
     ))
     await test_db.commit()
     r = await client.get("/api/v1/contributors?owner=hiero")
     data = r.json()
     assert len(data) == 1
-    assert data[0]["eligible_for"] == "junior-committer"
+    assert data[0]["eligible_for"] == "triager"
 
 
 @pytest.mark.asyncio

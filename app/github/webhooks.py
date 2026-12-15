@@ -44,19 +44,6 @@ log = get_logger("github.webhooks")
 
 HELP_INTRO = "## 🤖 Hiero Bot Help"
 
-HELP_TEXT = """## 🤖 Hiero Bot Help
-
-| Command | Description |
-|---------|-------------|
-| `/assign` | Self-assign this issue (eligibility checked) |
-| `/unassign` | Remove yourself from this issue |
-| `/check-eligibility` | View your role progression status |
-| `/label <name>` | Add a label to this issue (maintainers only) |
-| `/help` | Show this message |
-
-_Powered by [hiero-maintainer-bot](https://github.com/AnthropicBots)_"""
-
-
 def build_help_message(ctx: dict, intro_template: str = HELP_INTRO) -> str:
     """
     Dynamically generate the command list for /help:
@@ -220,8 +207,7 @@ class WebhookRouter:
                         db, owner, repo, installation_id, pr["number"], kind, login, milestone_count, backfill_page > 0,
                         author_id=user_id if kind == "merge" else None,
                     )
-                if new_contribution:
-                    await db.commit()
+                await db.commit()
             except Exception:
                 await db.rollback()
                 if delivery_id:

@@ -278,20 +278,20 @@ def test_full_valid_config():
                 "reviewer_recommendation": True,
             },
             "progression": {
-                "requirements_for_junior_committer": {
-                    "min_merged_prs": 3,
-                    "min_reviews_given": 2,
-                    "min_months_active": 1,
+                "requirements_for_triager": {
+                    "min_merged_prs": 10,
+                    "min_reviews_given": 20,
+                    "min_active_days": 30,
                 },
                 "requirements_for_committer": {
-                    "min_merged_prs": 15,
-                    "min_reviews_given": 10,
-                    "min_months_active": 6,
+                    "min_merged_prs": 20,
+                    "min_reviews_given": 30,
+                    "min_active_days": 60,
                 },
                 "requirements_for_maintainer": {
-                    "min_merged_prs": 50,
-                    "min_reviews_given": 30,
-                    "min_months_active": 12,
+                    "min_merged_prs": 100,
+                    "min_reviews_given": 150,
+                    "min_active_days": 90,
                 },
             },
             "issue_management": {
@@ -596,9 +596,9 @@ def test_every_schema_field_has_a_runtime_reader():
         "workflows.onboarding.welcome_message": [
             ("app/workflows/onboarding.py", "OnboardingWorkflow", "_build_welcome", "cfg.welcome_message"),
         ],
-        "workflows.progression.requirements_for_junior_committer": [
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "cfg.requirements_for_junior_committer"),
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "cfg.requirements_for_junior_committer"),
+        "workflows.progression.requirements_for_triager": [
+            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "cfg.requirements_for_triager"),
+            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "cfg.requirements_for_triager"),
         ],
         "workflows.progression.requirements_for_committer": [
             ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "cfg.requirements_for_committer"),
@@ -608,17 +608,17 @@ def test_every_schema_field_has_a_runtime_reader():
             ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "cfg.requirements_for_maintainer"),
             ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "cfg.requirements_for_maintainer"),
         ],
-        "workflows.progression.requirements_for_junior_committer.min_merged_prs": [
+        "workflows.progression.requirements_for_triager.min_merged_prs": [
             ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_merged_prs"),
             ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_merged_prs"),
         ],
-        "workflows.progression.requirements_for_junior_committer.min_reviews_given": [
+        "workflows.progression.requirements_for_triager.min_reviews_given": [
             ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_reviews_given"),
             ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_reviews_given"),
         ],
-        "workflows.progression.requirements_for_junior_committer.min_months_active": [
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_months_active"),
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_months_active"),
+        "workflows.progression.requirements_for_triager.min_active_days": [
+            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_active_days"),
+            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_active_days"),
         ],
         "workflows.progression.requirements_for_committer.min_merged_prs": [
             ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_merged_prs"),
@@ -628,9 +628,9 @@ def test_every_schema_field_has_a_runtime_reader():
             ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_reviews_given"),
             ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_reviews_given"),
         ],
-        "workflows.progression.requirements_for_committer.min_months_active": [
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_months_active"),
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_months_active"),
+        "workflows.progression.requirements_for_committer.min_active_days": [
+            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_active_days"),
+            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_active_days"),
         ],
         "workflows.progression.requirements_for_maintainer.min_merged_prs": [
             ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_merged_prs"),
@@ -640,9 +640,9 @@ def test_every_schema_field_has_a_runtime_reader():
             ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_reviews_given"),
             ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_reviews_given"),
         ],
-        "workflows.progression.requirements_for_maintainer.min_months_active": [
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_months_active"),
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_months_active"),
+        "workflows.progression.requirements_for_maintainer.min_active_days": [
+            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_active_days"),
+            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_active_days"),
         ],
         "workflows.pull_request.ai_review.focus_areas": [
             ("app/ai/reviewer.py", "AIReviewer", "_build_prompt", "cfg.focus_areas"),
@@ -801,7 +801,7 @@ def test_every_schema_field_has_a_runtime_reader():
     progression_tree = source_trees.get("app/workflows/progression.py")
     assert progression_tree is not None
 
-    for role in ("junior-committer", "committer", "maintainer"):
+    for role in ("triager", "committer", "maintainer"):
         for method_name in ("_check_eligibility", "_build_full_report"):
             function = find_method(
                 progression_tree,

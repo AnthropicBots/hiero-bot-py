@@ -1,5 +1,5 @@
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import pytest
 from sqlalchemy import select
@@ -7,7 +7,7 @@ from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.db.database import Base
-from app.db.models import Account, AccountRepo
+from app.db.models import Account, AccountRepo, ContributorActivityDay
 from app.workflows import contribution_backfill
 from app.workflows.counters import (
     contribution_counts,
@@ -17,6 +17,7 @@ from app.workflows.counters import (
 )
 
 MERGED_AT = datetime(2026, 1, 1, tzinfo=UTC)
+REVIEWED_AT = datetime(2026, 1, 2, tzinfo=UTC)
 
 
 @pytest.mark.asyncio
@@ -24,10 +25,10 @@ async def test_contribution_counters_deduplicate_retries_and_reviewers(db):
     await record_merge(db, "Org", "Repo", 7, 101, MERGED_AT)
     await record_merge(db, "org", "repo", 7, 101, MERGED_AT)
     await record_merge(db, "org", "another-repo", 7, 101, MERGED_AT)
-    await record_review(db, "org", "repo", 8, 101)
-    await record_review(db, "org", "repo", 8, 101)
-    await record_review(db, "org", "repo", 8, 102)
-    await record_review(db, "org", "repo", 9, 101)
+    await record_review(db, "org", "repo", 8, 101, REVIEWED_AT)
+    await record_review(db, "org", "repo", 8, 101, REVIEWED_AT)
+    await record_review(db, "org", "repo", 8, 102, REVIEWED_AT)
+    await record_review(db, "org", "repo", 9, 101, REVIEWED_AT)
     await db.commit()
 
     assert await contribution_counts(db, "Org", "repo", 101) == (1, 2)
@@ -37,8 +38,16 @@ async def test_contribution_counters_deduplicate_retries_and_reviewers(db):
 
 @pytest.mark.asyncio
 async def test_contribution_event_counts_only_merged_and_submitted(db):
-    pull = {"number": 42, "user": {"login": "Alice", "id": 101}, "merged": True, "merged_at": MERGED_AT.isoformat()}
-    review = {"user": {"login": "Bob", "id": 102}}
+    pull = {
+        "number": 42,
+        "user": {"login": "Alice", "id": 101},
+        "merged": True,
+        "merged_at": MERGED_AT.isoformat(),
+    }
+    review = {
+        "user": {"login": "Bob", "id": 102},
+        "submitted_at": REVIEWED_AT.isoformat(),
+    }
     for inserted in (True, False):
         assert inserted is await record_contribution_event(
             db, "org", "repo", "pull_request", {"action": "closed", "pull_request": pull},
@@ -67,13 +76,16 @@ async def test_first_webhook_after_backfill_is_recorded_once(db, event):
         "merged": True,
         "merged_at": MERGED_AT.isoformat(),
     }
-    review = {"user": {"login": "Alice", "id": 101}}
+    review = {
+        "user": {"login": "Alice", "id": 101},
+        "submitted_at": REVIEWED_AT.isoformat(),
+    }
 
     if event == "pull_request":
         await record_merge(db, "org", "repo", 42, 101, MERGED_AT)
         payload = {"action": "closed", "pull_request": pull}
     else:
-        await record_review(db, "org", "repo", 42, 101)
+        await record_review(db, "org", "repo", 42, 101, REVIEWED_AT)
         payload = {
             "action": "submitted",
             "pull_request": pull,
@@ -136,6 +148,11 @@ async def test_backfill_retries_failed_page_and_resumes_without_duplicates(db, m
     async with sessions() as check:
         assert await check.scalar(select(AccountRepo.contribution_backfill_page)) == 1
         assert await contribution_counts(check, "org", "repo", 101) == (0, 0)
+        assert await check.scalar(
+            select(ContributorActivityDay.user_id).where(
+                ContributorActivityDay.user_id == 101
+            )
+        ) is None
 
     # A live event can race with the historical read.
     await record_merge(db, "org", "repo", 1, 101, MERGED_AT)
@@ -149,6 +166,141 @@ async def test_backfill_retries_failed_page_and_resumes_without_duplicates(db, m
         assert await check.scalar(select(AccountRepo.contribution_backfill_page)) == 0
         assert await contribution_counts(check, "org", "repo", 101) == (1, 1)
         assert await contribution_counts(check, "org", "repo", 103) == (0, 0)
+
+        activity_dates = set(
+            (await check.scalars(
+                select(ContributorActivityDay.activity_date).where(
+                    ContributorActivityDay.owner == "org",
+                    ContributorActivityDay.repo == "repo",
+                    ContributorActivityDay.user_id == 101,
+                )
+            )).all()
+        )
+        assert activity_dates == {
+            date(2026, 1, 1),
+            date(2026, 1, 2),
+        }
+
+
+@pytest.mark.asyncio
+async def test_activity_backfill_runs_when_contribution_backfill_is_complete(db):
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+    account = Account(
+        github_installation_id=17,
+        github_account_id=23,
+        org_login="Org",
+        account_type="Organization",
+    )
+    db.add(account)
+    await db.flush()
+
+    db.add(
+        AccountRepo(
+            account_id=account.id,
+            repo_name="Repo",
+            contribution_backfill_page=0,
+            activity_backfill_page=1,
+        )
+    )
+    await db.commit()
+
+    class GitHubHistory:
+        async def get(self, path, installation_id, *, params=None):
+            assert installation_id == 17
+
+            if path == "/repos/Org/Repo/pulls":
+                assert params["page"] == 1
+                return [
+                    {
+                        "number": 7,
+                        "state": "closed",
+                        "merged_at": "2026-01-01T12:00:00Z",
+                        "user": {"login": "Alice", "id": 101},
+                    }
+                ]
+
+            assert path == "/repos/Org/Repo/pulls/7/reviews"
+            return [
+                {
+                    "user": {"login": "Bob", "id": 102},
+                    "submitted_at": "2026-01-02T12:00:00Z",
+                }
+            ]
+
+    await contribution_backfill.backfill_contribution_counts(
+        GitHubHistory(), sessions
+    )
+
+    async with sessions() as check:
+        repo = await check.scalar(select(AccountRepo))
+        assert repo.contribution_backfill_page == 0
+        assert repo.activity_backfill_page == 0
+
+        assert await contribution_counts(check, "org", "repo", 101) == (0, 0)
+        assert await contribution_counts(check, "org", "repo", 102) == (0, 0)
+
+        activity_rows = (
+            await check.execute(
+                select(
+                    ContributorActivityDay.user_id,
+                    ContributorActivityDay.activity_date,
+                ).order_by(
+                    ContributorActivityDay.user_id,
+                    ContributorActivityDay.activity_date,
+                )
+            )
+        ).all()
+
+        assert activity_rows == [
+            (101, date(2026, 1, 1)),
+            (102, date(2026, 1, 2)),
+        ]
+
+
+@pytest.mark.asyncio
+async def test_contribution_and_activity_backfills_advance_independently(db):
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+    account = Account(
+        github_installation_id=17,
+        github_account_id=23,
+        org_login="Org",
+        account_type="Organization",
+    )
+    db.add(account)
+    await db.flush()
+
+    db.add(
+        AccountRepo(
+            account_id=account.id,
+            repo_name="Repo",
+            contribution_backfill_page=2,
+            activity_backfill_page=1,
+        )
+    )
+    await db.commit()
+
+    class GitHubHistory:
+        def __init__(self):
+            self.requested_pages = []
+
+        async def get(self, path, installation_id, *, params=None):
+            assert installation_id == 17
+            assert path == "/repos/Org/Repo/pulls"
+
+            page = params["page"]
+            self.requested_pages.append(page)
+            return []
+
+    gh = GitHubHistory()
+
+    await contribution_backfill.backfill_contribution_counts(gh, sessions)
+
+    assert gh.requested_pages == [2, 1]
+
+    async with sessions() as check:
+        repo = await check.scalar(select(AccountRepo))
+        assert repo.contribution_backfill_page == 0
+        assert repo.activity_backfill_page == 0
 
 
 @pytest.mark.asyncio

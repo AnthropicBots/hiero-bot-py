@@ -16,6 +16,8 @@ from app.github.client import GitHubClient
 from app.utils import audit
 from app.utils.logger import get_logger
 from app.workflows.counters import (
+    activity_backfill_complete,
+    activity_days_count,
     backfill_complete,
     contribution_counts,
     contributor_id,
@@ -40,7 +42,7 @@ _STATS_CACHE_TTL = 300  # 5 minutes
 _MAX_STATS_CACHE_ENTRIES = 512
 _stats_cache: OrderedDict[tuple[str, str, str], tuple[float, dict]] = OrderedDict()
 
-ROLE_ORDER = ("contributor", "triager", "junior-committer", "committer", "maintainer", "admin")
+ROLE_ORDER = ("contributor", "triager", "committer", "maintainer", "admin")
 
 PERMISSION_ROLES = {
     "none": "contributor",
@@ -217,18 +219,30 @@ class ProgressionWorkflow:
 
         db: AsyncSession = ctx["db"]
         owner, repo = ctx["owner"], ctx["repo"]
+
         if not await backfill_complete(db, account_id, repo):
             return None
+
         merges, reviews = await contribution_counts(db, owner, repo, user_id)
         first_merge = await first_merge_time(db, owner, repo, user_id)
-        return {
+
+        stats = {
             "merged_prs": merges,
             "reviews_given": reviews,
             "months_active": _months_since(first_merge),
             "login": user["login"],
             "source": "stored",
             "partial": False,
+            "activity_complete": False,
         }
+
+        if await activity_backfill_complete(db, account_id, repo):
+            stats["active_days"] = await activity_days_count(
+                db, owner, repo, user_id
+            )
+            stats["activity_complete"] = True
+
+        return stats
 
     async def _collect_stats(
         self,
@@ -335,12 +349,11 @@ class ProgressionWorkflow:
         self, owner: str, repo: str, login: str, inst: int
     ) -> tuple[int, bool]:
         """
-        Count submitted review objects by using `reviewed-by:` only to find
-        candidate pull requests, then inspecting the actual review objects.
+        Count distinct PRs matching the contributor's reviewed-by search.
 
-        Only the most recently updated MAX_REVIEWED_PRS_INSPECTED candidates
-        are inspected. Every candidate past the cap has at least one review by
-        the contributor, so each counts as one and the total is a lower bound.
+        Inspect the most recently updated candidates to verify review
+        details where possible. Search results still count when inspection
+        fails, but the result is marked incomplete.
         """
         slug = f"{owner}/{repo}"
 
@@ -355,15 +368,12 @@ class ProgressionWorkflow:
         total = max(int(result.get("total_count") or 0), len(items))
 
         pr_numbers = [item["number"] for item in items if item.get("number")]
-        counts, incomplete = await self._fetch_review_counts(
+        _counts, incomplete = await self._fetch_review_counts(
             owner, repo, pr_numbers, login, inst
         )
 
-        # Search says the contributor reviewed each of these PRs, so a PR whose
-        # reviews could not be read still counts once.
-        reviews_given = sum(1 if count is None else count for count in counts)
         uninspected = total - len(pr_numbers)
-        return reviews_given + uninspected, incomplete or uninspected > 0
+        return total, incomplete or uninspected > 0
 
     async def _merged_pr_indexed(
         self, slug: str, login: str, merged_pr: dict, inst: int
@@ -423,6 +433,7 @@ class ProgressionWorkflow:
                 first_contribution = min(dates)
         except Exception as exc:
             log.warning("Could not read PR history for @%s: %s", login, exc)
+            partial = True
 
         reviews_given, reviews_partial = await self._count_reviews_via_rest(
             owner, repo, login, inst
@@ -441,13 +452,13 @@ class ProgressionWorkflow:
         self, owner: str, repo: str, login: str, inst: int
     ) -> tuple[int, bool]:
         """
-        Count submitted reviews by the contributor.
+        Count distinct PRs reviewed by the contributor.
 
         Without search there is no index of who reviewed what, so the fallback
         inspects the MAX_REVIEWED_PRS_INSPECTED most recently updated pull
-        requests and counts every submitted review object authored by the
-        contributor. Older history is not walked; the result is flagged as
-        partial when more pull requests exist.
+        requests. Each PR counts once if the contributor submitted at least
+        one review. Older history is not walked; the result is flagged as
+        partial when more pull requests exist or any review history is unreadable.
         """
         try:
             prs = await self._gh.paginate(
@@ -459,7 +470,7 @@ class ProgressionWorkflow:
             )
         except Exception as exc:
             log.warning("Could not read PR history for @%s: %s", login, exc)
-            return 0, False
+            return 0, True
 
         pr_numbers = [
             pr["number"] for pr in prs[:MAX_REVIEWED_PRS_INSPECTED] if pr.get("number")
@@ -469,7 +480,7 @@ class ProgressionWorkflow:
         )
 
         return (
-            sum(count or 0 for count in counts),
+            sum(1 for count in counts if count is not None and count > 0),
             incomplete or len(prs) >= MAX_REVIEWED_PRS_INSPECTED,
         )
 
@@ -554,29 +565,28 @@ class ProgressionWorkflow:
     @staticmethod
     def _check_eligibility(stats: dict, cfg) -> str | None:
         """Return the highest role the contributor is eligible for, or None."""
-        roles = []
-        for role_name in ("maintainer", "admin", "committer", "junior-committer", "triager"):
-            attr = f"requirements_for_{role_name.replace('-', '_')}"
-            reqs = getattr(cfg, attr, None)
-            if reqs is not None:
-                roles.append((role_name, reqs))
+        roles = [
+            ("maintainer", cfg.requirements_for_maintainer),
+            ("committer", cfg.requirements_for_committer),
+            ("triager", cfg.requirements_for_triager),
+        ]
 
         for role, reqs in roles:
             reviews = stats.get("reviews_given", stats.get("reviews", 0))
-            req_reviews = getattr(reqs, "min_reviews_given", getattr(reqs, "min_reviews", 0))
 
-            active_met = True
-            if hasattr(reqs, "min_active_days") and "active_days" in stats:
-                active_met = stats["active_days"] >= reqs.min_active_days
-            elif hasattr(reqs, "min_months_active") and "months_active" in stats:
-                active_met = stats["months_active"] >= reqs.min_months_active
+            if (
+                "active_days" not in stats
+                or not stats.get("activity_complete", False)
+            ):
+                continue
 
             if (
                 stats.get("merged_prs", 0) >= reqs.min_merged_prs
-                and reviews >= req_reviews
-                and active_met
+                and reviews >= reqs.min_reviews_given
+                and stats["active_days"] >= reqs.min_active_days
             ):
                 return role
+
         return None
 
     def _next_eligible_role(self, stats: dict, cfg, current_role: str) -> str | None:
@@ -599,44 +609,51 @@ class ProgressionWorkflow:
         def row(role: str, reqs) -> str:
             if ROLE_ORDER.index(role) <= ROLE_ORDER.index(current_role):
                 return f"| **{role}** | Already covered by your current role | — |"
+
             missing = []
             merged = stats.get("merged_prs", 0)
             if merged < reqs.min_merged_prs:
                 missing.append(f"{reqs.min_merged_prs - merged} more PRs")
 
             reviews = stats.get("reviews_given", stats.get("reviews", 0))
-            req_reviews = getattr(reqs, "min_reviews_given", getattr(reqs, "min_reviews", 0))
-            if reviews < req_reviews:
-                missing.append(f"{req_reviews - reviews} more reviews")
+            if reviews < reqs.min_reviews_given:
+                missing.append(f"{reqs.min_reviews_given - reviews} more reviews")
 
-            if hasattr(reqs, "min_active_days") and "active_days" in stats:
-                if stats["active_days"] < reqs.min_active_days:
-                    missing.append(f"{reqs.min_active_days - stats['active_days']} more active days")
-            elif hasattr(reqs, "min_months_active") and "months_active" in stats:
-                if stats["months_active"] < reqs.min_months_active:
-                    missing.append(f"{reqs.min_months_active - stats['months_active']} more months")
+            if not stats.get("activity_complete", False) or "active_days" not in stats:
+                missing.append("active-day history unavailable or incomplete")
+            elif stats["active_days"] < reqs.min_active_days:
+                missing.append(
+                    f"{reqs.min_active_days - stats['active_days']} more active days"
+                )
 
-            eligible = len(missing) == 0
+            eligible = not missing
             detail = "Meets all requirements!" if eligible else "; ".join(missing)
-            return f"| **{role}** | {'✅ Eligible' if eligible else '⏳ Not yet'} | {detail} |"
+            status = "✅ Eligible" if eligible else "⏳ Not yet"
+            return f"| **{role}** | {status} | {detail} |"
 
-        roles = []
-        for role_name in ("junior-committer", "committer", "maintainer", "triager", "admin"):
-            attr = f"requirements_for_{role_name.replace('-', '_')}"
-            reqs = getattr(cfg, attr, None)
-            if reqs is not None:
-                roles.append((role_name, reqs))
+        rows = "\n".join(
+            [
+                row("triager", cfg.requirements_for_triager),
+                row("committer", cfg.requirements_for_committer),
+                row("maintainer", cfg.requirements_for_maintainer),
+            ]
+        )
 
-        rows = "\n".join([row(role, reqs) for role, reqs in roles])
+        admin_note = (
+            "\n| **admin** | Manual assignment | Requires an authorized maintainer |"
+        )
 
         partial_note = (
             "\n\n> ℹ️ Your history is large, so only part of it was inspected — "
-            "these counts are a lower bound."
+            "these counts are lower bounds."
             if stats.get("partial") else ""
         )
 
-        active_label = "Active days" if "active_days" in stats else "Months active"
-        active_val = stats.get("active_days", stats.get("months_active", 0))
+        active_val = (
+            str(stats["active_days"])
+            if stats.get("activity_complete", False) and "active_days" in stats
+            else "Unavailable"
+        )
         reviews_val = stats.get("reviews_given", stats.get("reviews", 0))
 
         return f"""## 📊 Progression Report for @{login}
@@ -645,16 +662,17 @@ class ProgressionWorkflow:
 
 **Your stats in this repo:**
 - 📦 Merged PRs: **{stats.get('merged_prs', 0)}**
-- 👀 Reviews given: **{reviews_val}**
-- 📅 {active_label}: **{active_val}**
+- 👀 Distinct PRs reviewed: **{reviews_val}**
+- 📅 Active days (UTC): **{active_val}**
 
 **Role eligibility:**
 
 | Role | Status | Details |
 |------|--------|---------|
-{rows}
+{rows}{admin_note}
 
-> 💡 Once you meet the requirements, ask a maintainer to nominate you for the next role!{partial_note}"""
+> 💡 Meeting the requirements makes you eligible for a nomination; it does not automatically grant repository permissions. Ask an authorized maintainer to review your nomination.{partial_note}"""
+
 
     async def _recommend_issues(
         self, ctx: dict, pr_number: int, login: str, count: int

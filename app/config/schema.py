@@ -26,7 +26,7 @@ Verdict = Literal["approve", "request_changes", "comment"]
 class RoleRequirements(BaseModel):
     min_merged_prs: int = Field(ge=0)
     min_reviews_given: int = Field(ge=0)
-    min_months_active: int = Field(ge=0)
+    min_active_days: int = Field(ge=0)
 
 
 # Onboarding
@@ -135,21 +135,29 @@ class ProgressionConfig(BaseModel):
     enabled: bool = True
     recommend_issues_after_merge: bool = True
     recommendation_count: int = Field(default=3, ge=1, le=10)
-    requirements_for_junior_committer: RoleRequirements = Field(
+
+    requirements_for_triager: RoleRequirements = Field(
         default_factory=lambda: RoleRequirements(
-            min_merged_prs=3, min_reviews_given=2, min_months_active=1,
+            min_merged_prs=10,
+            min_reviews_given=20,
+            min_active_days=30,
         )
     )
     requirements_for_committer: RoleRequirements = Field(
         default_factory=lambda: RoleRequirements(
-            min_merged_prs=15, min_reviews_given=10, min_months_active=6,
+            min_merged_prs=20,
+            min_reviews_given=30,
+            min_active_days=60,
         )
     )
     requirements_for_maintainer: RoleRequirements = Field(
         default_factory=lambda: RoleRequirements(
-            min_merged_prs=50, min_reviews_given=30, min_months_active=12,
+            min_merged_prs=100,
+            min_reviews_given=150,
+            min_active_days=90,
         )
     )
+
     celebrate_milestones: bool = True
     milestone_thresholds: list[Annotated[int, Field(gt=0)]] = Field(
         default_factory=lambda: [1, 5, 10, 25, 50],
@@ -158,7 +166,10 @@ class ProgressionConfig(BaseModel):
 
     @field_validator("milestones")
     @classmethod
-    def unique_milestones(cls, milestones: list[MergeMilestone] | None) -> list[MergeMilestone] | None:
+    def unique_milestones(
+        cls,
+        milestones: list[MergeMilestone] | None,
+    ) -> list[MergeMilestone] | None:
         if milestones is not None and len({entry.at for entry in milestones}) != len(milestones):
             raise ValueError("Merge milestone thresholds must be unique")
         return milestones
