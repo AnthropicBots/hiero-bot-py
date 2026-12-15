@@ -1,6 +1,6 @@
 """Persist distinct human contributions inside the caller's transaction."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
@@ -236,6 +236,29 @@ async def activity_days_count(
             ContributorActivityDay.owner == owner.lower(),
             ContributorActivityDay.repo == repo.lower(),
             ContributorActivityDay.user_id == user_id,
+        )
+    )
+    return count or 0
+
+
+async def activity_days_count_in_window(
+    db: AsyncSession,
+    owner: str,
+    repo: str,
+    user_id: int,
+    window_days: int,
+) -> int:
+    if window_days < 1:
+        raise ValueError("window_days must be at least 1")
+
+    end = datetime.now(UTC).date()
+    start = end - timedelta(days=window_days - 1)
+    count = await db.scalar(
+        select(func.count()).select_from(ContributorActivityDay).where(
+            ContributorActivityDay.owner == owner.lower(),
+            ContributorActivityDay.repo == repo.lower(),
+            ContributorActivityDay.user_id == user_id,
+            ContributorActivityDay.activity_date.between(start, end),
         )
     )
     return count or 0

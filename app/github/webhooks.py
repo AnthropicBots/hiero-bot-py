@@ -28,6 +28,7 @@ from app.workflows.counters import (
     contributor_id,
     lock_contribution_repository,
     merge_rank,
+    record_activity_day,
     record_contribution_event,
     review_count,
 )
@@ -41,6 +42,15 @@ from app.workflows.pullrequest import PullRequestWorkflow
 from app.workflows.reviewerassignment import ReviewerAssignmentWorkflow
 
 log = get_logger("github.webhooks")
+ACTIVITY_EVENTS = frozenset({
+    "issues",
+    "issue_comment",
+    "pull_request",
+    "pull_request_review",
+    "pull_request_review_comment",
+    "push",
+    "commit_comment",
+})
 
 HELP_INTRO = "## 🤖 Hiero Bot Help"
 
@@ -179,11 +189,36 @@ class WebhookRouter:
         repo = repo_data["name"]
         installation_id = installation_data["id"]
 
+        if event in ACTIVITY_EVENTS and event not in {
+            "pull_request",
+            "pull_request_review",
+        }:
+            actor_id = contributor_id(payload.get("sender") or {})
+            if actor_id is not None:
+                try:
+                    await record_activity_day(db, owner, repo, actor_id, datetime.now(UTC))
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    if delivery_id:
+                        try:
+                            await release_delivery(db, delivery_id)
+                        except Exception:
+                            log.exception(
+                                "Failed to release webhook delivery %s after activity error",
+                                delivery_id,
+                            )
+                    raise
+
         new_contribution = False
         backfill_page = None
         notice_id = None
         if event in {"pull_request", "pull_request_review"}:
             try:
+                actor_id = contributor_id(payload.get("sender") or {})
+                if event in ACTIVITY_EVENTS and actor_id is not None:
+                    await record_activity_day(db, owner, repo, actor_id, datetime.now(UTC))
+
                 pr = payload.get("pull_request") or {}
                 actor: dict[str, Any] = {}
                 if event == "pull_request_review" and payload.get("action") == "submitted":

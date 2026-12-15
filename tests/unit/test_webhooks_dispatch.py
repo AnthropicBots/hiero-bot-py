@@ -17,6 +17,7 @@ from app.config.schema import RepoConfig
 from app.db.models import (
     Account,
     AccountRepo,
+    ContributorActivityDay,
     CountedMerge,
     MilestoneAward,
     PendingMilestoneNotice,
@@ -155,6 +156,35 @@ async def test_review_webhook_counts_once_without_requiring_repository_config(db
 
     loader.load.assert_not_awaited()
     assert await contribution_counts(db, "hiero", "sdk", 101) == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_activity_webhook_records_human_without_config_and_skips_bot(db):
+    router, _, loader = make_router(config=None)
+    body = {
+        "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+        "installation": {"id": 7},
+        "sender": {"login": "Alice", "id": 101, "type": "User"},
+    }
+    request = make_request({"X-GitHub-Event": "issue_comment"}, body)
+
+    assert await router.handle(request, db) == {
+        "ok": True,
+        "skipped": "no config",
+    }
+
+    body["sender"] = {"login": "renovate[bot]", "id": 103, "type": "Bot"}
+    request = make_request({"X-GitHub-Event": "push"}, body)
+    assert await router.handle(request, db) == {
+        "ok": True,
+        "skipped": "no config",
+    }
+
+    activity_rows = (
+        await db.execute(select(ContributorActivityDay.user_id))
+    ).scalars().all()
+    assert activity_rows == [101]
+    assert loader.load.await_count == 2
 
 
 @pytest.mark.asyncio

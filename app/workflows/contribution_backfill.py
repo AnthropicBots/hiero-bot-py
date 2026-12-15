@@ -1,12 +1,12 @@
 """Seed contribution counters and UTC activity days one page at a time."""
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import case, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.models import Account, AccountRepo
-from app.github.client import GitHubClient
+from app.github.client import MAX_PAGES, GitHubClient
 from app.utils.logger import get_logger
 from app.workflows.counters import (
     contributor_id,
@@ -18,6 +18,7 @@ from app.workflows.counters import (
 log = get_logger("contributions.backfill")
 PULLS_PER_PAGE = 25
 REVIEWS_PER_PAGE = 100
+ACTIVITY_EVENTS_PER_PAGE = 100
 
 
 async def backfill_contribution_counts(
@@ -87,6 +88,126 @@ async def backfill_contribution_counts(
                     repo,
                     activity_page,
                 )
+
+
+def _parse_utc_timestamp(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+async def reconcile_recent_activity(
+    gh: GitHubClient,
+    sessions: async_sessionmaker[AsyncSession],
+    lookback_days: int = 7,
+) -> None:
+    """Reconcile recent PR creation, merge, and review activity for installed repos."""
+    if lookback_days < 1:
+        raise ValueError("lookback_days must be at least 1")
+
+    since = datetime.now(UTC) - timedelta(days=lookback_days)
+    async with sessions() as db:
+        targets = (
+            await db.execute(
+                select(
+                    Account.github_installation_id,
+                    Account.org_login,
+                    AccountRepo.repo_name,
+                )
+                .join(AccountRepo, AccountRepo.account_id == Account.id)
+                .where(Account.suspended_at.is_(None))
+                .order_by(AccountRepo.id)
+            )
+        ).all()
+
+    for installation_id, owner, repo in targets:
+        try:
+            async with sessions() as db:
+                await _reconcile_repo_activity(
+                    gh, db, owner, repo, installation_id, since
+                )
+        except Exception:
+            log.exception(
+                "Could not reconcile recent activity for %s/%s",
+                owner,
+                repo,
+            )
+
+
+async def _reconcile_repo_activity(
+    gh: GitHubClient,
+    db: AsyncSession,
+    owner: str,
+    repo: str,
+    installation_id: int,
+    since: datetime,
+) -> None:
+    pulls_path = f"/repos/{owner}/{repo}/pulls"
+    for page in range(1, MAX_PAGES + 1):
+        pull_requests = await gh.get(
+            pulls_path,
+            installation_id,
+            params={
+                "state": "all",
+                "sort": "updated",
+                "direction": "desc",
+                "per_page": ACTIVITY_EVENTS_PER_PAGE,
+                "page": page,
+            },
+        )
+        if not pull_requests:
+            break
+
+        reached_old_pull_request = False
+        for pull_request in pull_requests:
+            updated_at = _parse_utc_timestamp(pull_request.get("updated_at"))
+            if updated_at and updated_at < since:
+                reached_old_pull_request = True
+                break
+
+            user_id = contributor_id(pull_request.get("user") or {})
+            if user_id is not None:
+                for timestamp in (
+                    pull_request.get("created_at"),
+                    pull_request.get("merged_at"),
+                ):
+                    occurred_at = _parse_utc_timestamp(timestamp)
+                    if occurred_at and occurred_at >= since:
+                        await record_activity_day(
+                            db, owner, repo, user_id, occurred_at
+                        )
+
+            number = pull_request.get("number")
+            if not number:
+                continue
+            reviews = await gh.list_pr_reviews(
+                owner, repo, number, installation_id
+            )
+            for review in reviews:
+                reviewer_id = contributor_id(review.get("user") or {})
+                submitted_at = _parse_utc_timestamp(review.get("submitted_at"))
+                if reviewer_id is not None and submitted_at and submitted_at >= since:
+                    await record_activity_day(
+                        db, owner, repo, reviewer_id, submitted_at
+                    )
+
+        if reached_old_pull_request or len(pull_requests) < ACTIVITY_EVENTS_PER_PAGE:
+            break
+    else:
+        log.warning(
+            "Recent activity reconciliation for %s/%s reached the %d-page cap",
+            owner,
+            repo,
+            MAX_PAGES,
+        )
+
+    await db.commit()
 
 
 async def _fetch_page(

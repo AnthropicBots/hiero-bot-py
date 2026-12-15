@@ -1,5 +1,5 @@
 import asyncio
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from sqlalchemy import select
@@ -10,7 +10,9 @@ from app.db.database import Base
 from app.db.models import Account, AccountRepo, ContributorActivityDay
 from app.workflows import contribution_backfill
 from app.workflows.counters import (
+    activity_days_count_in_window,
     contribution_counts,
+    record_activity_day,
     record_contribution_event,
     record_merge,
     record_review,
@@ -18,6 +20,18 @@ from app.workflows.counters import (
 
 MERGED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 REVIEWED_AT = datetime(2026, 1, 2, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+async def test_activity_days_count_in_window_uses_inclusive_utc_dates(db):
+    today = datetime.now(UTC).date()
+    for offset in (0, 6, 7):
+        occurred_at = datetime.combine(today - timedelta(days=offset), datetime.min.time(), UTC)
+        await record_activity_day(db, "Org", "Repo", 101, occurred_at)
+    await record_activity_day(db, "Org", "Repo", 102, datetime.now(UTC))
+    await db.commit()
+
+    assert await activity_days_count_in_window(db, "ORG", "REPO", 101, 7) == 2
 
 
 @pytest.mark.asyncio
@@ -255,6 +269,76 @@ async def test_activity_backfill_runs_when_contribution_backfill_is_complete(db)
             (101, date(2026, 1, 1)),
             (102, date(2026, 1, 2)),
         ]
+
+
+@pytest.mark.asyncio
+async def test_recent_activity_reconciliation_fills_gaps_idempotently(db):
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+    account = Account(
+        github_installation_id=17,
+        github_account_id=23,
+        org_login="Org",
+        account_type="Organization",
+    )
+    db.add(account)
+    await db.flush()
+    db.add(AccountRepo(account_id=account.id, repo_name="Repo"))
+    await db.commit()
+
+    now = datetime.now(UTC)
+    yesterday = now - timedelta(days=1)
+    pull_request = {
+        "number": 7,
+        "created_at": now.isoformat(),
+        "merged_at": yesterday.isoformat(),
+        "updated_at": now.isoformat(),
+        "user": {"login": "Alice", "id": 101, "type": "User"},
+    }
+
+    class GitHubHistory:
+        async def get(self, path, installation_id, *, params=None):
+            assert path == "/repos/Org/Repo/pulls"
+            assert installation_id == 17
+            assert params["state"] == "all"
+            assert params["sort"] == "updated"
+            assert params["direction"] == "desc"
+            return [pull_request] if params["page"] == 1 else []
+
+        async def list_pr_reviews(self, owner, repo, number, installation_id):
+            assert (owner, repo, number, installation_id) == ("Org", "Repo", 7, 17)
+            return [
+                {
+                    "submitted_at": now.isoformat(),
+                    "user": {"login": "Bob", "id": 102, "type": "User"},
+                },
+                {
+                    "submitted_at": now.isoformat(),
+                    "user": {"login": "renovate[bot]", "id": 103, "type": "Bot"},
+                },
+            ]
+
+    github = GitHubHistory()
+    for _ in range(2):
+        await contribution_backfill.reconcile_recent_activity(github, sessions)
+
+    async with sessions() as check:
+        rows = (
+            await check.execute(
+                select(
+                    ContributorActivityDay.user_id,
+                    ContributorActivityDay.activity_date,
+                ).order_by(
+                    ContributorActivityDay.user_id,
+                    ContributorActivityDay.activity_date,
+                )
+            )
+        ).all()
+
+    assert rows == [
+        (101, yesterday.date()),
+        (101, now.date()),
+        (102, now.date()),
+    ]
 
 
 @pytest.mark.asyncio
