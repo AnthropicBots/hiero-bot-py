@@ -271,17 +271,20 @@ async def test_disabled_signals_reweight_and_hide_comment_rows(mock_gh, ctx, db)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("filenames", "expected", "test_status"), [
-    (["README.md", "docs/install.rst"], 28.6, "N/A (docs-only)"),
-    (["docs/install.rst", "app/setup.py"], 20, "❌"),
-    ([], 20, "❌"),
+@pytest.mark.parametrize(("filenames", "expected", "test_status", "stored"), [
+    (["README.md", "docs/install.rst"], 28.6, "N/A (docs-only)", None),
+    (["docs/install.rst", "app/setup.py"], 20, "❌", False),
+    ([], 20, "❌", False),
 ])
-async def test_docs_only_skip_and_score_renormalization(mock_gh, ctx, db, filenames, expected, test_status):
+async def test_docs_only_skip_and_score_renormalization(
+    mock_gh, ctx, db, filenames, expected, test_status, stored,
+):
     mock_gh.list_pr_files.return_value = [{"filename": name} for name in filenames]
     await PRHealthWorkflow(mock_gh).score_pr(ctx, make_payload(), ci_passing=False)
 
     row = (await db.scalars(select(PRHealthScore))).one()
     assert row.score == pytest.approx(expected)
+    assert row.has_tests is stored
     assert f"| {test_status} | Test coverage |" in mock_gh.post_comment.call_args.args[3]
 
 

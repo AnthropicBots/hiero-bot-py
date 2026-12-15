@@ -1055,7 +1055,11 @@ async function loadPRHealth() {
       <td class="mono"><span class="copyable" data-copy="#${esc(r.pr_number)}" style="font-weight:700; color:#60a5fa;">#${esc(r.pr_number)}</span></td>
       <td style="font-weight:600; color:var(--text-primary);">@${esc(r.pr_author)}</td>
       <td class="mono" style="font-weight:700; color:${r.score >= 80 ? 'var(--emerald)' : r.score >= 60 ? 'var(--amber)' : 'var(--rose)'}">${r.score.toFixed(0)}</td>
-      <td>${r.has_tests ? '<span class="pill pill-emerald"><span class="dot-status dot-emerald"></span>Pass</span>' : '<span class="pill pill-rose"><span class="dot-status dot-rose"></span>Missing</span>'}</td>
+      <td>${r.has_tests === null
+        ? '<span class="pill pill-neutral">N/A</span>'
+        : r.has_tests
+          ? '<span class="pill pill-emerald"><span class="dot-status dot-emerald"></span>Pass</span>'
+          : '<span class="pill pill-rose"><span class="dot-status dot-rose"></span>Missing</span>'}</td>
       <td>${r.has_linked_issue ? '<span class="pill pill-neutral">Linked</span>' : '<span class="pill pill-neutral" style="opacity:0.6;">None</span>'}</td>
       <td>${r.dco_signed ? '<span class="pill pill-neutral">Signed</span>' : '<span class="pill pill-amber">Unsigned</span>'}</td>
       <td class="mono">${r.review_count}</td>
@@ -1121,8 +1125,11 @@ async function loadCharts() {
   });
 
   const total = rows.length || 1;
+  const testRows = rows.filter(r => r.has_tests !== null);
   const signals = {
-    'Tests': Math.round(rows.filter(r => r.has_tests).length / total * 100),
+    'Tests': testRows.length
+      ? Math.round(testRows.filter(r => r.has_tests).length / testRows.length * 100)
+      : null,
     'Linked Issue': Math.round(rows.filter(r => r.has_linked_issue).length / total * 100),
     'DCO Signed': Math.round(rows.filter(r => r.dco_signed).length / total * 100),
     'Reviewed': Math.round(rows.filter(r => r.review_count > 0).length / total * 100),

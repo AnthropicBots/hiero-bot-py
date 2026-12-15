@@ -88,8 +88,8 @@ class PRHealthScore(Base):
     pr_number: Mapped[int] = mapped_column(Integer)
     pr_author: Mapped[str] = mapped_column(String(128))
     score: Mapped[float] = mapped_column(Float)
-    has_tests: Mapped[bool] = mapped_column(
-        Boolean, default=False, server_default=false()
+    has_tests: Mapped[bool | None] = mapped_column(
+        Boolean().evaluates_none(), default=False, server_default=false()
     )
     has_linked_issue: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=false()
@@ -112,6 +112,27 @@ class PRHealthScore(Base):
         Index("ix_pr_health_owner_repo", "owner", "repo"),
         UniqueConstraint(
             "owner", "repo", "pr_number", name="uq_pr_health_owner_repo_pr_number"
+        ),
+    )
+
+
+class PendingPRHealthCheck(Base):
+    __tablename__ = "pending_pr_health_checks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    owner: Mapped[str] = mapped_column(String(128))
+    repo: Mapped[str] = mapped_column(String(128))
+    pr_number: Mapped[int] = mapped_column(Integer)
+    head_sha: Mapped[str] = mapped_column(String(40))
+    installation_id: Mapped[int] = mapped_column(BigInteger)
+    first_seen_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    run_after: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+    lease_until: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    version: Mapped[int] = mapped_column(Integer)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "owner", "repo", "pr_number", "head_sha", name="uq_pending_pr_health_head"
         ),
     )
 

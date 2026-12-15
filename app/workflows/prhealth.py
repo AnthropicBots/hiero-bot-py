@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 
 import httpx
@@ -41,6 +41,7 @@ class PRHealthWorkflow:
 
     async def score_pr(
         self, ctx: dict, payload: dict, *, ci_passing: bool | None = None,
+        before_publish: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
         cfg = ctx["config"].workflows.pr_health
         weights = {
@@ -91,6 +92,9 @@ class PRHealthWorkflow:
             name: health_signals[name] for name, signal in cfg.signals if signal.enabled
         }
 
+        if before_publish is not None and not await before_publish():
+            return
+
         labels = ctx["config"].labels
         healthy = score >= cfg.healthy_at_or_above
         label = labels.health_healthy if healthy else labels.health_needs_work
@@ -104,7 +108,7 @@ class PRHealthWorkflow:
         fields = {
             "pr_author": author,
             "score": round(score, 1),
-            "has_tests": signals["has_tests"],
+            "has_tests": health_signals["tests"],
             "has_linked_issue": signals["has_linked_issue"],
             "has_description": signals["has_description"],
             "dco_signed": signals["dco_signed"],

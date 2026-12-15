@@ -501,9 +501,17 @@ def find_unknown_keys(
     if not isinstance(data, dict):
         return unknown
 
-    aliases = _LEGACY_FIELD_ALIASES.get(model, {})
+    aliases = dict(_LEGACY_FIELD_ALIASES.get(model, {}))
+    for field_name, field in model.model_fields.items():
+        if isinstance(field.validation_alias, AliasChoices):
+            for alias in field.validation_alias.choices:
+                if isinstance(alias, str):
+                    aliases[alias] = field_name
 
     for key, value in data.items():
+        # The PR health validator handles legacy weight keys and their warnings.
+        if model is PRHealthConfig and key == "score_weights":
+            continue
         path = f"{prefix}{key}"
         field_name = aliases.get(key, key)
         field = model.model_fields.get(field_name)
