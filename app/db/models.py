@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -359,6 +360,9 @@ class AccountRepo(Base):
     account_id: Mapped[int] = mapped_column(Integer, ForeignKey("accounts.id", ondelete="CASCADE"), index=True)
     repo_name: Mapped[str] = mapped_column(String(128), index=True)
     contribution_backfill_page: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    activity_backfill_page: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1"
+    )
     milestone_baseline_at: Mapped[datetime | None] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
 
@@ -394,6 +398,15 @@ class CountedReview(Base):
     )
 
     __table_args__ = (Index("ix_counted_review_reviewer", "owner", "repo", "reviewer_id"),)
+
+
+class ContributorActivityDay(Base):
+    __tablename__ = "contributor_activity_days"
+
+    owner: Mapped[str] = mapped_column(String(128), primary_key=True)
+    repo: Mapped[str] = mapped_column(String(128), primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    activity_date: Mapped[date] = mapped_column(Date, primary_key=True)
 
 
 class PendingMilestoneNotice(Base):

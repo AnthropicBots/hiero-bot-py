@@ -4,6 +4,7 @@
 # timestamp-skew replay defense, the event dispatcher, the slash-command
 # handlers, and several installation-event edge cases had no tests at all.
 
+import types
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -141,7 +142,10 @@ async def test_review_webhook_counts_once_without_requiring_repository_config(db
         "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
         "installation": {"id": 7},
         "pull_request": {"number": 42},
-        "review": {"user": {"login": "Alice", "id": 101}},
+        "review": {
+            "user": {"login": "Alice", "id": 101},
+            "submitted_at": "2026-12-14T12:00:00Z",
+        },
     }
     for delivery_id in ("review-one", "review-two"):
         request = make_request({
@@ -185,7 +189,10 @@ async def test_submitted_review_announces_only_new_exact_milestone(db, permissio
                 "repository": {"owner": {"login": "hiero"}, "name": "SDK"},
                 "installation": {"id": 7},
                 "pull_request": {"number": pr_number},
-                "review": {"user": {"login": "Alice", "id": 101}},
+                "review": {
+                    "user": {"login": "Alice", "id": 101},
+                    "submitted_at": "2026-12-14T12:00:00Z",
+                },
             },
         )
         assert await router.handle(request, db) == {"ok": True}
@@ -714,7 +721,10 @@ async def test_milestone_comment_retries_without_recounting(db, monkeypatch, eve
         "pull_request": {
             "number": 42, "user": reviewer, "merged": True, "merged_at": "2026-10-06T16:00:00Z",
         },
-        "review": {"user": reviewer},
+        "review": {
+            "user": reviewer,
+            "submitted_at": "2026-12-14T12:00:00Z",
+        },
     }
     for delivery in ("first-delivery", "duplicate-contribution"):
         request = make_request({"X-GitHub-Event": event, "X-GitHub-Delivery": delivery}, body)
@@ -1036,14 +1046,113 @@ async def test_slash_check_eligibility_calls_progression(ctx):
 
 
 @pytest.mark.asyncio
+async def test_slash_check_eligibility_delegates_when_progression_disabled(ctx):
+    router, _gh, _ = make_router()
+    ctx["config"].workflows.progression.enabled = False
+
+    with patch("app.github.webhooks.ProgressionWorkflow") as mock_cls:
+        mock_cls.return_value.check_and_report = AsyncMock()
+
+        await router._handle_slash_command(
+            "/check-eligibility",
+            slash_payload("/check-eligibility", issue_number=10),
+            ctx,
+        )
+
+        mock_cls.return_value.check_and_report.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_slash_check_eligibility_silently_ignored_on_free_tier(ctx):
+    router, gh, _ = make_router()
+    gh.post_comment = AsyncMock()
+    ctx["account"] = types.SimpleNamespace(plan_tier="free")
+
+    with patch("app.github.webhooks.ProgressionWorkflow") as mock_cls:
+        mock_cls.return_value.check_and_report = AsyncMock()
+        await router._handle_slash_command(
+            "/check-eligibility", slash_payload("/check-eligibility", issue_number=10), ctx
+        )
+        mock_cls.return_value.check_and_report.assert_not_awaited()
+        gh.post_comment.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_slash_help_posts_help_text(ctx):
     router, gh, _ = make_router()
     gh.post_comment = AsyncMock()
 
+    await router._handle_slash_command(
+        "/help",
+        slash_payload("/help", issue_number=9),
+        ctx,
+    )
+
+    gh.post_comment.assert_awaited_once()
+    assert "Maintainer Bot Help" in gh.post_comment.call_args[0][3]
+
+
+@pytest.mark.asyncio
+async def test_slash_help_uses_configured_intro(ctx):
+    router, gh, _ = make_router()
+    gh.post_comment = AsyncMock()
+    ctx["config"].messages.help_intro = "## Custom repository help"
+
+    await router._handle_slash_command(
+        "/help",
+        slash_payload("/help", issue_number=9),
+        ctx,
+    )
+
+    gh.post_comment.assert_awaited_once()
+    help_body = gh.post_comment.call_args.args[3]
+    assert help_body.startswith("## Custom repository help")
+
+
+@pytest.mark.asyncio
+async def test_slash_help_hides_premium_commands_on_free_account(ctx):
+    router, gh, _ = make_router()
+    gh.post_comment = AsyncMock()
+    ctx["account"] = types.SimpleNamespace(plan_tier="free")
+
     await router._handle_slash_command("/help", slash_payload("/help", issue_number=9), ctx)
 
     gh.post_comment.assert_awaited_once()
-    assert "Hiero Bot Help" in gh.post_comment.call_args[0][3]
+    help_body = gh.post_comment.call_args[0][3]
+    assert "/check-eligibility" not in help_body
+    assert "/assign" in help_body
+    assert "/unassign" in help_body
+    assert "/label" in help_body
+    assert "/help" in help_body
+
+
+@pytest.mark.asyncio
+async def test_slash_help_includes_check_eligibility_on_premium_account(ctx):
+    router, gh, _ = make_router()
+    gh.post_comment = AsyncMock()
+    ctx["account"] = types.SimpleNamespace(plan_tier="premium")
+
+    await router._handle_slash_command("/help", slash_payload("/help", issue_number=9), ctx)
+
+    gh.post_comment.assert_awaited_once()
+    help_body = gh.post_comment.call_args[0][3]
+    assert "/check-eligibility" in help_body
+    assert "/assign" in help_body
+
+
+@pytest.mark.asyncio
+async def test_slash_help_hides_disabled_workflow_commands(ctx):
+    router, gh, _ = make_router()
+    gh.post_comment = AsyncMock()
+    ctx["config"].workflows.onboarding.enabled = False
+
+    await router._handle_slash_command("/help", slash_payload("/help", issue_number=9), ctx)
+
+    gh.post_comment.assert_awaited_once()
+    help_body = gh.post_comment.call_args[0][3]
+    assert "/assign" not in help_body
+    assert "/unassign" not in help_body
+    assert "/help" in help_body
 
 
 @pytest.mark.asyncio

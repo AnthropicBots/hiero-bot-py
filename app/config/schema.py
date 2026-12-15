@@ -26,7 +26,8 @@ Verdict = Literal["approve", "request_changes", "comment"]
 class RoleRequirements(BaseModel):
     min_merged_prs: int = Field(ge=0)
     min_reviews_given: int = Field(ge=0)
-    min_months_active: int = Field(ge=0)
+    min_active_days: int = Field(default=0, ge=0)
+    min_months_active: int | None = Field(default=None, ge=0)
 
 
 # Onboarding
@@ -135,21 +136,29 @@ class ProgressionConfig(BaseModel):
     enabled: bool = True
     recommend_issues_after_merge: bool = True
     recommendation_count: int = Field(default=3, ge=1, le=10)
-    requirements_for_junior_committer: RoleRequirements = Field(
+
+    requirements_for_triager: RoleRequirements = Field(
         default_factory=lambda: RoleRequirements(
-            min_merged_prs=3, min_reviews_given=2, min_months_active=1,
+            min_merged_prs=10,
+            min_reviews_given=20,
+            min_active_days=30,
         )
     )
     requirements_for_committer: RoleRequirements = Field(
         default_factory=lambda: RoleRequirements(
-            min_merged_prs=15, min_reviews_given=10, min_months_active=6,
+            min_merged_prs=20,
+            min_reviews_given=30,
+            min_active_days=60,
         )
     )
     requirements_for_maintainer: RoleRequirements = Field(
         default_factory=lambda: RoleRequirements(
-            min_merged_prs=50, min_reviews_given=30, min_months_active=12,
+            min_merged_prs=100,
+            min_reviews_given=150,
+            min_active_days=90,
         )
     )
+
     celebrate_milestones: bool = True
     milestone_thresholds: list[Annotated[int, Field(gt=0)]] = Field(
         default_factory=lambda: [1, 5, 10, 25, 50],
@@ -158,10 +167,39 @@ class ProgressionConfig(BaseModel):
 
     @field_validator("milestones")
     @classmethod
-    def unique_milestones(cls, milestones: list[MergeMilestone] | None) -> list[MergeMilestone] | None:
+    def unique_milestones(
+        cls,
+        milestones: list[MergeMilestone] | None,
+    ) -> list[MergeMilestone] | None:
         if milestones is not None and len({entry.at for entry in milestones}) != len(milestones):
             raise ValueError("Merge milestone thresholds must be unique")
         return milestones
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_legacy_role_requirements(cls, value):
+        if not isinstance(value, dict):
+            return value
+
+        data = dict(value)
+        legacy = data.pop("requirements_for_junior_committer", None)
+
+        if legacy is not None and "requirements_for_triager" not in data:
+            data["requirements_for_triager"] = legacy
+        elif legacy is not None:
+            log.warning(
+                "Ignoring deprecated requirements_for_junior_committer "
+                "because requirements_for_triager is configured"
+            )
+
+        return data
+
+
+_LEGACY_FIELD_ALIASES: dict[type[BaseModel], dict[str, str]] = {
+    ProgressionConfig: {
+        "requirements_for_junior_committer": "requirements_for_triager",
+    },
+}
 
 
 # Issue Management
@@ -428,22 +466,33 @@ def find_unknown_keys(
 
     Pydantic ignores unknown keys, so a typo such as ``quality_gate:`` silently
     leaves the defaults in force. Callers report these so the owner can fix them.
+    Supported legacy aliases are checked against their canonical field.
     """
     unknown: list[str] = []
     if not isinstance(data, dict):
         return unknown
+
+    aliases = _LEGACY_FIELD_ALIASES.get(model, {})
+
     for key, value in data.items():
         path = f"{prefix}{key}"
-        field = model.model_fields.get(key)
+        field_name = aliases.get(key, key)
+        field = model.model_fields.get(field_name)
+
         if field is None:
             unknown.append(path)
             continue
+
         nested = _model_types(field.annotation)
         if not nested:
             continue
+
         if isinstance(value, dict):
             unknown.extend(find_unknown_keys(value, nested[0], f"{path}."))
         elif isinstance(value, list):
             for index, item in enumerate(value):
-                unknown.extend(find_unknown_keys(item, nested[0], f"{path}[{index}]."))
+                unknown.extend(
+                    find_unknown_keys(item, nested[0], f"{path}[{index}].")
+                )
+
     return unknown

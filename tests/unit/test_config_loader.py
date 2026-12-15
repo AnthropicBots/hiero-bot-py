@@ -769,3 +769,32 @@ async def test_unknown_keys_are_reported_but_do_not_invalidate_the_config(monkey
         str(arg) for call in log.warning.call_args_list for arg in call.args
     )
     assert "workflows.pull_request.quality_gate" in warned
+
+
+@pytest.mark.asyncio
+async def test_legacy_progression_key_does_not_trigger_unknown_key_warning(
+    monkeypatch,
+):
+    log = Mock()
+    monkeypatch.setattr(loader_module, "log", log)
+
+    legacy_yaml = """
+repo: "hiero/sdk-js"
+workflows:
+  progression:
+    requirements_for_junior_committer:
+      min_merged_prs: 3
+      min_reviews_given: 2
+      min_months_active: 1
+"""
+
+    loader, _ = make_loader(encode(legacy_yaml))
+    config = await loader.load("hiero", "sdk-js", 1)
+
+    assert config is not None
+    assert config.workflows.progression.requirements_for_triager.min_merged_prs == 3
+
+    warned = " ".join(
+        str(arg) for call in log.warning.call_args_list for arg in call.args
+    )
+    assert "requirements_for_junior_committer" not in warned
