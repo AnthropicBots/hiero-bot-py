@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Literal, get_args
+from string import Formatter
+from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.messaging.renderer import default_template
 from app.utils.logger import get_logger
+from app.utils.pr_checks import TEST_FILE_PATTERNS
 from app.utils.safe_regex import validate_pattern
 
 log = get_logger("config.schema")
@@ -23,7 +26,8 @@ Verdict = Literal["approve", "request_changes", "comment"]
 class RoleRequirements(BaseModel):
     min_merged_prs: int = Field(ge=0)
     min_reviews_given: int = Field(ge=0)
-    min_months_active: int = Field(ge=0)
+    min_active_days: int = Field(default=0, ge=0)
+    min_months_active: int | None = Field(default=None, ge=0)
 
 
 # Onboarding
@@ -79,6 +83,7 @@ class AIReviewConfig(BaseModel):
 # Quality Gates
 class QualityGatesConfig(BaseModel):
     require_tests: bool = True
+    test_file_patterns: list[str] = Field(default_factory=lambda: list(TEST_FILE_PATTERNS))
     require_dco: bool = True
     require_gpg_signature: bool = False
     max_files_changed: int | None = Field(default=None, gt=0)
@@ -98,35 +103,103 @@ class QualityGatesConfig(BaseModel):
 
 
 # Pull Request Configuration
+class ConflictLabelConfig(BaseModel):
+    enabled: bool = False
+
+
 class PullRequestConfig(BaseModel):
     enabled: bool = True
     ai_review: AIReviewConfig = Field(default_factory=AIReviewConfig)
     quality_gates: QualityGatesConfig = Field(default_factory=QualityGatesConfig)
     auto_label: bool = True
     reviewer_recommendation: bool = True  # NEW
+    conflict_label: ConflictLabelConfig = Field(default_factory=ConflictLabelConfig)
 
 
 # Progression
+class MergeMilestone(BaseModel):
+    at: int = Field(gt=0)
+    message: str = Field(min_length=1)
+
+    @field_validator("message")
+    @classmethod
+    def validate_message(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Milestone messages cannot be blank")
+        for _, field, spec, conversion in Formatter().parse(value):
+            if field is not None and (field not in {"author", "merged_prs"} or spec or conversion):
+                raise ValueError("Use only the {author} and {merged_prs} milestone placeholders")
+        return value
+
+
 class ProgressionConfig(BaseModel):
     enabled: bool = True
     recommend_issues_after_merge: bool = True
     recommendation_count: int = Field(default=3, ge=1, le=10)
-    requirements_for_junior_committer: RoleRequirements = Field(
+
+    requirements_for_triager: RoleRequirements = Field(
         default_factory=lambda: RoleRequirements(
-            min_merged_prs=3, min_reviews_given=2, min_months_active=1,
+            min_merged_prs=10,
+            min_reviews_given=20,
+            min_active_days=30,
         )
     )
     requirements_for_committer: RoleRequirements = Field(
         default_factory=lambda: RoleRequirements(
-            min_merged_prs=15, min_reviews_given=10, min_months_active=6,
+            min_merged_prs=20,
+            min_reviews_given=30,
+            min_active_days=60,
         )
     )
     requirements_for_maintainer: RoleRequirements = Field(
         default_factory=lambda: RoleRequirements(
-            min_merged_prs=50, min_reviews_given=30, min_months_active=12,
+            min_merged_prs=100,
+            min_reviews_given=150,
+            min_active_days=90,
         )
     )
+
     celebrate_milestones: bool = True
+    milestone_thresholds: list[Annotated[int, Field(gt=0)]] = Field(
+        default_factory=lambda: [1, 5, 10, 25, 50],
+    )
+    milestones: list[MergeMilestone] | None = None
+
+    @field_validator("milestones")
+    @classmethod
+    def unique_milestones(
+        cls,
+        milestones: list[MergeMilestone] | None,
+    ) -> list[MergeMilestone] | None:
+        if milestones is not None and len({entry.at for entry in milestones}) != len(milestones):
+            raise ValueError("Merge milestone thresholds must be unique")
+        return milestones
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_legacy_role_requirements(cls, value):
+        if not isinstance(value, dict):
+            return value
+
+        data = dict(value)
+        legacy = data.pop("requirements_for_junior_committer", None)
+
+        if legacy is not None and "requirements_for_triager" not in data:
+            data["requirements_for_triager"] = legacy
+        elif legacy is not None:
+            log.warning(
+                "Ignoring deprecated requirements_for_junior_committer "
+                "because requirements_for_triager is configured"
+            )
+
+        return data
+
+
+_LEGACY_FIELD_ALIASES: dict[type[BaseModel], dict[str, str]] = {
+    ProgressionConfig: {
+        "requirements_for_junior_committer": "requirements_for_triager",
+    },
+}
 
 
 # Issue Management
@@ -144,6 +217,12 @@ class IssueManagementConfig(BaseModel):
     stale_label: str = "stale"
     exempt_labels: list[str] = ["pinned", "security", "in-progress"]
     auto_unassign_inactive_days: int = Field(default=14, gt=0)
+
+    # Other bots (CI, Dependabot, etc.) do not count as genuine issue activity
+    # by default. Repositories can opt in if they want bot comments to reset
+    # inactivity timers.
+    count_bot_comments_as_activity: bool = False
+
     label_escalation_rules: list[LabelEscalationRule] = []
 
 
@@ -195,6 +274,25 @@ class PRHealthConfig(BaseModel):
         return {name: w / total for name, w in known.items()}
 
 
+class PrSizeBuckets(BaseModel):
+    s: int = Field(default=49, ge=0)
+    m: int = Field(default=199, ge=0)
+    l: int = Field(default=499, ge=0)
+
+    @model_validator(mode="after")
+    def _increasing_limits(self) -> PrSizeBuckets:
+        if not self.s < self.m < self.l:
+            raise ValueError("PR size bucket limits must increase from S to M to L")
+        return self
+
+
+class PrSizeConfig(BaseModel):
+    enabled: bool = False
+    measure: Literal["total"] = "total"
+    buckets: PrSizeBuckets = Field(default_factory=PrSizeBuckets)
+    ignore_paths: list[str] = Field(default_factory=list)
+
+
 # Reviewer Assignment
 class ReviewerAssignmentConfig(BaseModel):
     enabled: bool = False
@@ -207,6 +305,27 @@ class ReviewerAssignmentConfig(BaseModel):
 
 
 # Teams and Labels
+class BrandingConfig(BaseModel):
+    name: str = "Hiero"
+
+
+class LabelsConfig(BaseModel):
+    health_healthy: str = "health: 💚 healthy"
+    health_needs_work: str = "health: 🔧 needs work"
+    quality_passed: str = "quality: ✅ passed"
+    quality_failed: str = "quality: ❌ needs work"
+    size_s: str = "size: S"
+    size_m: str = "size: M"
+    size_l: str = "size: L"
+    size_xl: str = "size: XL"
+    conflict: str = "conflict"
+    stale: str = "stale"
+    difficulty_beginner: str = "beginner"
+    difficulty_intermediate: str = "intermediate"
+    difficulty_advanced: str = "advanced"
+    mentor_team: str = "mentors"
+
+
 class TeamsConfig(BaseModel):
     mentors: str = "mentors"
 
@@ -216,12 +335,86 @@ class DifficultyLabels(BaseModel):
 
 
 # Root Workflow Configuration
+class MessagesConfig(BaseModel):
+    welcome: str = Field(default_factory=lambda: default_template("welcome"))
+    assign_confirmed: str = Field(default_factory=lambda: default_template("assign_confirmed"))
+    assign_denied: str = Field(default_factory=lambda: default_template("assign_denied"))
+    unassigned: str = Field(default_factory=lambda: default_template("unassigned"))
+    quality_report: str = Field(default_factory=lambda: default_template("quality_report"))
+    reviewer_recommended: str = Field(
+        default_factory=lambda: default_template("reviewer_recommended")
+    )
+    pr_health: str = Field(default_factory=lambda: default_template("pr_health"))
+    issue_stale: str = Field(default_factory=lambda: default_template("issue_stale"))
+    issue_closed_stale: str = Field(
+        default_factory=lambda: default_template("issue_closed_stale")
+    )
+    issue_unassigned_inactive: str = Field(
+        default_factory=lambda: default_template("issue_unassigned_inactive")
+    )
+    issue_escalated: str = Field(default_factory=lambda: default_template("issue_escalated"))
+    milestone: str = Field(default_factory=lambda: default_template("milestone"))
+    eligibility_notice: str = Field(
+        default_factory=lambda: default_template("eligibility_notice")
+    )
+    progression_report: str = Field(
+        default_factory=lambda: default_template("progression_report")
+    )
+    help_intro: str = Field(default_factory=lambda: default_template("help_intro"))
+    assign_already_assigned: str = Field(
+        default_factory=lambda: default_template("assign_already_assigned")
+    )
+    assign_taken: str = Field(
+        default_factory=lambda: default_template("assign_taken")
+    )
+    mentor_assigned: str = Field(
+        default_factory=lambda: default_template("mentor_assigned")
+    )
+    eligibility_unavailable: str = Field(
+        default_factory=lambda: default_template("eligibility_unavailable")
+    )
+    suggested_issues: str = Field(
+        default_factory=lambda: default_template("suggested_issues")
+    )
+    ai_review_failed: str = Field(
+        default_factory=lambda: default_template("ai_review_failed")
+    )
+    ai_review_result: str = Field(
+        default_factory=lambda: default_template("ai_review_result")
+    )
+    reviewer_assignment_notice: str = Field(
+        default_factory=lambda: default_template("reviewer_assignment_notice")
+    )
+    issue_closed_inactive: str = Field(
+        default_factory=lambda: default_template("issue_closed_inactive")
+    )
+    unassign_confirmed: str = Field(
+        default_factory=lambda: default_template("unassign_confirmed")
+    )
+    assign_count_unavailable: str = Field(
+        default_factory=lambda: default_template("assign_count_unavailable")
+    )
+    assign_limit_reached: str = Field(
+        default_factory=lambda: default_template("assign_limit_reached")
+    )
+    assign_account_too_new: str = Field(
+        default_factory=lambda: default_template("assign_account_too_new")
+    )
+    assign_insufficient_public_repos: str = Field(
+        default_factory=lambda: default_template("assign_insufficient_public_repos")
+    )
+    assign_cla_required: str = Field(
+        default_factory=lambda: default_template("assign_cla_required")
+    )
+
+# Root Workflow Configuration
 class WorkflowsConfig(BaseModel):
     onboarding: OnboardingConfig = Field(default_factory=OnboardingConfig)
     pull_request: PullRequestConfig = Field(default_factory=PullRequestConfig)
     progression: ProgressionConfig = Field(default_factory=ProgressionConfig)
     issue_management: IssueManagementConfig = Field(default_factory=IssueManagementConfig)
     pr_health: PRHealthConfig = Field(default_factory=PRHealthConfig)
+    pr_size: PrSizeConfig = Field(default_factory=PrSizeConfig)
     reviewer_assignment: ReviewerAssignmentConfig = Field(
         default_factory=ReviewerAssignmentConfig
     )
@@ -232,13 +425,27 @@ class RepoConfig(BaseModel):
     workflows: WorkflowsConfig = Field(default_factory=WorkflowsConfig)
     difficulty_labels: DifficultyLabels = Field(default_factory=DifficultyLabels)
     teams: TeamsConfig = Field(default_factory=TeamsConfig)
+    branding: BrandingConfig = Field(default_factory=BrandingConfig)
+    labels: LabelsConfig = Field(default_factory=LabelsConfig)
+    messages: MessagesConfig = Field(default_factory=MessagesConfig)
 
-    @model_validator(mode="after")
-    def validate_stale_order(self) -> RepoConfig:
-        im = self.workflows.issue_management
-        if im.close_stale_after_days >= im.stale_issue_days:
-            raise ValueError("close_stale_after_days must be less than stale_issue_days")
-        return self
+    @property
+    def stale_label(self) -> str:
+        if "stale" in self.labels.model_fields_set:
+            return self.labels.stale
+        return self.workflows.issue_management.stale_label
+
+    @property
+    def intermediate_label(self) -> str:
+        if "difficulty_intermediate" in self.labels.model_fields_set:
+            return self.labels.difficulty_intermediate
+        return self.difficulty_labels.intermediate
+
+    @property
+    def mentor_team(self) -> str:
+        if "mentor_team" in self.labels.model_fields_set:
+            return self.labels.mentor_team
+        return self.teams.mentors
 
 
 # Unknown-Key Detection
@@ -259,22 +466,33 @@ def find_unknown_keys(
 
     Pydantic ignores unknown keys, so a typo such as ``quality_gate:`` silently
     leaves the defaults in force. Callers report these so the owner can fix them.
+    Supported legacy aliases are checked against their canonical field.
     """
     unknown: list[str] = []
     if not isinstance(data, dict):
         return unknown
+
+    aliases = _LEGACY_FIELD_ALIASES.get(model, {})
+
     for key, value in data.items():
         path = f"{prefix}{key}"
-        field = model.model_fields.get(key)
+        field_name = aliases.get(key, key)
+        field = model.model_fields.get(field_name)
+
         if field is None:
             unknown.append(path)
             continue
+
         nested = _model_types(field.annotation)
         if not nested:
             continue
+
         if isinstance(value, dict):
             unknown.extend(find_unknown_keys(value, nested[0], f"{path}."))
         elif isinstance(value, list):
             for index, item in enumerate(value):
-                unknown.extend(find_unknown_keys(item, nested[0], f"{path}[{index}]."))
+                unknown.extend(
+                    find_unknown_keys(item, nested[0], f"{path}[{index}].")
+                )
+
     return unknown

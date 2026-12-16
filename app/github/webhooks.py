@@ -23,8 +23,18 @@ from app.github.client import GitHubClient
 from app.github.replay_guard import is_replay, release_delivery
 from app.utils.logger import get_logger
 from app.utils.settings import settings
+from app.workflows.conflict_label import ConflictLabelWorkflow
+from app.workflows.counters import (
+    contributor_id,
+    lock_contribution_repository,
+    merge_rank,
+    record_contribution_event,
+    review_count,
+)
 from app.workflows.issuemanagement import IssueManagementWorkflow
+from app.workflows.milestone_notices import deliver_milestone, queue_milestone
 from app.workflows.onboarding import OnboardingWorkflow
+from app.workflows.pr_size import PRSizeWorkflow
 from app.workflows.prhealth import PRHealthWorkflow
 from app.workflows.progression import ProgressionWorkflow
 from app.workflows.pullrequest import PullRequestWorkflow
@@ -32,15 +42,49 @@ from app.workflows.reviewerassignment import ReviewerAssignmentWorkflow
 
 log = get_logger("github.webhooks")
 
-HELP_TEXT = """## 🤖 Hiero Bot Help
+HELP_INTRO = "## 🤖 Hiero Bot Help"
+
+def build_help_message(ctx: dict, intro_template: str = HELP_INTRO) -> str:
+    """
+    Dynamically generate the command list for /help:
+    - Include only commands that are enabled in config.
+    - Include only commands allowed for the account's tier (premium commands hidden on free accounts).
+    - Use the help_intro template for the surrounding text.
+    """
+    account = ctx.get("account")
+    premium = is_premium(account)
+    cfg = ctx.get("config")
+
+    commands: list[tuple[str, str]] = []
+
+    # Onboarding workflow commands (/assign, /unassign)
+    onboarding_enabled = True
+    if cfg and hasattr(cfg, "workflows") and hasattr(cfg.workflows, "onboarding"):
+        onboarding_enabled = cfg.workflows.onboarding.enabled
+
+    if onboarding_enabled:
+        commands.append(("/assign", "Self-assign this issue (eligibility checked)"))
+        commands.append(("/unassign", "Remove yourself from this issue"))
+
+    # Progression workflow command (/check-eligibility) - premium gate
+    progression_enabled = True
+    if cfg and hasattr(cfg, "workflows") and hasattr(cfg.workflows, "progression"):
+        progression_enabled = cfg.workflows.progression.enabled
+
+    if premium and progression_enabled:
+        commands.append(("/check-eligibility", "View your role progression status"))
+
+    # General commands available across tiers
+    commands.append(("/label <name>", "Add a label to this issue (maintainers only)"))
+    commands.append(("/help", "Show this message"))
+
+    rows = "\n".join(f"| `{cmd}` | {desc} |" for cmd, desc in commands)
+
+    return f"""{intro_template}
 
 | Command | Description |
 |---------|-------------|
-| `/assign` | Self-assign this issue (eligibility checked) |
-| `/unassign` | Remove yourself from this issue |
-| `/check-eligibility` | View your role progression status |
-| `/label <name>` | Add a label to this issue (maintainers only) |
-| `/help` | Show this message |
+{rows}
 
 _Powered by [hiero-maintainer-bot](https://github.com/AnthropicBots)_"""
 
@@ -135,6 +179,48 @@ class WebhookRouter:
         repo = repo_data["name"]
         installation_id = installation_data["id"]
 
+        new_contribution = False
+        backfill_page = None
+        notice_id = None
+        if event in {"pull_request", "pull_request_review"}:
+            try:
+                pr = payload.get("pull_request") or {}
+                actor: dict[str, Any] = {}
+                if event == "pull_request_review" and payload.get("action") == "submitted":
+                    actor = (payload.get("review") or {}).get("user") or {}
+                elif event == "pull_request" and payload.get("action") == "closed" and pr.get("merged") is True:
+                    actor = pr.get("user") or {}
+                user_id = contributor_id(actor)
+                if user_id is not None:
+                    backfill_page = await lock_contribution_repository(db, installation_id, repo)
+                new_contribution = await record_contribution_event(db, owner, repo, event, payload)
+                login = actor.get("login")
+                if new_contribution and backfill_page is not None and user_id is not None and login:
+                    kind = "review" if event == "pull_request_review" else "merge"
+                    if kind == "review":
+                        milestone_count = await review_count(db, owner, repo, user_id)
+                    else:
+                        milestone_count = await merge_rank(
+                            db, owner, repo, user_id, pr["number"], datetime.fromisoformat(pr["merged_at"]),
+                        )
+                    notice_id = queue_milestone(
+                        db, owner, repo, installation_id, pr["number"], kind, login, milestone_count, backfill_page > 0,
+                        author_id=user_id if kind == "merge" else None,
+                    )
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                if delivery_id:
+                    try:
+                        await release_delivery(db, delivery_id)
+                    except Exception:
+                        log.exception("Failed to release webhook delivery %s", delivery_id)
+                raise
+            if notice_id is not None:
+                await deliver_milestone(db, self._gh, notice_id, self._config_loader)
+            if event == "pull_request_review":
+                return {"ok": True}
+
         # Invalidate config cache before loading so config changes are
         # discovered even when a negative-cache entry exists.
         if event == "push":
@@ -178,6 +264,7 @@ class WebhookRouter:
             "config": config,
             "db": db,
             "account": account,
+            "new_contribution": new_contribution,
         }
 
         await self._dispatch(event, payload, ctx)
@@ -201,6 +288,7 @@ class WebhookRouter:
                         await self._handle_slash_command(body, payload, ctx)
 
             elif event == "push":
+                await ConflictLabelWorkflow(self._gh).handle_push(ctx, payload)
                 log.debug("Processed push event for %s/%s", owner, repo)
 
             else:
@@ -263,6 +351,17 @@ class WebhookRouter:
 
             # PR health scoring is available to all accounts (free feature).
             await self._run_step("health scoring", wf_health.score_pr(ctx, payload), ctx)
+            if not pr.get("draft"):
+                await self._run_step(
+                    "PR size labeling", PRSizeWorkflow(self._gh).label_pr(ctx, pr.get("number")), ctx
+                )
+
+            if not pr.get("draft"):
+                await self._run_step(
+                    "conflict labeling",
+                    ConflictLabelWorkflow(self._gh).handle_pr_event(ctx, payload, action),
+                    ctx,
+                )
 
         elif action == "closed" and pr.get("merged"):
             await wf_prog.handle_merged_pr(ctx, payload)
@@ -282,7 +381,7 @@ class WebhookRouter:
     #  Slash commands
 
     async def _handle_slash_command(self, body: str, payload: dict, ctx: dict) -> None:
-        parts = body.strip().split()
+        parts = body.strip().split(maxsplit=1)
         command = parts[0].lower()
         issue_number = (payload.get("issue") or {}).get("number")
         commenter = (payload.get("comment") or {}).get("user", {}).get("login")
@@ -314,20 +413,35 @@ class WebhookRouter:
                 )
 
         elif command == "/check-eligibility":
+            account = ctx.get("account")
+            if not is_premium(account):
+                log.info(
+                    "Silently ignoring /check-eligibility for %s/%s — account is not premium",
+                    ctx.get("owner"),
+                    ctx.get("repo"),
+                )
+                return
             await wf_prog.check_and_report(ctx, payload)
 
         elif command == "/help":
             if issue_number:
+                config = ctx.get("config")
+                intro_template = (
+                    config.messages.help_intro
+                    if config and hasattr(config, "messages")
+                    else HELP_INTRO
+                )
+                help_text = build_help_message(ctx, intro_template)
                 await gh.post_comment(
                     ctx["owner"],
                     ctx["repo"],
                     issue_number,
-                    HELP_TEXT,
+                    help_text,
                     ctx["installation_id"],
                 )
 
         elif command == "/label":
-            raw_args = body.strip()[len(parts[0]):].strip()
+            raw_args = parts[1].strip() if len(parts) > 1 else ""
             if raw_args:
                 await self._handle_label_command(raw_args, payload, ctx)
 

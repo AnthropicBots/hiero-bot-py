@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 import urllib.parse
 from datetime import datetime
-from typing import Any
+from email.utils import parsedate_to_datetime
+from typing import Any, Literal
 
 import httpx
 import jwt
@@ -21,6 +23,8 @@ GITHUB_API = "https://api.github.com"
 # Large enough for any realistic repository, small enough that a runaway loop
 # can't burn an installation's whole rate-limit budget.
 MAX_PAGES = 50
+MAX_RETRY_WAIT_SECONDS = 3600.0
+STANDARD_REPOSITORY_ROLES = frozenset({"admin", "maintain", "write", "triage", "read", "none"})
 
 _PEM_MARKERS = [
     (
@@ -166,6 +170,81 @@ class GitHubClient:
 
     # Raw request
 
+    @staticmethod
+    def _token_from_headers(headers: dict[str, str]) -> str | None:
+        _, separator, token = headers.get("Authorization", "").partition(" ")
+        return token if separator and token else None
+
+    @staticmethod
+    def _rate_limit_wait(
+        resp: httpx.Response, *, secondary_limit: bool
+    ) -> float | None:
+        waits = []
+        valid_retry_after = False
+
+        retry_after = resp.headers.get("Retry-After")
+        if retry_after:
+            try:
+                retry_after_seconds = float(retry_after)
+                if (
+                    not math.isfinite(retry_after_seconds)
+                    or retry_after_seconds < 0
+                ):
+                    raise ValueError("Invalid Retry-After value")
+
+                waits.append(retry_after_seconds)
+                valid_retry_after = True
+            except (ValueError, OverflowError):
+                try:
+                    retry_at = parsedate_to_datetime(retry_after).timestamp()
+                    retry_wait = retry_at - time.time()
+
+                    if math.isfinite(retry_wait):
+                        waits.append(max(0.0, retry_wait))
+                        valid_retry_after = True
+                except (TypeError, ValueError, OverflowError):
+                    pass
+
+        reset = resp.headers.get("X-RateLimit-Reset")
+
+        if reset:
+            try:
+                reset_timestamp = float(reset)
+
+                if (
+                    math.isfinite(reset_timestamp)
+                    and resp.headers.get("X-RateLimit-Remaining") == "0"
+                ):
+                    waits.append(max(0.0, reset_timestamp - time.time()))
+            except (ValueError, OverflowError):
+                pass
+
+        if secondary_limit and not valid_retry_after:
+            # GitHub recommends waiting at least 60 seconds when a
+            # secondary rate-limit response has no valid Retry-After.
+            waits.append(60.0)
+
+        # Never fall back to ordinary transient-error backoff for a
+        # recognized rate-limit response with unusable timing headers.
+        if resp.status_code in (403, 429) and not waits:
+            waits.append(60.0)
+
+        return max(waits) if waits else None
+
+    async def _invalidate_installation_token(
+        self, installation_id: int, failed_token: str | None
+    ) -> None:
+        if not failed_token:
+            return
+
+        lock = self._refresh_locks.setdefault(installation_id, asyncio.Lock())
+        async with lock:
+            cached_token = self._installation_tokens.get(
+                installation_id, ("", 0.0)
+            )[0]
+            if cached_token == failed_token:
+                self._installation_tokens.pop(installation_id, None)
+
     async def request(
         self,
         method: str,
@@ -173,11 +252,17 @@ class GitHubClient:
         installation_id: int,
         **kwargs: Any,
     ) -> Any:
+        method = method.upper()
         headers = await self._inst_headers(installation_id)
         max_retries = 3
         backoff = 1.0
+        total_retry_wait = 0.0
+        token_refresh_attempted = False
+        retryable_method = method in {"GET", "HEAD", "OPTIONS", "PUT", "DELETE"}
 
-        for attempt in range(max_retries + 1):
+        # One extra iteration guarantees a request with a refreshed token,
+        # even if the 401 arrives on the final normal retry.
+        for attempt in range(max_retries + 2):
             try:
                 resp = await self._http.request(method, path, headers=headers, **kwargs)
                 if resp.status_code == 404:
@@ -185,33 +270,89 @@ class GitHubClient:
                         "Not found", request=resp.request, response=resp
                     )
 
-                # Retry on rate limiting (429) or transient gateway errors (502, 503, 504)
-                if resp.status_code in (429, 502, 503, 504) and attempt < max_retries:
-                    retry_after = resp.headers.get("Retry-After")
-                    sleep_time = float(retry_after) if retry_after else backoff
-                    log.warning(
-                        "GitHub API %s %s returned status %d. Retrying in %.1fs (attempt %d/%d)",
-                        method, path, resp.status_code, sleep_time, attempt + 1, max_retries,
+                if resp.status_code == 401 and not token_refresh_attempted:
+                    failed_token = self._token_from_headers(headers)
+                    await self._invalidate_installation_token(
+                        installation_id, failed_token
                     )
-                    await asyncio.sleep(sleep_time)
-                    backoff *= 2.0
+                    headers = await self._inst_headers(installation_id)
+                    token_refresh_attempted = True
                     continue
+
+                secondary_limit = False
+                if resp.status_code == 403:
+                    response_text = resp.text.lower()
+                    secondary_limit = (
+                        "secondary rate limit" in response_text
+                        or "secondary-rate-limit" in response_text
+                    )
+                rate_limited = (
+                    resp.status_code == 429
+                    or (
+                        resp.status_code == 403
+                        and (
+                            "Retry-After" in resp.headers
+                            or secondary_limit
+                            or resp.headers.get("X-RateLimit-Remaining") == "0"
+                        )
+                    )
+                )
+                gateway_error = resp.status_code in (502, 503, 504)
+                retryable_response = rate_limited or (
+                    retryable_method and gateway_error
+                )
+
+                if attempt < max_retries and retryable_response:
+                    if rate_limited:
+                        wait = self._rate_limit_wait(
+                            resp, secondary_limit=secondary_limit
+                        )
+                        sleep_time = wait if wait is not None else backoff
+                    else:
+                        sleep_time = backoff
+
+                    if total_retry_wait + sleep_time <= MAX_RETRY_WAIT_SECONDS:
+                        log.warning(
+                            "GitHub API %s %s returned status %d. Retrying in %.1fs "
+                            "(attempt %d/%d)",
+                            method, path, resp.status_code, sleep_time,
+                            attempt + 1, max_retries,
+                        )
+                        await asyncio.sleep(sleep_time)
+                        total_retry_wait += sleep_time
+                        backoff = min(backoff * 2.0, 30.0)
+                        continue
 
                 resp.raise_for_status()
                 if resp.content:
                     return resp.json()
                 return {}
 
+            except httpx.ReadTimeout:
+                if (
+                    not retryable_method
+                    or attempt >= max_retries
+                    or total_retry_wait + backoff > MAX_RETRY_WAIT_SECONDS
+                ):
+                    raise
+                await asyncio.sleep(backoff)
+                total_retry_wait += backoff
+                backoff = min(backoff * 2.0, 30.0)
+
             except httpx.RequestError as exc:
-                if attempt < max_retries:
-                    log.warning(
-                        "GitHub API request network error on %s %s: %s. Retrying in %.1fs...",
-                        method, path, exc, backoff,
-                    )
-                    await asyncio.sleep(backoff)
-                    backoff *= 2.0
-                    continue
-                raise
+                if (
+                    not retryable_method
+                    or attempt >= max_retries
+                    or total_retry_wait + backoff > MAX_RETRY_WAIT_SECONDS
+                ):
+                    raise
+                log.warning(
+                    "GitHub API request network error on %s %s: %s. Retrying in %.1fs...",
+                    method, path, exc, backoff,
+                )
+                await asyncio.sleep(backoff)
+                total_retry_wait += backoff
+                backoff = min(backoff * 2.0, 30.0)
 
     async def get(self, path: str, installation_id: int, **kwargs: Any) -> Any:
         return await self.request("GET", path, installation_id, **kwargs)
@@ -236,6 +377,7 @@ class GitHubClient:
         per_page: int = 100,
         max_pages: int = MAX_PAGES,
         extract: str | None = None,
+        require_complete: bool = False,
     ) -> list[dict]:
         """
         Walk a paginated GitHub collection endpoint and return every item
@@ -259,6 +401,8 @@ class GitHubClient:
 
             batch = result.get(extract, []) if extract else result
             if not isinstance(batch, list):
+                if require_complete:
+                    raise ValueError(f"Unexpected GitHub page for {path}")
                 log.warning(
                     "Unexpected paginated payload for %s (page %d): %s",
                     path,
@@ -274,6 +418,8 @@ class GitHubClient:
 
             page += 1
 
+        if require_complete:
+            raise ValueError(f"GitHub pagination exceeded the page limit for {path}")
         log.warning(
             "Pagination for %s reached the %d-page cap; results may be truncated",
             path,
@@ -319,6 +465,7 @@ class GitHubClient:
 
         while page <= max_pages:
             backoff = 1.0
+            total_retry_wait = 0.0
 
             for attempt in range(max_retries + 1):
                 try:
@@ -332,34 +479,59 @@ class GitHubClient:
                         },
                     )
 
-                    if (
-                        resp.status_code in (429, 502, 503, 504)
-                        and attempt < max_retries
-                    ):
-                        retry_after = resp.headers.get("Retry-After")
-                        sleep_time = (
-                            float(retry_after) if retry_after else backoff
+                    secondary_limit = False
+                    if resp.status_code == 403:
+                        response_text = resp.text.lower()
+                        secondary_limit = (
+                            "secondary rate limit" in response_text
+                            or "secondary-rate-limit" in response_text
                         )
-                        log.warning(
-                            "GitHub App API %s page %d returned status %d. "
-                            "Retrying in %.1fs (attempt %d/%d)",
-                            path,
-                            page,
-                            resp.status_code,
-                            sleep_time,
-                            attempt + 1,
-                            max_retries,
+                    rate_limited = (
+                        resp.status_code == 429
+                        or (
+                            resp.status_code == 403
+                            and (
+                                "Retry-After" in resp.headers
+                                or secondary_limit
+                                or resp.headers.get("X-RateLimit-Remaining") == "0"
+                            )
                         )
-                        await asyncio.sleep(sleep_time)
-                        backoff *= 2.0
-                        continue
+                    )
+                    gateway_error = resp.status_code in (502, 503, 504)
+                    if attempt < max_retries and (rate_limited or gateway_error):
+                        if rate_limited:
+                            wait = self._rate_limit_wait(
+                                resp, secondary_limit=secondary_limit
+                            )
+                            sleep_time = wait if wait is not None else backoff
+                        else:
+                            sleep_time = backoff
+
+                        if total_retry_wait + sleep_time <= MAX_RETRY_WAIT_SECONDS:
+                            log.warning(
+                                "GitHub App API %s page %d returned status %d. "
+                                "Retrying in %.1fs (attempt %d/%d)",
+                                path,
+                                page,
+                                resp.status_code,
+                                sleep_time,
+                                attempt + 1,
+                                max_retries,
+                            )
+                            await asyncio.sleep(sleep_time)
+                            total_retry_wait += sleep_time
+                            backoff = min(backoff * 2.0, 30.0)
+                            continue
 
                     resp.raise_for_status()
                     batch = resp.json()
                     break
 
                 except httpx.RequestError as exc:
-                    if attempt >= max_retries:
+                    if (
+                        attempt >= max_retries
+                        or total_retry_wait + backoff > MAX_RETRY_WAIT_SECONDS
+                    ):
                         raise
 
                     log.warning(
@@ -371,7 +543,8 @@ class GitHubClient:
                         backoff,
                     )
                     await asyncio.sleep(backoff)
-                    backoff *= 2.0
+                    total_retry_wait += backoff
+                    backoff = min(backoff * 2.0, 30.0)
             else:
                 raise RuntimeError(
                     f"Unable to fetch paginated GitHub App endpoint: {path}"
@@ -458,6 +631,19 @@ class GitHubClient:
             installation_id,
         )
 
+    async def list_issue_timeline(
+        self,
+        owner: str,
+        repo: str,
+        number: int,
+        installation_id: int,
+    ) -> list[dict]:
+        """Return the timeline events for an issue, including actor attribution."""
+        return await self.paginate(
+            f"/repos/{owner}/{repo}/issues/{number}/timeline",
+            installation_id,
+        )
+
     async def update_comment(
         self,
         owner: str,
@@ -488,29 +674,23 @@ class GitHubClient:
         number: int,
         label: str,
         installation_id: int,
-        create_if_missing: bool = True,
-    ) -> None:
-        if create_if_missing:
-            encoded_label = urllib.parse.quote(label, safe="")
-            # Ensure label exists
-            try:
-                await self.get(
-                    f"/repos/{owner}/{repo}/labels/{encoded_label}", installation_id
-                )
-            except httpx.HTTPStatusError as exc:
-                if exc.response.status_code == 404:
-                    await self.post(
-                        f"/repos/{owner}/{repo}/labels",
-                        installation_id,
-                        json={"name": label, "color": "ededed"},
-                    )
-                else:
-                    raise
+        create_if_missing: Literal[False] = False,
+    ) -> bool:
+        """Apply an existing repository label and report whether it was applied."""
+        encoded_label = urllib.parse.quote(label, safe="")
+        try:
+            await self.get(f"/repos/{owner}/{repo}/labels/{encoded_label}", installation_id)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 404:
+                raise
+            log.warning("Skipping missing repository label %r on %s/%s", label, owner, repo)
+            return False
         await self.post(
             f"/repos/{owner}/{repo}/issues/{number}/labels",
             installation_id,
             json={"labels": [label]},
         )
+        return True
 
     async def remove_label(
         self, owner: str, repo: str, number: int, label: str, installation_id: int
@@ -518,12 +698,13 @@ class GitHubClient:
         """Remove a label from an issue/PR, tolerating it already being absent."""
         try:
             await self.delete(
-                f"/repos/{owner}/{repo}/issues/{number}/labels/{label}",
+                f"/repos/{owner}/{repo}/issues/{number}/labels/"
+                f"{urllib.parse.quote(label, safe='')}",
                 installation_id,
             )
-        except httpx.HTTPStatusError:
-            # Label wasn't applied (404) or was already removed — nothing to do.
-            pass
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 404:
+                raise
 
     async def add_assignees(
         self,
@@ -571,6 +752,19 @@ class GitHubClient:
             json={"assignees": assignees},
         )
 
+    async def get_issue(
+        self,
+        owner: str,
+        repo: str,
+        number: int,
+        installation_id: int,
+    ) -> dict:
+        """Fetch one issue by number."""
+        return await self.get(
+            f"/repos/{owner}/{repo}/issues/{number}",
+            installation_id,
+        )
+
     async def close_issue(
         self, owner: str, repo: str, number: int, installation_id: int
     ) -> None:
@@ -586,6 +780,33 @@ class GitHubClient:
         """List issues across every page — repos with >100 open issues need this."""
         return await self.paginate(
             f"/repos/{owner}/{repo}/issues",
+            installation_id,
+            params=params,
+        )
+
+    async def get_pull_request(
+        self, owner: str, repo: str, pr_number: int, installation_id: int
+    ) -> dict:
+        """Fetch a single pull request payload including mergeability fields."""
+        return await self.get(
+            f"/repos/{owner}/{repo}/pulls/{pr_number}",
+            installation_id,
+        )
+
+    async def list_open_pull_requests(
+        self,
+        owner: str,
+        repo: str,
+        installation_id: int,
+        *,
+        base: str | None = None,
+    ) -> list[dict]:
+        """List open pull requests, optionally filtered by target base branch."""
+        params: dict[str, str] = {"state": "open"}
+        if base is not None:
+            params["base"] = base
+        return await self.paginate(
+            f"/repos/{owner}/{repo}/pulls",
             installation_id,
             params=params,
         )
@@ -714,11 +935,35 @@ class GitHubClient:
         login: str,
         installation_id: int,
     ) -> str:
-        data = await self.get(
+        data = await self._get_collaborator_access(owner, repo, login, installation_id)
+        return data.get("permission", "none")
+
+    async def get_collaborator_role(
+        self, owner: str, repo: str, login: str, installation_id: int,
+    ) -> str | None:
+        repo_path = f"/repos/{owner}/{repo}"
+        try:
+            data = await self._get_collaborator_access(owner, repo, login, installation_id)
+        except httpx.HTTPStatusError as exc:
+            permission_path = f"{repo_path}/collaborators/{login}/permission"
+            if exc.response.status_code != 404 or exc.request.url.path.casefold() != permission_path.casefold():
+                raise
+            # GitHub can also mask an inaccessible repository with a 404.
+            await self.get(repo_path, installation_id)
+            return "none"
+        role = data.get("role_name")
+        if isinstance(role, str) and role in STANDARD_REPOSITORY_ROLES:
+            return role
+        permission = data.get("permission")
+        return permission if isinstance(permission, str) and permission in STANDARD_REPOSITORY_ROLES else None
+
+    async def _get_collaborator_access(
+        self, owner: str, repo: str, login: str, installation_id: int,
+    ) -> dict:
+        return await self.get(
             f"/repos/{owner}/{repo}/collaborators/{login}/permission",
             installation_id,
         )
-        return data.get("permission", "none")
 
     async def list_team_members(
         self, org: str, team_slug: str, installation_id: int

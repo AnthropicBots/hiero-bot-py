@@ -1,5 +1,6 @@
 # tests/unit/test_progression.py
 
+import types
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
@@ -21,7 +22,7 @@ def _isolate_progression(mock_gh):
     clear_stats_cache()
     # The shared fixture grants write access, which now means "already a
     # committer". Progression tests default to an ordinary contributor.
-    mock_gh.get_collaborator_permission = AsyncMock(return_value="read")
+    mock_gh.get_collaborator_role = AsyncMock(return_value="read")
     yield
     clear_stats_cache()
 
@@ -56,38 +57,6 @@ async def test_recommends_issues_after_merge(mock_gh, ctx):
 
 
 @pytest.mark.asyncio
-async def test_celebrates_first_pr_milestone(mock_gh, ctx):
-    stats = {"merged_prs": 1, "reviews_given": 0, "months_active": 0, "login": "alice"}
-    mock_gh.list_issues = AsyncMock(return_value=[])
-    wf = ProgressionWorkflow(mock_gh)
-    with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
-        await wf.handle_merged_pr(ctx, merged_pr_payload(pr_number=1))
-    assert any("First merged PR" in c for c in all_comments(mock_gh))
-
-
-@pytest.mark.asyncio
-async def test_celebrates_tenth_pr_milestone(mock_gh, ctx):
-    stats = {"merged_prs": 10, "reviews_given": 5, "months_active": 3, "login": "alice"}
-    mock_gh.list_issues = AsyncMock(return_value=[])
-    wf = ProgressionWorkflow(mock_gh)
-    with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
-        await wf.handle_merged_pr(ctx, merged_pr_payload())
-    assert any("10 merged PRs" in c for c in all_comments(mock_gh))
-
-
-@pytest.mark.asyncio
-async def test_no_milestone_for_non_milestone_count(mock_gh, ctx):
-    stats = {"merged_prs": 7, "reviews_given": 2, "months_active": 2, "login": "alice"}
-    mock_gh.list_issues = AsyncMock(return_value=[])
-    wf = ProgressionWorkflow(mock_gh)
-    with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
-        await wf.handle_merged_pr(ctx, merged_pr_payload())
-    comments = all_comments(mock_gh)
-    milestone_comments = [c for c in comments if any(e in c for e in ["🎊", "🌟", "🚀", "💎", "🏆"])]
-    assert len(milestone_comments) == 0
-
-
-@pytest.mark.asyncio
 async def test_skips_when_not_merged(mock_gh, ctx):
     wf = ProgressionWorkflow(mock_gh)
     await wf.handle_merged_pr(ctx, {
@@ -106,16 +75,69 @@ async def test_skips_when_disabled(mock_gh, ctx):
 
 @pytest.mark.asyncio
 async def test_check_and_report_posts_table(mock_gh, ctx):
-    stats = {"merged_prs": 10, "reviews_given": 5, "months_active": 4, "login": "alice"}
+    stats = {
+        "merged_prs": 10,
+        "reviews_given": 5,
+        "active_days": 4,
+        "activity_complete": True,
+        "months_active": 4,
+        "login": "alice",
+    }
     wf = ProgressionWorkflow(mock_gh)
     payload = {"issue": {"number": 3}, "comment": {"user": {"login": "alice"}}}
     with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
         await wf.check_and_report(ctx, payload)
+
     mock_gh.post_comment.assert_awaited_once()
     body = mock_gh.post_comment.call_args[0][3]
     assert "Progression Report" in body
-    assert "junior-committer" in body
+    assert "triager" in body
     assert "committer" in body
+
+
+@pytest.mark.asyncio
+async def test_check_and_report_uses_custom_progression_report_template(
+    mock_gh, ctx
+):
+    custom_template = "CUSTOM PROGRESSION REPORT FOR @{{ login }}"
+    ctx["config"].messages.progression_report = custom_template
+
+    stats = {
+        "merged_prs": 10,
+        "reviews_given": 5,
+        "active_days": 4,
+        "activity_complete": True,
+        "months_active": 4,
+        "login": "alice",
+    }
+    wf = ProgressionWorkflow(mock_gh)
+    payload = {
+        "issue": {"number": 3},
+        "comment": {"user": {"login": "alice"}},
+    }
+
+    with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
+        await wf.check_and_report(ctx, payload)
+
+    mock_gh.post_comment.assert_awaited_once()
+    body = mock_gh.post_comment.call_args[0][3]
+
+    assert body == "CUSTOM PROGRESSION REPORT FOR @alice"
+
+
+@pytest.mark.asyncio
+async def test_check_and_report_skips_when_progression_disabled(mock_gh, ctx):
+    ctx["config"].workflows.progression.enabled = False
+
+    wf = ProgressionWorkflow(mock_gh)
+    payload = {
+        "issue": {"number": 3},
+        "comment": {"user": {"login": "alice"}},
+    }
+
+    await wf.check_and_report(ctx, payload)
+
+    mock_gh.post_comment.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -126,7 +148,13 @@ async def test_check_and_report_records_role_suggested_when_eligible(mock_gh, ct
 
     from app.db.models import AuditLog
 
-    stats = {"merged_prs": 10, "reviews_given": 5, "months_active": 4, "login": "alice"}
+    stats = {
+        "merged_prs": 10,
+        "reviews_given": 5,
+        "active_days": 1,
+        "activity_complete": True,
+        "login": "alice",
+    }
     wf = ProgressionWorkflow(mock_gh)
     payload = {"issue": {"number": 3}, "comment": {"user": {"login": "alice"}}}
     with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
@@ -157,13 +185,110 @@ async def test_check_and_report_records_workflow_skipped_when_not_eligible(mock_
 
 
 @pytest.mark.asyncio
+async def test_check_and_report_silently_ignored_on_free_tier(mock_gh, ctx):
+    ctx["account"] = types.SimpleNamespace(plan_tier="free")
+    wf = ProgressionWorkflow(mock_gh)
+    payload = {"issue": {"number": 5}, "comment": {"user": {"login": "alice"}}}
+    await wf.check_and_report(ctx, payload)
+
+    mock_gh.post_comment.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_check_and_report_active_days_metric(mock_gh, ctx):
+    stats = {
+        "merged_prs": 10,
+        "reviews_given": 5,
+        "active_days": 42,
+        "activity_complete": True,
+        "login": "alice",
+    }
+    wf = ProgressionWorkflow(mock_gh)
+    payload = {"issue": {"number": 6}, "comment": {"user": {"login": "alice"}}}
+    with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
+        await wf.check_and_report(ctx, payload)
+
+    mock_gh.post_comment.assert_awaited_once()
+    body = mock_gh.post_comment.call_args[0][3]
+    assert "Active days (UTC): **42**" in body
+
+
+@pytest.mark.asyncio
 async def test_eligible_role_announced_after_merge(mock_gh, ctx):
-    stats = {"merged_prs": 5, "reviews_given": 3, "months_active": 3, "login": "alice"}
+    stats = {
+        "merged_prs": 5,
+        "reviews_given": 3,
+        "active_days": 1,
+        "activity_complete": True,
+        "months_active": 3,
+        "login": "alice",
+    }
     mock_gh.list_issues = AsyncMock(return_value=[])
     wf = ProgressionWorkflow(mock_gh)
     with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
         await wf.handle_merged_pr(ctx, merged_pr_payload())
-    assert any("junior-committer" in c for c in all_comments(mock_gh))
+    assert any("triager" in c for c in all_comments(mock_gh))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("plan_tier", "command_available"),
+    [
+        ("free", False),
+        ("premium", True),
+    ],
+)
+async def test_eligibility_notice_respects_account_tier(
+    mock_gh, ctx, plan_tier, command_available
+):
+    ctx["account"] = types.SimpleNamespace(plan_tier=plan_tier)
+    stats = {
+        "merged_prs": 5,
+        "reviews_given": 3,
+        "active_days": 1,
+        "activity_complete": True,
+        "months_active": 3,
+        "login": "alice",
+    }
+    mock_gh.list_issues = AsyncMock(return_value=[])
+
+    wf = ProgressionWorkflow(mock_gh)
+    with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
+        await wf.handle_merged_pr(ctx, merged_pr_payload())
+
+    notices = eligibility_notices(mock_gh)
+    assert len(notices) == 1
+    assert ("/check-eligibility" in notices[0]) is command_available
+
+
+@pytest.mark.asyncio
+async def test_eligibility_notice_uses_custom_template_and_real_stats(
+    mock_gh, ctx
+):
+    ctx["config"].messages.eligibility_notice = (
+        "@{{ login }}: {{ role }}; "
+        "merged={{ merged_prs }}; reviews={{ reviews }}"
+    )
+    ctx["account"] = types.SimpleNamespace(plan_tier="premium")
+
+    stats = {
+        "merged_prs": 5,
+        "reviews_given": 3,
+        "active_days": 1,
+        "activity_complete": True,
+        "months_active": 3,
+        "login": "alice",
+    }
+    mock_gh.list_issues = AsyncMock(return_value=[])
+
+    wf = ProgressionWorkflow(mock_gh)
+    with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
+        await wf.handle_merged_pr(ctx, merged_pr_payload())
+
+    mock_gh.post_comment.assert_awaited_once()
+    body = mock_gh.post_comment.call_args[0][3]
+
+    assert body == "@alice: triager; merged=5; reviews=3"
 
 
 @pytest.mark.asyncio
@@ -178,94 +303,292 @@ async def test_no_issue_recommendations_when_disabled(mock_gh, ctx):
 
 def test_check_eligibility_not_eligible():
     from app.config.schema import ProgressionConfig
+
     cfg = ProgressionConfig()
     assert ProgressionWorkflow._check_eligibility(
-        {"merged_prs": 1, "reviews_given": 0, "months_active": 0}, cfg
+        {
+            "merged_prs": 1,
+            "reviews_given": 0,
+            "active_days": 0,
+            "activity_complete": True,
+        },
+        cfg,
     ) is None
 
 
-def test_check_eligibility_junior_committer():
+def test_check_eligibility_requires_complete_activity_history():
     from app.config.schema import ProgressionConfig
+
+    cfg = ProgressionConfig()
+    stats = {
+        "merged_prs": 100,
+        "reviews_given": 200,
+        "active_days": 100,
+    }
+
+    assert ProgressionWorkflow._check_eligibility(stats, cfg) is None
+
+    stats["activity_complete"] = False
+    assert ProgressionWorkflow._check_eligibility(stats, cfg) is None
+
+
+def test_check_eligibility_triager():
+    from app.config.schema import ProgressionConfig
+
     cfg = ProgressionConfig()
     assert ProgressionWorkflow._check_eligibility(
-        {"merged_prs": 5, "reviews_given": 3, "months_active": 2}, cfg
-    ) == "junior-committer"
+        {
+            "merged_prs": 10,
+            "reviews_given": 20,
+            "active_days": 30,
+            "activity_complete": True,
+        },
+        cfg,
+    ) == "triager"
 
 
 def test_check_eligibility_committer():
     from app.config.schema import ProgressionConfig
+
     cfg = ProgressionConfig()
     assert ProgressionWorkflow._check_eligibility(
-        {"merged_prs": 20, "reviews_given": 12, "months_active": 8}, cfg
+        {
+            "merged_prs": 20,
+            "reviews_given": 30,
+            "active_days": 60,
+            "activity_complete": True,
+        },
+        cfg,
     ) == "committer"
 
 
 def test_check_eligibility_maintainer():
     from app.config.schema import ProgressionConfig
+
     cfg = ProgressionConfig()
     assert ProgressionWorkflow._check_eligibility(
-        {"merged_prs": 55, "reviews_given": 35, "months_active": 14}, cfg
+        {
+            "merged_prs": 100,
+            "reviews_given": 150,
+            "active_days": 90,
+            "activity_complete": True,
+        },
+        cfg,
     ) == "maintainer"
 
+
+@pytest.mark.parametrize(
+    ("stats", "expected"),
+    [
+        # Triager: one below each default requirement.
+        (
+            {
+                "merged_prs": 9,
+                "reviews_given": 20,
+                "active_days": 30,
+                "activity_complete": True,
+            },
+            None,
+        ),
+        (
+            {
+                "merged_prs": 10,
+                "reviews_given": 19,
+                "active_days": 30,
+                "activity_complete": True,
+            },
+            None,
+        ),
+        (
+            {
+                "merged_prs": 10,
+                "reviews_given": 20,
+                "active_days": 29,
+                "activity_complete": True,
+            },
+            None,
+        ),
+        # Committer: below its threshold, but still eligible as triager.
+        (
+            {
+                "merged_prs": 19,
+                "reviews_given": 30,
+                "active_days": 60,
+                "activity_complete": True,
+            },
+            "triager",
+        ),
+        (
+            {
+                "merged_prs": 20,
+                "reviews_given": 29,
+                "active_days": 60,
+                "activity_complete": True,
+            },
+            "triager",
+        ),
+        (
+            {
+                "merged_prs": 20,
+                "reviews_given": 30,
+                "active_days": 59,
+                "activity_complete": True,
+            },
+            "triager",
+        ),
+        # Maintainer: below its threshold, but still eligible as committer.
+        (
+            {
+                "merged_prs": 99,
+                "reviews_given": 150,
+                "active_days": 90,
+                "activity_complete": True,
+            },
+            "committer",
+        ),
+        (
+            {
+                "merged_prs": 100,
+                "reviews_given": 149,
+                "active_days": 90,
+                "activity_complete": True,
+            },
+            "committer",
+        ),
+        (
+            {
+                "merged_prs": 100,
+                "reviews_given": 150,
+                "active_days": 89,
+                "activity_complete": True,
+            },
+            "committer",
+        ),
+    ],
+)
+def test_check_eligibility_below_each_default_threshold(stats, expected):
+    from app.config.schema import ProgressionConfig
+
+    assert ProgressionWorkflow._check_eligibility(
+        stats,
+        ProgressionConfig(),
+    ) == expected
 
 
 def test_check_eligibility_uses_custom_role_requirements():
     from app.config.schema import ProgressionConfig, RoleRequirements
 
     cfg = ProgressionConfig(
-        requirements_for_junior_committer=RoleRequirements(
+        requirements_for_triager=RoleRequirements(
             min_merged_prs=2,
             min_reviews_given=1,
-            min_months_active=1,
+            min_active_days=1,
         ),
         requirements_for_committer=RoleRequirements(
             min_merged_prs=4,
             min_reviews_given=2,
-            min_months_active=2,
+            min_active_days=2,
         ),
         requirements_for_maintainer=RoleRequirements(
             min_merged_prs=6,
             min_reviews_given=3,
-            min_months_active=3,
+            min_active_days=3,
         ),
     )
 
     assert ProgressionWorkflow._check_eligibility(
-        {"merged_prs": 2, "reviews_given": 1, "months_active": 1},
+        {
+            "merged_prs": 2,
+            "reviews_given": 1,
+            "active_days": 1,
+            "activity_complete": True,
+        },
         cfg,
-    ) == "junior-committer"
+    ) == "triager"
 
     assert ProgressionWorkflow._check_eligibility(
-        {"merged_prs": 4, "reviews_given": 2, "months_active": 2},
+        {
+            "merged_prs": 4,
+            "reviews_given": 2,
+            "active_days": 2,
+            "activity_complete": True,
+        },
         cfg,
     ) == "committer"
 
     assert ProgressionWorkflow._check_eligibility(
-        {"merged_prs": 6, "reviews_given": 3, "months_active": 3},
+        {
+            "merged_prs": 6,
+            "reviews_given": 3,
+            "active_days": 3,
+            "activity_complete": True,
+        },
         cfg,
     ) == "maintainer"
+
+
+def test_check_eligibility_supports_legacy_months_active():
+    from app.config.schema import ProgressionConfig
+
+    cfg = ProgressionConfig.model_validate(
+        {
+            "requirements_for_junior_committer": {
+                "min_merged_prs": 3,
+                "min_reviews_given": 2,
+                "min_months_active": 1,
+            },
+            "requirements_for_committer": {
+                "min_merged_prs": 15,
+                "min_reviews_given": 10,
+                "min_months_active": 6,
+            },
+            "requirements_for_maintainer": {
+                "min_merged_prs": 50,
+                "min_reviews_given": 30,
+                "min_months_active": 12,
+            },
+        }
+    )
+
+    stats = {
+        "merged_prs": 3,
+        "reviews_given": 2,
+        "months_active": 1,
+    }
+
+    assert ProgressionWorkflow._check_eligibility(stats, cfg) == "triager"
+
+    stats["months_active"] = 0
+    assert ProgressionWorkflow._check_eligibility(stats, cfg) is None
 
 
 def test_build_full_report_uses_custom_role_requirements():
     from app.config.schema import ProgressionConfig, RoleRequirements
 
     cfg = ProgressionConfig(
-        requirements_for_junior_committer=RoleRequirements(
+        requirements_for_triager=RoleRequirements(
             min_merged_prs=2,
             min_reviews_given=1,
-            min_months_active=1,
+            min_active_days=1,
         ),
     )
 
     report = ProgressionWorkflow._build_full_report(
         "alice",
-        {"merged_prs": 2, "reviews_given": 1, "months_active": 1},
+        {
+            "merged_prs": 2,
+            "reviews_given": 1,
+            "active_days": 1,
+            "activity_complete": True,
+        },
         cfg,
     )
 
-    assert "| **junior-committer** | ✅ Eligible | Meets all requirements! |" in report
+    assert "| **triager** | ✅ Eligible | Meets all requirements! |" in report
     assert "| **committer** | ⏳ Not yet |" in report
     assert "| **maintainer** | ⏳ Not yet |" in report
+    assert "| **admin** | Manual assignment |" in report
+
 
 # ── Stats collection (#41) ────────────────────────────────────
 
@@ -306,7 +629,7 @@ async def test_search_stats_use_search_for_candidates(mock_gh):
     stats = await wf._collect_stats("hiero", "sdk-js", "alice", 42)
 
     assert stats["merged_prs"] == 137
-    assert stats["reviews_given"] == 3
+    assert stats["reviews_given"] == 2
     assert stats["months_active"] == 13
     assert stats["source"] == "search"
     assert stats["partial"] is False
@@ -422,8 +745,8 @@ async def test_rest_fallback_uses_paginated_pr_history(mock_gh):
 
 
 @pytest.mark.asyncio
-async def test_rest_reviews_count_submitted_reviews_including_approval_only(mock_gh):
-    """Regression for #41 — count submitted reviews, not inline comments or PRs."""
+async def test_rest_reviews_count_distinct_prs_including_approval_only(mock_gh):
+    """Count each PR once when the contributor submitted one or more reviews."""
     mock_gh.search_issues = AsyncMock(side_effect=RuntimeError("no search"))
     mock_gh.paginate = AsyncMock(
         return_value=[
@@ -451,7 +774,7 @@ async def test_rest_reviews_count_submitted_reviews_including_approval_only(mock
 
     stats = await wf._collect_stats("hiero", "sdk-js", "alice", 42)
 
-    assert stats["reviews_given"] == 3
+    assert stats["reviews_given"] == 2
     assert mock_gh.list_pr_reviews.await_count == 3
 
 
@@ -559,8 +882,9 @@ async def test_search_path_bounds_calls_for_a_large_review_history(mock_gh):
 
     assert mock_gh.search_issues.await_count == 2
     assert mock_gh.list_pr_reviews.await_count == MAX_REVIEWED_PRS_INSPECTED
-    # Inspected PRs are counted exactly; the other 250 count once each.
-    assert stats["reviews_given"] == MAX_REVIEWED_PRS_INSPECTED * 2 + 250
+    # Each of the 300 distinct PRs counts once, even when a PR has
+    # multiple submitted reviews.
+    assert stats["reviews_given"] == 300
     assert stats["partial"] is True
 
 
@@ -583,8 +907,9 @@ async def test_search_path_counts_unreadable_reviewed_pr_once(mock_gh):
     stats = await wf._collect_stats("hiero", "sdk-js", "alice", 42)
 
     assert stats["source"] == "search"
-    assert stats["reviews_given"] == 4
-    # One PR's count is a guess, so the total is flagged as a lower bound.
+    assert stats["reviews_given"] == 2
+    # The unreadable PR is included in the search candidate count, but
+    # the result is flagged as incomplete because its reviews were not inspected.
     assert stats["partial"] is True
 
 
@@ -691,7 +1016,14 @@ def eligibility_notices(mock_gh):
 
 @pytest.mark.asyncio
 async def test_second_qualifying_merge_does_not_repeat_notice(mock_gh, ctx):
-    stats = {"merged_prs": 5, "reviews_given": 3, "months_active": 3, "login": "alice"}
+    stats = {
+        "merged_prs": 5,
+        "reviews_given": 3,
+        "active_days": 1,
+        "activity_complete": True,
+        "months_active": 3,
+        "login": "alice",
+    }
     wf = ProgressionWorkflow(mock_gh)
     with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
         await wf.handle_merged_pr(ctx, merged_pr_payload(pr_number=5))
@@ -703,9 +1035,25 @@ async def test_second_qualifying_merge_does_not_repeat_notice(mock_gh, ctx):
 @pytest.mark.asyncio
 async def test_next_role_is_still_announced_after_an_earlier_one(mock_gh, ctx):
     wf = ProgressionWorkflow(mock_gh)
-    junior = {"merged_prs": 5, "reviews_given": 3, "months_active": 3, "login": "alice"}
-    committer = {"merged_prs": 20, "reviews_given": 12, "months_active": 8, "login": "alice"}
-    with patch.object(wf, "_collect_stats", AsyncMock(side_effect=[junior, committer])):
+
+    triager = {
+        "merged_prs": 5,
+        "reviews_given": 3,
+        "active_days": 1,
+        "activity_complete": True,
+        "months_active": 3,
+        "login": "alice",
+    }
+    committer = {
+        "merged_prs": 20,
+        "reviews_given": 12,
+        "active_days": 30,
+        "activity_complete": True,
+        "months_active": 8,
+        "login": "alice",
+    }
+
+    with patch.object(wf, "_collect_stats", AsyncMock(side_effect=[triager, committer])):
         await wf.handle_merged_pr(ctx, merged_pr_payload(pr_number=5))
         await wf.handle_merged_pr(ctx, merged_pr_payload(pr_number=6))
 
@@ -716,16 +1064,62 @@ async def test_next_role_is_still_announced_after_an_earlier_one(mock_gh, ctx):
 
 @pytest.mark.asyncio
 async def test_notice_deduplicated_against_legacy_audit_entry(mock_gh, ctx):
-    """Entries written before #122 carry the role only in the reason."""
+    """Existing audit entries for the same suggested role prevent duplicate notices."""
     from app.utils import audit
 
     await audit.record(
-        ctx["db"], action="contributor.role_suggested",
-        owner="hiero", repo="sdk-js", target_login="alice", target_number=1,
-        reason="Post-merge check: eligible_for=junior-committer",
-        metadata={"merged_prs": 3},
+        ctx["db"],
+        action="contributor.role_suggested",
+        owner="hiero",
+        repo="sdk-js",
+        target_login="alice",
+        target_number=1,
+        reason="Post-merge check: eligible_for=triager",
+        metadata={"merged_prs": 5, "eligible_for": "triager"},
     )
-    stats = {"merged_prs": 5, "reviews_given": 3, "months_active": 3, "login": "alice"}
+    stats = {
+        "merged_prs": 5,
+        "reviews_given": 3,
+        "active_days": 1,
+        "activity_complete": True,
+        "months_active": 3,
+        "login": "alice",
+    }
+    wf = ProgressionWorkflow(mock_gh)
+    with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
+        await wf.handle_merged_pr(ctx, merged_pr_payload())
+
+    assert eligibility_notices(mock_gh) == []
+
+
+@pytest.mark.asyncio
+async def test_notice_deduplicated_against_renamed_junior_committer_audit_entry(
+    mock_gh, ctx
+):
+    """A historical junior-committer suggestion suppresses a triager notice."""
+    from app.utils import audit
+
+    await audit.record(
+        ctx["db"],
+        action="contributor.role_suggested",
+        owner="hiero",
+        repo="sdk-js",
+        target_login="alice",
+        target_number=1,
+        reason="Post-merge check: eligible_for=junior-committer",
+        metadata={
+            "merged_prs": 5,
+            "eligible_for": "junior-committer",
+        },
+    )
+    stats = {
+        "merged_prs": 5,
+        "reviews_given": 3,
+        "active_days": 1,
+        "activity_complete": True,
+        "months_active": 3,
+        "login": "alice",
+    }
     wf = ProgressionWorkflow(mock_gh)
     with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
         await wf.handle_merged_pr(ctx, merged_pr_payload())
@@ -735,7 +1129,7 @@ async def test_notice_deduplicated_against_legacy_audit_entry(mock_gh, ctx):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("permission, role", [
-    ("admin", "maintainer"),
+    ("admin", "admin"),
     ("maintain", "maintainer"),
     ("write", "committer"),
 ])
@@ -746,7 +1140,7 @@ async def test_existing_role_holder_is_not_told_they_are_eligible(
 
     from app.db.models import ContributorSnapshot
 
-    mock_gh.get_collaborator_permission = AsyncMock(return_value=permission)
+    mock_gh.get_collaborator_role = AsyncMock(return_value=permission)
     stats = {"merged_prs": 20, "reviews_given": 12, "months_active": 8, "login": "alice"}
     wf = ProgressionWorkflow(mock_gh)
     with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
@@ -759,14 +1153,39 @@ async def test_existing_role_holder_is_not_told_they_are_eligible(
 
 
 @pytest.mark.asyncio
-async def test_permission_lookup_failure_treats_author_as_contributor(mock_gh, ctx):
-    mock_gh.get_collaborator_permission = AsyncMock(side_effect=RuntimeError("404"))
-    stats = {"merged_prs": 5, "reviews_given": 3, "months_active": 3, "login": "alice"}
+async def test_permission_lookup_failure_skips_recognition(mock_gh, ctx):
+    from sqlalchemy import select
+
+    from app.db.models import AuditLog, ContributorSnapshot
+
+    mock_gh.get_collaborator_role = AsyncMock(
+        side_effect=RuntimeError("404")
+    )
+    stats = {
+        "merged_prs": 5,
+        "reviews_given": 3,
+        "active_days": 1,
+        "activity_complete": True,
+        "months_active": 3,
+        "login": "alice",
+    }
     wf = ProgressionWorkflow(mock_gh)
     with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
         await wf.handle_merged_pr(ctx, merged_pr_payload())
 
-    assert len(eligibility_notices(mock_gh)) == 1
+    assert eligibility_notices(mock_gh) == []
+    assert not any("5 merged PRs" in comment for comment in all_comments(mock_gh))
+
+    snapshots = (
+        await ctx["db"].execute(select(ContributorSnapshot))
+    ).scalars().all()
+    assert snapshots == []
+
+    audit_rows = (
+        await ctx["db"].execute(select(AuditLog))
+    ).scalars().all()
+    assert len(audit_rows) == 1
+    assert audit_rows[0].metadata_json["current_role"] is None
 
 
 # ── Review feedback on #122 ───────────────────────────────────
@@ -867,7 +1286,14 @@ async def test_concurrent_merges_post_a_single_eligibility_notice(
         await asyncio.sleep(0.05)
 
     mock_gh.post_comment = AsyncMock(side_effect=slow_comment)
-    stats = {"merged_prs": 5, "reviews_given": 3, "months_active": 3, "login": "alice"}
+    stats = {
+        "merged_prs": 5,
+        "reviews_given": 3,
+        "active_days": 1,
+        "activity_complete": True,
+        "months_active": 3,
+        "login": "alice",
+    }
 
     async def merge(pr_number):
         async with factory() as session:
@@ -906,57 +1332,20 @@ def lagging_search(merged_total, indexed_numbers=(), index_check_error=None):
     return AsyncMock(side_effect=search)
 
 
-def milestone_comments(mock_gh):
-    return [c for c in all_comments(mock_gh) if any(e in c for e in MILESTONE_EMOJI)]
-
-
-MILESTONE_EMOJI = ["🎊", "🌟", "🚀", "💎", "🏆"]
-
-
 @pytest.mark.asyncio
-async def test_first_merge_celebrated_before_search_indexes_it(mock_gh, ctx):
-    """Search still reports 0 merged PRs when the webhook arrives."""
-    mock_gh.search_issues = lagging_search(merged_total=0)
+@pytest.mark.parametrize(
+    "indexed_total, indexed_numbers, verify_error, expected_total",
+    [(0, [], None, 1), (4, [], None, 5), (5, [5], None, 5), (0, [], RuntimeError("rate limited"), 1)],
+)
+async def test_progression_stats_account_for_search_index_lag(
+    mock_gh, indexed_total, indexed_numbers, verify_error, expected_total,
+):
+    mock_gh.search_issues = lagging_search(indexed_total, indexed_numbers, verify_error)
+    pr = merged_pr_payload(pr_number=5)["pull_request"]
 
-    await ProgressionWorkflow(mock_gh).handle_merged_pr(ctx, merged_pr_payload(pr_number=5))
+    stats = await ProgressionWorkflow(mock_gh)._collect_stats("hiero", "sdk-js", "alice", 42, merged_pr=pr)
 
-    comments = milestone_comments(mock_gh)
-    assert len(comments) == 1
-    assert "First merged PR" in comments[0]
-
-
-@pytest.mark.asyncio
-async def test_later_milestone_celebrated_before_search_indexes_it(mock_gh, ctx):
-    """The lag hides the 5th merge too, not only the first."""
-    mock_gh.search_issues = lagging_search(merged_total=4)
-
-    await ProgressionWorkflow(mock_gh).handle_merged_pr(ctx, merged_pr_payload(pr_number=5))
-
-    comments = milestone_comments(mock_gh)
-    assert len(comments) == 1
-    assert "5 merged PRs" in comments[0]
-
-
-@pytest.mark.asyncio
-async def test_indexed_merge_is_not_counted_twice(mock_gh, ctx):
-    mock_gh.search_issues = lagging_search(merged_total=5, indexed_numbers=[5])
-
-    await ProgressionWorkflow(mock_gh).handle_merged_pr(ctx, merged_pr_payload(pr_number=5))
-
-    comments = milestone_comments(mock_gh)
-    assert len(comments) == 1
-    assert "5 merged PRs" in comments[0]
-
-
-@pytest.mark.asyncio
-async def test_failed_index_check_still_counts_the_merged_pr(mock_gh, ctx):
-    mock_gh.search_issues = lagging_search(
-        merged_total=0, index_check_error=RuntimeError("rate limited")
-    )
-
-    await ProgressionWorkflow(mock_gh).handle_merged_pr(ctx, merged_pr_payload(pr_number=5))
-
-    assert any("First merged PR" in c for c in milestone_comments(mock_gh))
+    assert stats["merged_prs"] == expected_total
 
 
 @pytest.mark.asyncio
@@ -993,14 +1382,151 @@ async def test_already_suggested_matches_login_case_insensitively(mock_gh, ctx):
     from app.utils import audit
 
     await audit.record(
-        ctx["db"], action="contributor.role_suggested",
-        owner="hiero", repo="sdk-js", target_login="Alice", target_number=1,
-        reason="Post-merge check: eligible_for=junior-committer",
-        metadata={"eligible_for": "junior-committer"},
+        ctx["db"],
+        action="contributor.role_suggested",
+        owner="hiero",
+        repo="sdk-js",
+        target_login="Alice",
+        target_number=1,
+        reason="Post-merge check: eligible_for=triager",
+        metadata={"eligible_for": "triager"},
     )
-    stats = {"merged_prs": 5, "reviews_given": 3, "months_active": 3, "login": "alice"}
+    stats = {
+        "merged_prs": 5,
+        "reviews_given": 3,
+        "active_days": 1,
+        "activity_complete": True,
+        "months_active": 3,
+        "login": "alice",
+    }
     wf = ProgressionWorkflow(mock_gh)
     with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
         await wf.handle_merged_pr(ctx, merged_pr_payload(login="alice"))
 
     assert eligibility_notices(mock_gh) == []
+
+
+@pytest.mark.asyncio
+async def test_find_progression_stats_from_stored_contributions(mock_gh, ctx):
+    from app.db.models import Account, AccountRepo
+    from app.workflows.counters import record_merge, record_review
+
+    db = ctx["db"]
+    account = Account(github_installation_id=42, github_account_id=23, org_login="hiero")
+    db.add(account)
+    await db.flush()
+    db.add(
+        AccountRepo(
+            account_id=account.id,
+            repo_name="sdk-js",
+            contribution_backfill_page=0,
+            activity_backfill_page=0,
+        )
+    )
+
+    merged_at = datetime(2025, 1, 10, 12, tzinfo=UTC)
+    reviewed_at = datetime(2025, 1, 11, 12, tzinfo=UTC)
+
+    for number in (2, 5):
+        await record_merge(db, "hiero", "sdk-js", number, 101, merged_at)
+
+    await record_review(db, "hiero", "sdk-js", 9, 101, reviewed_at)
+
+    await db.commit()
+    ctx.update(account=account, new_contribution=True)
+    user = {"id": 101, "login": "alice-renamed"}
+
+    stats = await ProgressionWorkflow(mock_gh)._stored_stats(ctx, user)
+
+    assert stats["merged_prs"] == 2
+    assert stats["reviews_given"] == 1
+    assert stats["active_days"] == 2
+    assert stats["activity_complete"] is True
+
+
+@pytest.mark.asyncio
+async def test_stored_stats_marks_incomplete_activity_history(
+    mock_gh, ctx
+):
+    from app.db.models import Account, AccountRepo
+    from app.workflows.counters import record_merge
+
+    db = ctx["db"]
+    account = Account(github_installation_id=42, github_account_id=23, org_login="hiero")
+    db.add(account)
+    await db.flush()
+
+    db.add(
+        AccountRepo(
+            account_id=account.id,
+            repo_name="sdk-js",
+            contribution_backfill_page=0,
+            activity_backfill_page=1,
+        )
+    )
+
+    await record_merge(
+        db,
+        "hiero",
+        "sdk-js",
+        2,
+        101,
+        datetime(2025, 1, 10, 12, tzinfo=UTC),
+    )
+
+    await db.commit()
+    ctx.update(account=account, new_contribution=True)
+
+    stats = await ProgressionWorkflow(mock_gh)._stored_stats(
+        ctx, {"id": 101, "login": "alice"}
+    )
+
+    assert stats["merged_prs"] == 1
+    assert stats["activity_complete"] is False
+    assert "active_days" not in stats
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("permission, role, can_progress", [
+    ("triage", "triager", True),
+    ("write", "committer", False),
+    ("maintain", "maintainer", False),
+    ("admin", "admin", False),
+])
+async def test_check_eligibility_reports_current_role(
+    mock_gh, ctx, permission, role, can_progress
+):
+    from sqlalchemy import select
+
+    from app.db.models import AuditLog
+
+    mock_gh.get_collaborator_role.return_value = permission
+    wf = ProgressionWorkflow(mock_gh)
+    stats = {
+        "merged_prs": 20,
+        "reviews_given": 12,
+        "active_days": 30,
+        "activity_complete": True,
+    }
+    payload = {"issue": {"number": 3}, "comment": {"user": {"login": "alice"}}}
+    with patch.object(wf, "_collect_stats", AsyncMock(return_value=stats)):
+        await wf.check_and_report(ctx, payload)
+
+    mock_gh.get_collaborator_role.assert_awaited_once_with("hiero", "sdk-js", "alice", 42)
+    report = all_comments(mock_gh)[0]
+    assert f"**Current repository role:** {role}\n" in report
+    assert ("| **committer** | ✅ Eligible" in report) is can_progress
+    audit_row = (await ctx["db"].execute(select(AuditLog))).scalars().one()
+    assert (audit_row.action == "contributor.role_suggested") is can_progress
+
+
+@pytest.mark.asyncio
+async def test_check_eligibility_reports_unavailable_when_role_lookup_fails(mock_gh, ctx):
+    mock_gh.get_collaborator_role.side_effect = RuntimeError("GitHub temporarily unavailable")
+    workflow = ProgressionWorkflow(mock_gh)
+    payload = {"issue": {"number": 3}, "comment": {"user": {"login": "alice"}}}
+    with patch.object(workflow, "_collect_stats", AsyncMock()) as fallback:
+        await workflow.check_and_report(ctx, payload)
+    fallback.assert_not_awaited()
+    assert "temporarily unavailable" in all_comments(mock_gh)[0]
+    assert "Eligible" not in all_comments(mock_gh)[0]

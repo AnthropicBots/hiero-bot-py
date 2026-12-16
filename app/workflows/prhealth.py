@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 import httpx
@@ -14,12 +15,15 @@ from app.github.client import GitHubClient
 from app.utils import audit
 from app.utils.comments import find_bot_comment
 from app.utils.logger import get_logger
-from app.utils.pr_checks import commits_have_signoff, has_linked_issue, is_test_file
+from app.utils.pr_checks import (
+    TEST_FILE_PATTERNS,
+    commits_have_signoff,
+    has_linked_issue,
+    is_test_file,
+)
 
 log = get_logger("workflow.prhealth")
 
-LABEL_HEALTHY = "health: 💚 healthy"
-LABEL_NEEDS_WORK = "health: 🔧 needs work"
 HEALTH_MARKER = "<!-- hiero-bot:pr-health -->"
 
 
@@ -50,10 +54,19 @@ class PRHealthWorkflow:
         except Exception:
             commits = []
 
-        signals = self._compute_signals(pr, files, reviews, status_data, commits)
+        patterns = ctx["config"].workflows.pull_request.quality_gates.test_file_patterns
+        signals = self._compute_signals(pr, files, reviews, status_data, commits, patterns)
         score = self._compute_score(signals, cfg.score_weights)
 
-        label = LABEL_HEALTHY if score >= cfg.label_healthy_above else LABEL_NEEDS_WORK
+        labels = ctx["config"].labels
+        healthy = score >= cfg.label_healthy_above
+        label = labels.health_healthy if healthy else labels.health_needs_work
+        stale_label = labels.health_needs_work if healthy else labels.health_healthy
+        applied = await self._gh.add_label(
+            owner, repo, pr_number, label, inst, create_if_missing=False,
+        )
+        if applied and stale_label.casefold() != label.casefold():
+            await self._gh.remove_label(owner, repo, pr_number, stale_label, inst)
 
         fields = {
             "pr_author": author,
@@ -64,16 +77,10 @@ class PRHealthWorkflow:
             "dco_signed": signals["dco_signed"],
             "review_count": signals["review_count"],
             "files_changed": len(files),
-            "label_applied": label,
+            "label_applied": label if applied else None,
             "created_at": datetime.now(UTC),
         }
         await self._upsert_score(db, owner, repo, pr_number, fields)
-
-        # Label the PR — clear the opposite status label first so a PR never
-        # carries both "healthy" and "needs work" at once (issue #64).
-        stale_label = LABEL_NEEDS_WORK if label == LABEL_HEALTHY else LABEL_HEALTHY
-        await self._gh.remove_label(owner, repo, pr_number, stale_label, inst)
-        await self._gh.add_label(owner, repo, pr_number, label, inst)
 
         # Comment when below the comment threshold. Labels are governed
         # separately by label_healthy_above so the two knobs stay independent.
@@ -90,7 +97,7 @@ class PRHealthWorkflow:
             metadata={"score": round(score, 1), "signals": signals},
         )
         await db.commit()
-        log.info("PR #%d health score: %.0f/100 (%s)", pr_number, score, label)
+        log.info("PR #%d health score: %.0f/100 (%s)", pr_number, score, fields["label_applied"])
 
     async def _sync_health_comment(
         self, ctx: dict, pr_number: int, score: float, signals: dict, cfg, *, due: bool
@@ -162,6 +169,7 @@ class PRHealthWorkflow:
         reviews: list[dict],
         status: dict,
         commits: list[dict] | None = None,
+        test_file_patterns: Sequence[str] = TEST_FILE_PATTERNS,
     ) -> dict:
         body = pr.get("body") or ""
 
@@ -188,7 +196,7 @@ class PRHealthWorkflow:
                 approvers.discard(reviewer)
 
         return {
-            "has_tests": any(is_test_file(f["filename"]) for f in files),
+            "has_tests": any(is_test_file(f["filename"], test_file_patterns) for f in files),
             "has_linked_issue": has_linked_issue(body),
             "has_description": len(body.strip()) >= 50,
             "dco_signed": dco_ok,
