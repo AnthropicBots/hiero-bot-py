@@ -1,13 +1,13 @@
 # tests/unit/test_pr_health.py
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.config.schema import PRHealthConfig
 from app.db.models import PRHealthScore
-from app.workflows.prhealth import PRHealthWorkflow
+from app.workflows.prhealth import HEALTH_MARKER, PRHealthWorkflow
 from app.workflows.pullrequest import PullRequestWorkflow
 
 
@@ -342,6 +342,14 @@ async def test_unscorable_pr_clears_the_old_score_label_and_comment(mock_gh, ctx
         {"id": 11, "user": {"type": "User"}, "body": comment},
         {"id": 12, "user": {"type": "Bot"}, "body": comment},
     ]
+    mock_gh.get_issue.side_effect = [{"labels": [{"name": label}]}, {"labels": []}]
+
+    async def apply_comment_update(_owner, _repo, comment_id, body, _installation_id):
+        for entry in mock_gh.list_issue_comments.return_value:
+            if entry["id"] == comment_id:
+                entry["body"] = body
+
+    mock_gh.update_comment.side_effect = apply_comment_update
     mock_gh.list_pr_files.return_value = [{"filename": "docs/guide.md"}]
     mock_gh.remove_label.reset_mock()
     mock_gh.post_comment.reset_mock()
@@ -356,6 +364,50 @@ async def test_unscorable_pr_clears_the_old_score_label_and_comment(mock_gh, ctx
     assert mock_gh.update_comment.call_args.args[2] == 12
     assert "PR Health Score: N/A" in mock_gh.update_comment.call_args.args[3]
     mock_gh.post_comment.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unscorable_rescore_clears_artifacts_after_scoring_rollback(mock_gh, ctx, db):
+    config = ctx["config"].workflows.pr_health
+    config.signals.ci_passing.enabled = False
+    config.signals.dco.enabled = False
+    config.signals.linked_issue.enabled = False
+    workflow = PRHealthWorkflow(mock_gh)
+    payload = make_payload(make_pr(number=42))
+    mock_gh.list_pr_files.return_value = [{"filename": "src/implementation.py"}]
+
+    # Explicitly start the SQLite transaction so releasing the upsert savepoint
+    # does not commit the row before the simulated outer commit failure.
+    await db.execute(text("BEGIN"))
+    with (
+        patch.object(db, "commit", side_effect=RuntimeError("score commit failed")),
+        pytest.raises(RuntimeError, match="score commit failed"),
+    ):
+        await workflow.score_pr(ctx, payload)
+    await db.rollback()
+    assert (await db.scalars(select(PRHealthScore))).all() == []
+
+    applied_label = mock_gh.add_label.call_args.args[3]
+    posted_body = mock_gh.post_comment.call_args.args[3]
+    assert HEALTH_MARKER in posted_body
+    mock_gh.get_issue.side_effect = None
+    mock_gh.get_issue.return_value = {
+        "labels": [{"name": applied_label.upper()}, {"name": "triage"}],
+    }
+    mock_gh.list_issue_comments.return_value = [
+        {"id": 12, "user": {"type": "Bot"}, "body": posted_body},
+    ]
+    mock_gh.list_pr_files.return_value = [{"filename": "docs/guide.md"}]
+    mock_gh.remove_label.reset_mock()
+
+    await workflow.score_pr(ctx, payload)
+
+    mock_gh.remove_label.assert_awaited_once_with("hiero", "sdk-js", 42, applied_label.upper(), 42)
+    mock_gh.update_comment.assert_awaited_once()
+    assert mock_gh.update_comment.call_args.args[2] == 12
+    assert "PR Health Score: N/A" in mock_gh.update_comment.call_args.args[3]
+    mock_gh.post_comment.assert_awaited_once()
+    assert (await db.scalars(select(PRHealthScore))).all() == []
 
 
 @pytest.mark.asyncio

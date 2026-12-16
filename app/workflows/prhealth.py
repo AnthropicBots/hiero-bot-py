@@ -146,25 +146,32 @@ class PRHealthWorkflow:
         owner, repo, inst = ctx["owner"], ctx["repo"], ctx["installation_id"]
         db: AsyncSession = ctx["db"]
         existing = await self._find_score(db, owner, repo, pr_number)
-        if existing is None:
-            return
 
-        # Keep the row until GitHub cleanup succeeds so another event can retry it.
-        if existing.label_applied:
-            await self._gh.remove_label(owner, repo, pr_number, existing.label_applied, inst)
+        # GitHub changes can outlive a failed database transaction.
+        labels = ctx["config"].labels
+        health_labels = {labels.health_healthy.casefold(), labels.health_needs_work.casefold()}
+        if existing and existing.label_applied:
+            health_labels.add(existing.label_applied.casefold())
+        issue = await self._gh.get_issue(owner, repo, pr_number, inst)
+        for label in issue.get("labels", []):
+            name = label["name"]
+            if name.casefold() in health_labels:
+                await self._gh.remove_label(owner, repo, pr_number, name, inst)
 
         comments = await self._gh.list_issue_comments(owner, repo, pr_number, inst)
         comment = find_bot_comment(comments, marker=HEALTH_MARKER)
-        if comment:
-            body = f"{HEALTH_MARKER}\n## PR Health Score: N/A\n\nNo health signals apply to this PR."
+        body = f"{HEALTH_MARKER}\n## PR Health Score: N/A\n\nNo health signals apply to this PR."
+        if comment and comment.get("body") != body:
             try:
                 await self._gh.update_comment(owner, repo, comment["id"], body, inst)
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code != 404:
                     raise
 
-        await db.delete(existing)
-        await db.commit()
+        # Keep the row until GitHub cleanup succeeds so another event can retry it.
+        if existing is not None:
+            await db.delete(existing)
+            await db.commit()
 
     async def _sync_health_comment(
         self, ctx: dict, pr_number: int, score: float, signals: dict[str, bool | None],
