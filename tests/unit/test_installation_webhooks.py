@@ -1,6 +1,7 @@
 # tests/unit/test_installation_webhooks.py — Installation webhook unit tests
 
 import base64
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
@@ -26,6 +27,7 @@ async def test_handle_installation_created_and_deleted(db):
         "action": "created",
         "installation": {
             "id": 8888,
+            "created_at": "2026-12-15T12:00:00Z",
             "account": {
                 "id": 7777,
                 "login": "testorg",
@@ -43,6 +45,7 @@ async def test_handle_installation_created_and_deleted(db):
     )
     assert acc is not None
     assert acc.org_login == "testorg"
+    assert acc.installed_at == datetime(2026, 12, 15, 12, tzinfo=UTC)
 
     deleted_payload = {
         "action": "deleted",

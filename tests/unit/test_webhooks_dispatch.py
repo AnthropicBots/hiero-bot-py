@@ -5,7 +5,7 @@
 # handlers, and several installation-event edge cases had no tests at all.
 
 import types
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -17,6 +17,7 @@ from app.config.schema import RepoConfig
 from app.db.models import (
     Account,
     AccountRepo,
+    ContributorActivityDay,
     CountedMerge,
     MilestoneAward,
     PendingMilestoneNotice,
@@ -155,6 +156,228 @@ async def test_review_webhook_counts_once_without_requiring_repository_config(db
 
     loader.load.assert_not_awaited()
     assert await contribution_counts(db, "hiero", "sdk", 101) == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_activity_webhook_records_human_without_config_and_skips_bot(db):
+    router, _, loader = make_router(config=None)
+    body = {
+        "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+        "installation": {"id": 7},
+        "sender": {"login": "Alice", "id": 101, "type": "User"},
+        "comment": {
+            "user": {"login": "Alice", "id": 101, "type": "User"},
+            "created_at": "2026-12-15T12:00:00Z",
+        },
+    }
+    request = make_request({"X-GitHub-Event": "issue_comment"}, body)
+
+    assert await router.handle(request, db) == {
+        "ok": True,
+        "skipped": "no config",
+    }
+
+    body["sender"] = {"login": "renovate[bot]", "id": 103, "type": "Bot"}
+    request = make_request({"X-GitHub-Event": "push"}, body)
+    assert await router.handle(request, db) == {
+        "ok": True,
+        "skipped": "no config",
+    }
+
+    activity_rows = (
+        await db.execute(select(ContributorActivityDay.user_id))
+    ).scalars().all()
+    assert activity_rows == [101]
+    assert loader.load.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_delayed_activity_webhook_uses_event_day_not_delivery_day(db):
+    router, _, _ = make_router(config=None)
+    body = {
+        "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+        "installation": {"id": 7},
+        "sender": {"login": "Alice", "id": 101, "type": "User"},
+        "comment": {
+            "user": {"login": "Alice", "id": 101, "type": "User"},
+            "created_at": "2026-12-15T23:59:59Z",
+        },
+    }
+
+    await router.handle(
+        make_request({"X-GitHub-Event": "issue_comment"}, body), db
+    )
+
+    activity_date = await db.scalar(
+        select(ContributorActivityDay.activity_date).where(
+            ContributorActivityDay.user_id == 101
+        )
+    )
+    assert activity_date == date(2026, 12, 15)
+
+
+@pytest.mark.asyncio
+async def test_activity_webhook_edits_and_non_merge_pr_actions_use_event_actor_and_time(db):
+    router, _, _ = make_router(config=None)
+    common = {
+        "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+        "installation": {"id": 7},
+    }
+    payloads = [
+        (
+            "issue_comment",
+            {
+                "action": "edited",
+                "sender": {"login": "editor", "id": 201, "type": "User"},
+                "comment": {
+                    "user": {"login": "original-author", "id": 101, "type": "User"},
+                    "created_at": "2026-12-14T23:59:59Z",
+                    "updated_at": "2026-12-15T00:01:00Z",
+                },
+            },
+        ),
+        (
+            "pull_request",
+            {
+                "action": "synchronize",
+                "sender": {"login": "maintainer", "id": 202, "type": "User"},
+                "pull_request": {
+                    "merged": True,
+                    "merged_at": "2026-12-14T23:59:59Z",
+                    "updated_at": "2026-12-16T00:01:00Z",
+                },
+            },
+        ),
+    ]
+
+    for event, body in payloads:
+        await router.handle(
+            make_request({"X-GitHub-Event": event}, {**common, **body}), db
+        )
+
+    rows = (
+        await db.execute(
+            select(
+                ContributorActivityDay.user_id,
+                ContributorActivityDay.activity_date,
+            ).order_by(ContributorActivityDay.user_id)
+        )
+    ).all()
+    assert rows == [
+        (201, date(2026, 12, 15)),
+        (202, date(2026, 12, 16)),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_webhooks_record_all_activity_types_and_push_commit_authors(db):
+    router, gh, _ = make_router(config=None)
+    gh.get_user = AsyncMock(
+        side_effect=lambda login, installation_id: {
+            "login": login,
+            "id": {
+                "commit-author": 106,
+                "second-author": 108,
+            }[login],
+            "type": "User",
+        }
+    )
+    timestamp = "2026-12-15T23:59:59Z"
+    common = {
+        "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+        "installation": {"id": 7},
+    }
+    payloads = {
+        "issues": {
+            "sender": {"login": "user-101", "id": 101, "type": "User"},
+            "issue": {"updated_at": timestamp},
+        },
+        "issue_comment": {
+            "sender": {"login": "user-102", "id": 102, "type": "User"},
+            "comment": {
+                "user": {"login": "user-102", "id": 102, "type": "User"},
+                "created_at": timestamp,
+            },
+        },
+        "pull_request": {
+            "action": "opened",
+            "sender": {"login": "user-103", "id": 103, "type": "User"},
+            "pull_request": {"created_at": timestamp, "updated_at": timestamp},
+        },
+        "pull_request_review": {
+            "action": "submitted",
+            "sender": {"login": "user-104", "id": 104, "type": "User"},
+            "pull_request": {"number": 44},
+            "review": {
+                "user": {"login": "user-104", "id": 104, "type": "User"},
+                "submitted_at": timestamp,
+            },
+        },
+        "pull_request_review_comment": {
+            "sender": {"login": "user-105", "id": 105, "type": "User"},
+            "comment": {
+                "user": {"login": "user-105", "id": 105, "type": "User"},
+                "created_at": timestamp,
+            },
+        },
+        "push": {
+            "sender": {"login": "pusher", "id": 999, "type": "User"},
+            "commits": [
+                {
+                    "author": {"name": "Commit Author", "username": "commit-author"},
+                    "timestamp": "2026-12-15T23:59:59Z",
+                },
+                {
+                    "author": {"name": "Commit Author", "username": "commit-author"},
+                    "timestamp": "2026-12-16T00:01:00Z",
+                },
+                {
+                    "author": {"name": "Second Author", "username": "second-author"},
+                    "timestamp": "2026-12-16T00:01:00Z",
+                },
+            ],
+        },
+        "commit_comment": {
+            "sender": {"login": "user-107", "id": 107, "type": "User"},
+            "comment": {
+                "user": {"login": "user-107", "id": 107, "type": "User"},
+                "created_at": timestamp,
+            },
+        },
+    }
+
+    for event, body in payloads.items():
+        await router.handle(
+            make_request(
+                {"X-GitHub-Event": event},
+                {**common, **body},
+            ),
+            db,
+        )
+
+    activity_rows = (
+        await db.execute(
+            select(
+                ContributorActivityDay.user_id,
+                ContributorActivityDay.activity_date,
+            ).order_by(
+                ContributorActivityDay.user_id,
+                ContributorActivityDay.activity_date,
+            )
+        )
+    ).all()
+    assert activity_rows == [
+        (101, date(2026, 12, 15)),
+        (102, date(2026, 12, 15)),
+        (103, date(2026, 12, 15)),
+        (104, date(2026, 12, 15)),
+        (105, date(2026, 12, 15)),
+        (106, date(2026, 12, 15)),
+        (106, date(2026, 12, 16)),
+        (107, date(2026, 12, 15)),
+        (108, date(2026, 12, 16)),
+    ]
+    assert gh.get_user.await_count == 2
 
 
 @pytest.mark.asyncio

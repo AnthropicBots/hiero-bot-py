@@ -1,12 +1,12 @@
 """Seed contribution counters and UTC activity days one page at a time."""
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import case, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.models import Account, AccountRepo
-from app.github.client import GitHubClient
+from app.github.client import MAX_PAGES, GitHubClient
 from app.utils.logger import get_logger
 from app.workflows.counters import (
     contributor_id,
@@ -18,6 +18,8 @@ from app.workflows.counters import (
 log = get_logger("contributions.backfill")
 PULLS_PER_PAGE = 25
 REVIEWS_PER_PAGE = 100
+ACTIVITY_EVENTS_PER_PAGE = 100
+EVENTS_API_MAX_PAGES = 3
 
 
 async def backfill_contribution_counts(
@@ -29,7 +31,9 @@ async def backfill_contribution_counts(
                 AccountRepo.id,
                 Account.org_login,
                 AccountRepo.repo_name,
+                AccountRepo.created_at,
                 Account.github_installation_id,
+                Account.installed_at,
                 AccountRepo.contribution_backfill_page,
                 AccountRepo.activity_backfill_page,
             )
@@ -46,10 +50,16 @@ async def backfill_contribution_counts(
         repo_id,
         owner,
         repo,
+        repo_tracking_since,
         installation_id,
+        installed_at,
         contribution_page,
         activity_page,
     ) in targets:
+        activity_since = max(
+            _utc_datetime(installed_at),
+            _utc_datetime(repo_tracking_since),
+        )
         if contribution_page > 0:
             try:
                 await _backfill_page(
@@ -60,6 +70,7 @@ async def backfill_contribution_counts(
                     repo,
                     installation_id,
                     contribution_page,
+                    activity_since,
                 )
             except Exception:
                 log.exception(
@@ -79,6 +90,7 @@ async def backfill_contribution_counts(
                     repo,
                     installation_id,
                     activity_page,
+                    activity_since,
                 )
             except Exception:
                 log.exception(
@@ -87,6 +99,244 @@ async def backfill_contribution_counts(
                     repo,
                     activity_page,
                 )
+
+
+def _parse_utc_timestamp(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (AttributeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _utc_datetime(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+async def reconcile_recent_activity(
+    gh: GitHubClient,
+    sessions: async_sessionmaker[AsyncSession],
+    lookback_days: int = 7,
+) -> None:
+    """Reconcile supported repository activity, persisting progress between runs."""
+    if lookback_days < 1:
+        raise ValueError("lookback_days must be at least 1")
+
+    since = datetime.now(UTC) - timedelta(days=lookback_days)
+    async with sessions() as db:
+        targets = (
+            await db.execute(
+                select(
+                    Account.github_installation_id,
+                    Account.installed_at,
+                    AccountRepo.id,
+                    Account.org_login,
+                    AccountRepo.repo_name,
+                    AccountRepo.created_at,
+                    AccountRepo.activity_reconcile_source,
+                    AccountRepo.activity_reconcile_page,
+                    AccountRepo.activity_reconcile_since,
+                )
+                .join(AccountRepo, AccountRepo.account_id == Account.id)
+                .where(Account.suspended_at.is_(None))
+                .order_by(AccountRepo.id)
+            )
+        ).all()
+
+    for (
+        installation_id,
+        installed_at,
+        repo_id,
+        owner,
+        repo,
+        repo_tracking_since,
+        source,
+        page,
+        reconcile_since,
+    ) in targets:
+        try:
+            async with sessions() as db:
+                await _reconcile_repo_activity(
+                    gh,
+                    db,
+                    repo_id,
+                    owner,
+                    repo,
+                    installation_id,
+                    max(
+                        since,
+                        _utc_datetime(installed_at),
+                        _utc_datetime(repo_tracking_since),
+                    ),
+                    source,
+                    page,
+                    reconcile_since,
+                )
+        except Exception:
+            log.exception(
+                "Could not reconcile recent activity for %s/%s",
+                owner,
+                repo,
+            )
+
+
+async def _reconcile_repo_activity(
+    gh: GitHubClient,
+    db: AsyncSession,
+    repo_id: int,
+    owner: str,
+    repo: str,
+    installation_id: int,
+    since: datetime,
+    source: str | None,
+    page: int,
+    reconcile_since: datetime | None,
+) -> None:
+    if page <= 0 or source is None:
+        source = "events"
+        page = 1
+        reconcile_since = since
+        async with db.begin():
+            await db.execute(
+                update(AccountRepo)
+                .where(AccountRepo.id == repo_id)
+                .values(
+                    activity_reconcile_source=source,
+                    activity_reconcile_page=page,
+                    activity_reconcile_since=reconcile_since,
+                )
+            )
+    elif reconcile_since is not None:
+        since = reconcile_since
+
+    pages_read = 0
+    while pages_read < MAX_PAGES:
+        if source == "events":
+            path = f"/repos/{owner}/{repo}/events"
+            params: dict[str, int | str] = {
+                "per_page": ACTIVITY_EVENTS_PER_PAGE,
+                "page": page,
+            }
+        elif source == "commits":
+            path = f"/repos/{owner}/{repo}/commits"
+            params = {
+                "since": since.isoformat(),
+                "per_page": ACTIVITY_EVENTS_PER_PAGE,
+                "page": page,
+            }
+        else:
+            raise ValueError(f"Unknown activity reconciliation source: {source}")
+
+        items = await gh.get(path, installation_id, params=params)
+        if not isinstance(items, list):
+            raise TypeError(f"Unexpected activity page from {path}")
+        pages_read += 1
+
+        reached_boundary = False
+        event_api_limit_reached = False
+        async with db.begin():
+            if source == "events":
+                for event in items:
+                    occurred_at = _parse_utc_timestamp(event.get("created_at"))
+                    if occurred_at is None:
+                        continue
+                    if occurred_at < since:
+                        reached_boundary = True
+                        break
+                    event_type = event.get("type")
+                    if event_type == "PushEvent":
+                        continue
+                    if event_type not in {
+                        "IssuesEvent",
+                        "IssueCommentEvent",
+                        "PullRequestEvent",
+                        "PullRequestReviewEvent",
+                        "PullRequestReviewCommentEvent",
+                        "CommitCommentEvent",
+                    }:
+                        continue
+                    user_id = contributor_id(event.get("actor") or {})
+                    if user_id is not None:
+                        await record_activity_day(
+                            db, owner, repo, user_id, occurred_at
+                        )
+            else:
+                for commit in items:
+                    details = commit.get("commit") or {}
+                    timestamp = (
+                        (details.get("author") or {}).get("date")
+                        or (details.get("committer") or {}).get("date")
+                    )
+                    occurred_at = _parse_utc_timestamp(timestamp)
+                    if occurred_at is not None and occurred_at < since:
+                        reached_boundary = True
+                        break
+                    user_id = contributor_id(commit.get("author") or {})
+                    if user_id is not None and occurred_at is not None:
+                        await record_activity_day(
+                            db, owner, repo, user_id, occurred_at
+                        )
+
+            event_api_limit_reached = (
+                source == "events"
+                and page >= EVENTS_API_MAX_PAGES
+                and len(items) >= ACTIVITY_EVENTS_PER_PAGE
+                and not reached_boundary
+            )
+            stream_complete = (
+                not items
+                or reached_boundary
+                or len(items) < ACTIVITY_EVENTS_PER_PAGE
+            )
+            if event_api_limit_reached:
+                next_since = since
+            elif stream_complete and source == "events":
+                source, page = "commits", 1
+                next_since = since
+            elif stream_complete:
+                source, page, next_since = None, 0, None
+            else:
+                page += 1
+                next_since = since
+            await db.execute(
+                update(AccountRepo)
+                .where(AccountRepo.id == repo_id)
+                .values(
+                    activity_reconcile_source=source,
+                    activity_reconcile_page=page,
+                    activity_reconcile_since=next_since,
+                )
+            )
+
+        if event_api_limit_reached:
+            log.error(
+                "Recent activity reconciliation for %s/%s reached GitHub's "
+                "300-event history limit before the tracking boundary; "
+                "the event cursor remains at page %d and reconciliation is incomplete",
+                owner,
+                repo,
+                page,
+            )
+            return
+
+        if source is None:
+            return
+
+    log.warning(
+        "Recent activity reconciliation for %s/%s paused at %s page %d after "
+        "%d pages; the next run will resume from this cursor",
+        owner,
+        repo,
+        source,
+        page,
+        MAX_PAGES,
+    )
 
 
 async def _fetch_page(
@@ -168,6 +418,7 @@ async def _backfill_page(
     repo: str,
     installation_id: int,
     page: int,
+    installed_at: datetime,
 ) -> None:
     contributions = await _fetch_page(
         gh, owner, repo, installation_id, page
@@ -200,7 +451,13 @@ async def _backfill_page(
         for number, author_id, merged_at, reviewers in contributions:
             if author_id is not None and merged_at is not None:
                 await record_merge(
-                    db, owner, repo, number, author_id, merged_at
+                    db,
+                    owner,
+                    repo,
+                    number,
+                    author_id,
+                    merged_at,
+                    activity_since=installed_at,
                 )
 
             for reviewer_id, submitted_at in reviewers:
@@ -211,6 +468,7 @@ async def _backfill_page(
                     number,
                     reviewer_id,
                     submitted_at,
+                    activity_since=installed_at,
                 )
 
 
@@ -222,6 +480,7 @@ async def _backfill_activity_page(
     repo: str,
     installation_id: int,
     page: int,
+    installed_at: datetime,
 ) -> None:
     contributions = await _fetch_page(
         gh, owner, repo, installation_id, page
@@ -243,12 +502,17 @@ async def _backfill_activity_page(
             return
 
         for _, author_id, merged_at, reviewers in contributions:
-            if author_id is not None and merged_at is not None:
+            if (
+                author_id is not None
+                and merged_at is not None
+                and _utc_datetime(merged_at) >= _utc_datetime(installed_at)
+            ):
                 await record_activity_day(
                     db, owner, repo, author_id, merged_at
                 )
 
             for reviewer_id, submitted_at in reviewers:
-                await record_activity_day(
-                    db, owner, repo, reviewer_id, submitted_at
-                )
+                if _utc_datetime(submitted_at) >= _utc_datetime(installed_at):
+                    await record_activity_day(
+                        db, owner, repo, reviewer_id, submitted_at
+                    )
