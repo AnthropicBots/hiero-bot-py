@@ -65,7 +65,9 @@ def _activity_timestamp(value: str | None) -> datetime | None:
     return parsed.astimezone(UTC)
 
 
-def _activity_entries(event: str, payload: dict) -> list[tuple[dict, str | None]]:
+def _activity_entries(
+    event: str, payload: dict[str, Any]
+) -> list[tuple[dict, str | None]]:
     if event == "push":
         return [
             (commit.get("author") or {}, commit.get("timestamp"))
@@ -79,7 +81,8 @@ def _activity_entries(event: str, payload: dict) -> list[tuple[dict, str | None]
         pull_request = payload.get("pull_request") or {}
         timestamp = (
             pull_request.get("merged_at")
-            if pull_request.get("merged") is True
+            if payload.get("action") == "closed"
+            and pull_request.get("merged") is True
             else pull_request.get("updated_at") or pull_request.get("created_at")
         )
         return [(sender, timestamp)]
@@ -92,8 +95,13 @@ def _activity_entries(event: str, payload: dict) -> list[tuple[dict, str | None]
     }.get(event)
     if object_key:
         activity = payload.get(object_key) or {}
-        timestamp = activity.get("submitted_at") or activity.get("created_at")
-        return [(activity.get("user") or sender, timestamp)]
+        if event == "pull_request_review" and payload.get("action") == "submitted":
+            timestamp = activity.get("submitted_at") or activity.get("created_at")
+        elif payload.get("action") == "edited":
+            timestamp = activity.get("updated_at") or activity.get("created_at")
+        else:
+            timestamp = activity.get("created_at") or activity.get("updated_at")
+        return [(sender or activity.get("user") or {}, timestamp)]
     return []
 
 

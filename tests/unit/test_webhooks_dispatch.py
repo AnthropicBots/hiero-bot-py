@@ -217,6 +217,59 @@ async def test_delayed_activity_webhook_uses_event_day_not_delivery_day(db):
 
 
 @pytest.mark.asyncio
+async def test_activity_webhook_edits_and_non_merge_pr_actions_use_event_actor_and_time(db):
+    router, _, _ = make_router(config=None)
+    common = {
+        "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+        "installation": {"id": 7},
+    }
+    payloads = [
+        (
+            "issue_comment",
+            {
+                "action": "edited",
+                "sender": {"login": "editor", "id": 201, "type": "User"},
+                "comment": {
+                    "user": {"login": "original-author", "id": 101, "type": "User"},
+                    "created_at": "2026-12-14T23:59:59Z",
+                    "updated_at": "2026-12-15T00:01:00Z",
+                },
+            },
+        ),
+        (
+            "pull_request",
+            {
+                "action": "synchronize",
+                "sender": {"login": "maintainer", "id": 202, "type": "User"},
+                "pull_request": {
+                    "merged": True,
+                    "merged_at": "2026-12-14T23:59:59Z",
+                    "updated_at": "2026-12-16T00:01:00Z",
+                },
+            },
+        ),
+    ]
+
+    for event, body in payloads:
+        await router.handle(
+            make_request({"X-GitHub-Event": event}, {**common, **body}), db
+        )
+
+    rows = (
+        await db.execute(
+            select(
+                ContributorActivityDay.user_id,
+                ContributorActivityDay.activity_date,
+            ).order_by(ContributorActivityDay.user_id)
+        )
+    ).all()
+    assert rows == [
+        (201, date(2026, 12, 15)),
+        (202, date(2026, 12, 16)),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_webhooks_record_all_activity_types_and_push_commit_authors(db):
     router, gh, _ = make_router(config=None)
     gh.get_user = AsyncMock(

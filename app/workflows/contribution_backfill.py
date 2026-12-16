@@ -19,6 +19,7 @@ log = get_logger("contributions.backfill")
 PULLS_PER_PAGE = 25
 REVIEWS_PER_PAGE = 100
 ACTIVITY_EVENTS_PER_PAGE = 100
+EVENTS_API_MAX_PAGES = 3
 
 
 async def backfill_contribution_counts(
@@ -30,6 +31,7 @@ async def backfill_contribution_counts(
                 AccountRepo.id,
                 Account.org_login,
                 AccountRepo.repo_name,
+                AccountRepo.created_at,
                 Account.github_installation_id,
                 Account.installed_at,
                 AccountRepo.contribution_backfill_page,
@@ -48,11 +50,16 @@ async def backfill_contribution_counts(
         repo_id,
         owner,
         repo,
+        repo_tracking_since,
         installation_id,
         installed_at,
         contribution_page,
         activity_page,
     ) in targets:
+        activity_since = max(
+            _utc_datetime(installed_at),
+            _utc_datetime(repo_tracking_since),
+        )
         if contribution_page > 0:
             try:
                 await _backfill_page(
@@ -63,7 +70,7 @@ async def backfill_contribution_counts(
                     repo,
                     installation_id,
                     contribution_page,
-                    installed_at,
+                    activity_since,
                 )
             except Exception:
                 log.exception(
@@ -83,7 +90,7 @@ async def backfill_contribution_counts(
                     repo,
                     installation_id,
                     activity_page,
-                    installed_at,
+                    activity_since,
                 )
             except Exception:
                 log.exception(
@@ -131,6 +138,7 @@ async def reconcile_recent_activity(
                     AccountRepo.id,
                     Account.org_login,
                     AccountRepo.repo_name,
+                    AccountRepo.created_at,
                     AccountRepo.activity_reconcile_source,
                     AccountRepo.activity_reconcile_page,
                     AccountRepo.activity_reconcile_since,
@@ -147,6 +155,7 @@ async def reconcile_recent_activity(
         repo_id,
         owner,
         repo,
+        repo_tracking_since,
         source,
         page,
         reconcile_since,
@@ -160,7 +169,11 @@ async def reconcile_recent_activity(
                     owner,
                     repo,
                     installation_id,
-                    max(since, installed_at),
+                    max(
+                        since,
+                        _utc_datetime(installed_at),
+                        _utc_datetime(repo_tracking_since),
+                    ),
                     source,
                     page,
                     reconcile_since,
@@ -226,6 +239,7 @@ async def _reconcile_repo_activity(
         pages_read += 1
 
         reached_boundary = False
+        event_api_limit_reached = False
         async with db.begin():
             if source == "events":
                 for event in items:
@@ -269,12 +283,20 @@ async def _reconcile_repo_activity(
                             db, owner, repo, user_id, occurred_at
                         )
 
+            event_api_limit_reached = (
+                source == "events"
+                and page >= EVENTS_API_MAX_PAGES
+                and len(items) >= ACTIVITY_EVENTS_PER_PAGE
+                and not reached_boundary
+            )
             stream_complete = (
                 not items
                 or reached_boundary
                 or len(items) < ACTIVITY_EVENTS_PER_PAGE
             )
-            if stream_complete and source == "events":
+            if event_api_limit_reached:
+                next_since = since
+            elif stream_complete and source == "events":
                 source, page = "commits", 1
                 next_since = since
             elif stream_complete:
@@ -291,6 +313,17 @@ async def _reconcile_repo_activity(
                     activity_reconcile_since=next_since,
                 )
             )
+
+        if event_api_limit_reached:
+            log.error(
+                "Recent activity reconciliation for %s/%s reached GitHub's "
+                "300-event history limit before the tracking boundary; "
+                "the event cursor remains at page %d and reconciliation is incomplete",
+                owner,
+                repo,
+                page,
+            )
+            return
 
         if source is None:
             return

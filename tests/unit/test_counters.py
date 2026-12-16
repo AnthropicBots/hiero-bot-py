@@ -132,7 +132,13 @@ async def test_backfill_retries_failed_page_and_resumes_without_duplicates(db, m
     )
     db.add(account)
     await db.flush()
-    db.add(AccountRepo(account_id=account.id, repo_name="Repo"))
+    db.add(
+        AccountRepo(
+            account_id=account.id,
+            repo_name="Repo",
+            created_at=datetime(2025, 12, 30, tzinfo=UTC),
+        )
+    )
     await db.commit()
 
     class GitHubHistory:
@@ -220,6 +226,7 @@ async def test_activity_backfill_runs_when_contribution_backfill_is_complete(db)
         AccountRepo(
             account_id=account.id,
             repo_name="Repo",
+            created_at=datetime(2026, 1, 1, tzinfo=UTC),
             contribution_backfill_page=0,
             activity_backfill_page=1,
         )
@@ -291,7 +298,13 @@ async def test_recent_activity_reconciliation_fills_gaps_idempotently(db):
     )
     db.add(account)
     await db.flush()
-    db.add(AccountRepo(account_id=account.id, repo_name="Repo"))
+    db.add(
+        AccountRepo(
+            account_id=account.id,
+            repo_name="Repo",
+            created_at=datetime.now(UTC) - timedelta(days=7),
+        )
+    )
     await db.commit()
 
     now = datetime.now(UTC)
@@ -435,6 +448,106 @@ async def test_reconciliation_resumes_after_page_cap_without_losing_activity(
 
 
 @pytest.mark.asyncio
+async def test_reconciliation_keeps_cursor_when_repository_events_api_is_capped(
+    db, monkeypatch
+):
+    monkeypatch.setattr(contribution_backfill, "MAX_PAGES", 10)
+    monkeypatch.setattr(contribution_backfill, "ACTIVITY_EVENTS_PER_PAGE", 1)
+    monkeypatch.setattr(contribution_backfill, "EVENTS_API_MAX_PAGES", 2)
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+    account = Account(
+        github_installation_id=17,
+        github_account_id=23,
+        org_login="Org",
+        account_type="Organization",
+    )
+    db.add(account)
+    await db.flush()
+    db.add(AccountRepo(account_id=account.id, repo_name="Repo"))
+    await db.commit()
+    now = datetime.now(UTC)
+
+    class GitHubHistory:
+        def __init__(self):
+            self.event_pages = []
+
+        async def get(self, path, installation_id, *, params=None):
+            if path == "/repos/Org/Repo/events":
+                self.event_pages.append(params["page"])
+                return [{
+                    "type": "IssuesEvent",
+                    "created_at": now.isoformat(),
+                    "actor": {
+                        "login": "active-user",
+                        "id": 301,
+                        "type": "User",
+                    },
+                }]
+            raise AssertionError("capped event history must not be marked complete")
+
+    github = GitHubHistory()
+    for _ in range(2):
+        await contribution_backfill.reconcile_recent_activity(github, sessions)
+
+    async with sessions() as check:
+        repo = await check.scalar(select(AccountRepo))
+        assert repo.activity_reconcile_source == "events"
+        assert repo.activity_reconcile_page == 2
+        assert await check.scalar(
+            select(ContributorActivityDay.user_id)
+        ) == 301
+    assert github.event_pages == [1, 2, 2]
+
+
+@pytest.mark.asyncio
+async def test_recent_reconciliation_starts_when_repository_is_added(db):
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+    repo_added_at = datetime.now(UTC) - timedelta(days=1)
+    account = Account(
+        github_installation_id=17,
+        github_account_id=23,
+        org_login="Org",
+        account_type="Organization",
+        installed_at=repo_added_at - timedelta(days=30),
+    )
+    db.add(account)
+    await db.flush()
+    db.add(
+        AccountRepo(
+            account_id=account.id,
+            repo_name="Repo",
+            created_at=repo_added_at,
+        )
+    )
+    await db.commit()
+    old_event_at = repo_added_at - timedelta(minutes=1)
+
+    class GitHubHistory:
+        async def get(self, path, installation_id, *, params=None):
+            if path == "/repos/Org/Repo/events":
+                return [{
+                    "type": "IssuesEvent",
+                    "created_at": old_event_at.isoformat(),
+                    "actor": {
+                        "login": "pre-install-user",
+                        "id": 401,
+                        "type": "User",
+                    },
+                }]
+            assert path == "/repos/Org/Repo/commits"
+            assert params["since"] == repo_added_at.isoformat()
+            return []
+
+    await contribution_backfill.reconcile_recent_activity(
+        GitHubHistory(), sessions
+    )
+    async with sessions() as check:
+        assert await check.scalar(
+            select(ContributorActivityDay.user_id)
+        ) is None
+
+
+@pytest.mark.asyncio
 async def test_activity_backfill_does_not_credit_before_installation(db):
     sessions = async_sessionmaker(db.bind, expire_on_commit=False)
     installed_at = datetime(2026, 1, 2, tzinfo=UTC)
@@ -451,6 +564,65 @@ async def test_activity_backfill_does_not_credit_before_installation(db):
         AccountRepo(
             account_id=account.id,
             repo_name="Repo",
+            created_at=datetime(2026, 1, 1, tzinfo=UTC),
+            contribution_backfill_page=0,
+            activity_backfill_page=1,
+        )
+    )
+    await db.commit()
+
+    class GitHubHistory:
+        async def get(self, path, installation_id, *, params=None):
+            if path == "/repos/Org/Repo/pulls":
+                return [{
+                    "number": 7,
+                    "state": "closed",
+                    "merged_at": "2026-01-01T12:00:00Z",
+                    "user": {"login": "Alice", "id": 101},
+                }]
+            return [
+                {
+                    "user": {"login": "Bob", "id": 102},
+                    "submitted_at": "2026-01-01T23:59:59Z",
+                },
+                {
+                    "user": {"login": "Carol", "id": 103},
+                    "submitted_at": "2026-01-02T00:00:00Z",
+                },
+            ]
+
+    await contribution_backfill.backfill_contribution_counts(
+        GitHubHistory(), sessions
+    )
+    async with sessions() as check:
+        rows = (
+            await check.execute(
+                select(
+                    ContributorActivityDay.user_id,
+                    ContributorActivityDay.activity_date,
+                ).order_by(ContributorActivityDay.user_id)
+            )
+        ).all()
+    assert rows == [(103, date(2026, 1, 2))]
+
+
+@pytest.mark.asyncio
+async def test_activity_backfill_respects_repository_tracking_start(db):
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+    account = Account(
+        github_installation_id=17,
+        github_account_id=23,
+        org_login="Org",
+        account_type="Organization",
+        installed_at=datetime(2025, 12, 31, tzinfo=UTC),
+    )
+    db.add(account)
+    await db.flush()
+    db.add(
+        AccountRepo(
+            account_id=account.id,
+            repo_name="Repo",
+            created_at=datetime(2026, 1, 2, tzinfo=UTC),
             contribution_backfill_page=0,
             activity_backfill_page=1,
         )
