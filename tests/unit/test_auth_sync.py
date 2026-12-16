@@ -1,13 +1,10 @@
 # tests/unit/test_auth_sync.py
-#
-# Issue #97 — app/auth/sync.py had no tests at all: the GitHub API sync path
-# that decides which organizations a logged-in user can see in the dashboard
-# was completely uncovered.
 
 import itertools
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from sqlalchemy import select
 
@@ -587,3 +584,109 @@ async def test_installation_missing_from_db_is_created_during_sync(db):
         )
     ).scalar_one()
     assert au.authorized is True
+
+
+@pytest.mark.asyncio
+async def test_missing_installation_uses_open_client_and_paginates_repositories(db):
+    """Repository requests use the live client and fetch every repository page."""
+    from app.db.models import AccountRepo
+
+    user = User(github_user_id=1001, github_login="pagination-user")
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+
+    db.add(
+        UserOAuthToken(
+            user_id=user.id,
+            encrypted_access_token=encrypt_token("gho_pagination"),
+        )
+    )
+    await db.commit()
+
+    requests = []
+    real_async_client = httpx.AsyncClient
+
+    async def handler(request):
+        requests.append(request)
+
+        if request.url.path == "/user/installations":
+            return httpx.Response(
+                200,
+                json={
+                    "installations": [
+                        {
+                            "id": 98765,
+                            "account": {
+                                "id": 98766,
+                                "login": "pagination-org",
+                                "type": "Organization",
+                            },
+                        }
+                    ]
+                },
+            )
+
+        if request.url.path.endswith("/repositories"):
+            page = int(request.url.params["page"])
+
+            if page == 1:
+                repositories = [
+                    {"name": f"repo-{index:03}"}
+                    for index in range(100)
+                ]
+            elif page == 2:
+                repositories = [{"name": "repo-100"}]
+            else:
+                repositories = []
+
+            return httpx.Response(
+                200,
+                json={"repositories": repositories},
+            )
+
+        return httpx.Response(404)
+
+    client = real_async_client(transport=httpx.MockTransport(handler))
+
+    clear_sync_cache()
+    with patch("app.auth.sync.httpx.AsyncClient", return_value=client):
+        result = await get_user_authorized_accounts(user, db)
+
+    assert client.is_closed is True
+
+    repository_requests = [
+        request for request in requests
+        if request.url.path.endswith("/repositories")
+    ]
+    assert [request.url.params["page"] for request in repository_requests] == [
+        "1",
+        "2",
+    ]
+    assert all(
+        request.url.params["per_page"] == "100"
+        for request in repository_requests
+    )
+
+    assert len(result) == 1
+    assert result[0]["github_installation_id"] == 98765
+    assert len(result[0]["repos"]) == 101
+    assert set(result[0]["repos"]) == {
+        f"repo-{index:03}" for index in range(100)
+    } | {"repo-100"}
+
+    account = (
+        await db.execute(
+            select(Account).where(Account.github_installation_id == 98765)
+        )
+    ).scalar_one()
+
+    repo_names = (
+        await db.execute(
+            select(AccountRepo.repo_name).where(
+                AccountRepo.account_id == account.id
+            )
+        )
+    ).scalars().all()
+
+    assert len(repo_names) == 101

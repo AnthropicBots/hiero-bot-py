@@ -927,6 +927,7 @@ const API = '/api/v1';
 let scoreDistChart, signalsChart;
 let refreshTimer = null;
 let userAccounts = [];
+let accountsLoadFailed = false;
 
 function owner() { return document.getElementById('ownerInput').value; }
 function repo() { return document.getElementById('repoInput').value; }
@@ -997,37 +998,53 @@ function switchTab(tabId, btn) {
 
 async function loadStats() {
   const o = owner(), r = repo();
-  let stats = null, healthStats = null;
-  
-  if (o && r) {
-    [stats, healthStats] = await Promise.all([
-      api(`/repos/stats?owner=${o}&repo=${r}`),
-      api(`/pr-health/stats?owner=${o}&repo=${r}`),
-    ]);
+
+  if (!o || !r) {
+    document.getElementById('staleMarked').textContent = '—';
+    document.getElementById('autoUnassigned').textContent = '—';
+    document.getElementById('totalPRs').textContent = '—';
+    document.getElementById('avgScore').textContent = '—';
+    return true;
   }
 
-  document.getElementById('staleMarked').textContent = stats ? stats.total_stale_marked : '—';
-  document.getElementById('autoUnassigned').textContent = stats ? (stats.total_auto_unassigned + stats.total_stale_closed) : '—';
-  document.getElementById('totalPRs').textContent = stats ? stats.total_prs_scored : '—';
-  document.getElementById('avgScore').textContent = (healthStats && typeof healthStats.avg_score === 'number' && healthStats.avg_score > 0) ? healthStats.avg_score.toFixed(0) : '—';
+  const [stats, healthStats] = await Promise.all([
+    api(`/repos/stats${qs({owner: o, repo: r})}`),
+    api(`/pr-health/stats${qs({owner: o, repo: r})}`)
+  ]);
+
+  document.getElementById('staleMarked').textContent =
+    stats ? stats.total_stale_marked : '—';
+  document.getElementById('autoUnassigned').textContent =
+    stats ? stats.total_auto_unassigned + stats.total_stale_closed : '—';
+  document.getElementById('totalPRs').textContent =
+    stats ? stats.total_prs_scored : '—';
+  document.getElementById('avgScore').textContent =
+    healthStats && typeof healthStats.avg_score === 'number' && healthStats.avg_score > 0
+      ? healthStats.avg_score.toFixed(0)
+      : '—';
+
+  return stats !== null && healthStats !== null;
 }
 
 async function loadPRHealth() {
   const tbody = document.getElementById('prHealthTable');
   const o = owner(), r = repo();
+
   if (!o || !r) {
     tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:32px; color:var(--text-muted);">Select an organization and repository to view PR health</td></tr>';
-    return;
+    return true;
   }
 
   const rows = await api(`/pr-health${qs({owner: o, repo: r, limit: 50})}`);
+
   if (rows === null) {
     tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:32px; color:var(--text-muted);">Could not load PR health data</td></tr>';
-    return;
+    return false;
   }
+
   if (!rows.length) {
     tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:32px; color:var(--text-muted);">No pull requests found</td></tr>';
-    return;
+    return true;
   }
 
   tbody.innerHTML = rows.map(r => `
@@ -1043,12 +1060,35 @@ async function loadPRHealth() {
       <td style="color:var(--text-muted)">${relativeTime(r.created_at)}</td>
     </tr>
   `).join('');
+
+  return true;
 }
 
 async function loadCharts() {
   const o = owner(), r = repo();
-  const rows = (o && r) ? (await api(`/pr-health${qs({owner: o, repo: r, limit: 100})}`)) : null;
-  const list = rows || [];
+
+  if (!o || !r) {
+    if (scoreDistChart) {
+      scoreDistChart.destroy();
+      scoreDistChart = null;
+    }
+
+    if (signalsChart) {
+      signalsChart.destroy();
+      signalsChart = null;
+    }
+
+    return true;
+  }
+
+  const rows = await api(`/pr-health${qs({owner: o, repo: r, limit: 100})}`);
+
+  if (rows === null) {
+    console.error('Could not load PR health data for charts.');
+    return false;
+  }
+
+  const list = rows;
 
   const buckets = {'<60': 0, '60-75': 0, '75-90': 0, '90-100': 0};
   list.forEach(r => {
@@ -1132,24 +1172,29 @@ async function loadCharts() {
       }
     }
   });
+
+  return true;
 }
 
 async function loadAudit() {
   const tbody = document.getElementById('auditTable');
   const o = owner(), r = repo();
+
   if (!o || !r) {
     tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:32px; color:var(--text-muted);">Select an organization and repository to view audit logs</td></tr>';
-    return;
+    return true;
   }
 
   const rows = await api(`/audit${qs({owner: o, repo: r, limit: 30})}`);
+
   if (rows === null) {
     tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:32px; color:var(--text-muted);">Could not load audit log</td></tr>';
-    return;
+    return false;
   }
+
   if (!rows.length) {
     tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:32px; color:var(--text-muted);">No audit events found</td></tr>';
-    return;
+    return true;
   }
 
   tbody.innerHTML = rows.map(r => `
@@ -1161,24 +1206,29 @@ async function loadAudit() {
       <td style="color:var(--text-secondary)">${esc(r.reason)}</td>
     </tr>
   `).join('');
+
+  return true;
 }
 
 async function loadProgression() {
   const tbody = document.getElementById('progressTable');
   const o = owner(), r = repo();
+
   if (!o || !r) {
     tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:32px; color:var(--text-muted);">Select an organization and repository to view contributor progression</td></tr>';
-    return;
+    return true;
   }
 
   const rows = await api(`/contributors${qs({owner: o, repo: r, limit: 30})}`);
+
   if (rows === null) {
     tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:32px; color:var(--text-muted);">Could not load contributor progression data</td></tr>';
-    return;
+    return false;
   }
+
   if (!rows.length) {
     tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:32px; color:var(--text-muted);">No contributor progression recorded</td></tr>';
-    return;
+    return true;
   }
 
   tbody.innerHTML = rows.map(r => `
@@ -1192,24 +1242,29 @@ async function loadProgression() {
       <td style="color:var(--text-muted)">${relativeTime(r.recorded_at)}</td>
     </tr>
   `).join('');
+
+  return true;
 }
 
 async function loadStale() {
   const tbody = document.getElementById('staleTable');
   const o = owner(), r = repo();
+
   if (!o || !r) {
     tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:32px; color:var(--text-muted);">Select an organization and repository to view stale issues</td></tr>';
-    return;
+    return true;
   }
 
   const rows = await api(`/stale-log${qs({owner: o, repo: r, limit: 30})}`);
+
   if (rows === null) {
     tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:32px; color:var(--text-muted);">Could not load stale issue log</td></tr>';
-    return;
+    return false;
   }
+
   if (!rows.length) {
     tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:32px; color:var(--text-muted);">No stale issues logged</td></tr>';
-    return;
+    return true;
   }
 
   tbody.innerHTML = rows.map(r => `
@@ -1221,6 +1276,8 @@ async function loadStale() {
       <td class="mono">${r.days_inactive} days</td>
     </tr>
   `).join('');
+
+  return true;
 }
 
 function filterTables() {
@@ -1260,43 +1317,63 @@ function actionPill(action) {
   return `<span class="pill pill-neutral">${esc(action)}</span>`;
 }
 
-async function populateRepoDropdowns() {
+async function populateRepoDropdowns(loadDashboard = true, notifyFailure = true) {
   const accounts = await api('/me/accounts');
   const oSel = document.getElementById('ownerInput');
   const rSel = document.getElementById('repoInput');
+
   oSel.innerHTML = '';
   rSel.innerHTML = '';
 
-  if (accounts && accounts.length) {
-    userAccounts = accounts;
+  accountsLoadFailed = accounts === null;
+
+  if (accountsLoadFailed) {
+    userAccounts = [];
+    oSel.innerHTML = '<option value="">Could not load organizations</option>';
+    rSel.innerHTML = '<option value="">Repositories unavailable</option>';
+
+    if (notifyFailure) {
+      showToast('Could not load organizations. Please refresh.', '⚠');
+    }
+
+    onOwnerChange(loadDashboard);
+    return false;
+  }
+
+  userAccounts = accounts;
+
+  if (accounts.length) {
     accounts.forEach((acc) => {
       oSel.innerHTML += `<option value="${esc(acc.org_login)}">${esc(acc.org_login)}</option>`;
     });
-    onOwnerChange();
   } else {
-    oSel.innerHTML = `<option value="">No organizations available</option>`;
-    rSel.innerHTML = `<option value="">No repositories available</option>`;
-    onOwnerChange();
+    oSel.innerHTML = '<option value="">No organizations available</option>';
+    rSel.innerHTML = '<option value="">No repositories available</option>';
   }
+
+  onOwnerChange(loadDashboard);
+  return true;
 }
 
-function onOwnerChange() {
+function onOwnerChange(loadDashboard = true) {
   const selectedOrg = document.getElementById('ownerInput').value;
   const rSel = document.getElementById('repoInput');
   rSel.innerHTML = '';
 
   const account = userAccounts.find(a => a.org_login === selectedOrg);
+
   if (account && account.repos && account.repos.length) {
     account.repos.forEach(repoName => {
       rSel.innerHTML += `<option value="${esc(repoName)}">${esc(repoName)}</option>`;
     });
   } else if (selectedOrg) {
-    rSel.innerHTML = `<option value="">All Repositories</option>`;
+    rSel.innerHTML = '<option value="">All Repositories</option>';
   } else {
-    rSel.innerHTML = `<option value="">No repositories available</option>`;
+    rSel.innerHTML = '<option value="">No repositories available</option>';
   }
 
   const upsellBanner = document.getElementById('premiumUpsellBanner');
+
   if (upsellBanner) {
     if (account && account.plan_tier === 'free') {
       upsellBanner.style.display = 'flex';
@@ -1304,21 +1381,44 @@ function onOwnerChange() {
       upsellBanner.style.display = 'none';
     }
   }
-  loadAll();
+
+  if (loadDashboard) {
+    loadAll();
+  }
 }
 
 async function loadAll(manual = false) {
-  await Promise.all([loadStats(), loadPRHealth(), loadCharts(), loadAudit(), loadProgression(), loadStale()]);
-  document.getElementById('lastUpdated').textContent = 'Updated ' + relativeTime(new Date().toISOString());
-  if (manual) showToast('Dashboard metrics refreshed', '🔄');
-}
+  let accountsLoaded = !accountsLoadFailed;
 
-function updateRefreshTimer() {
-  if (refreshTimer) clearInterval(refreshTimer);
-  const interval = parseInt(document.getElementById('refreshInterval').value);
-  if (interval > 0) {
-    refreshTimer = setInterval(loadAll, interval);
+  if (accountsLoadFailed) {
+    accountsLoaded = await populateRepoDropdowns(false, manual);
   }
+
+  const results = await Promise.all([
+    loadStats(),
+    loadPRHealth(),
+    loadCharts(),
+    loadAudit(),
+    loadProgression(),
+    loadStale()
+  ]);
+
+  const refreshSucceeded = accountsLoaded && results.every(result => result === true);
+
+  if (refreshSucceeded) {
+    document.getElementById('lastUpdated').textContent =
+      'Updated ' + relativeTime(new Date().toISOString());
+  }
+
+  if (manual) {
+    if (refreshSucceeded) {
+      showToast('Dashboard metrics refreshed', '🔄');
+    } else {
+      showToast('Some dashboard data could not be refreshed.', '⚠');
+    }
+  }
+
+  return refreshSucceeded;
 }
 
 function initEventListeners() {
@@ -1353,7 +1453,7 @@ function initEventListeners() {
 
 (async () => {
   initEventListeners();
-  await populateRepoDropdowns();
+  await populateRepoDropdowns(false);
   await loadAll();
   updateRefreshTimer();
 })();
