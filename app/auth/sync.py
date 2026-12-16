@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 import httpx
@@ -27,6 +28,7 @@ INSTALLATIONS_PER_PAGE = 100
 MAX_INSTALLATION_PAGES = 10
 REPOSITORIES_PER_PAGE = 100
 MAX_REPOSITORY_PAGES = 100
+MAX_CONCURRENT_REPOSITORY_FETCHES = 5
 
 
 def _prune_expired_cache(now: float) -> None:
@@ -187,8 +189,6 @@ async def get_user_authorized_accounts(
         try:
             token = decrypt_token(user_token.encrypted_access_token)
             if token:
-                pending_installations: dict[int, dict] = {}
-                pending_repositories: dict[int, list[str]] = {}
 
                 async with httpx.AsyncClient() as client:
                     inst_map, complete = await _fetch_installations(client, token)
@@ -199,15 +199,68 @@ async def get_user_authorized_accounts(
                             Account.github_installation_id.in_(inst_ids)
                         )
                         acc_res = await db.execute(acc_stmt)
-                        existing_inst_ids = {
-                            acc.github_installation_id
-                            for acc in acc_res.scalars().all()
+                        existing_accounts = list(acc_res.scalars().all())
+
+                        existing_by_installation = {
+                            acc.github_installation_id: acc
+                            for acc in existing_accounts
                         }
+                        existing_inst_ids = set(existing_by_installation)
 
-                        missing_inst_ids = inst_ids - existing_inst_ids
+                        # Existing accounts without repository rows also need
+                        # a retry. This recovers installations created by an
+                        # earlier sync whose repository fetch failed.
+                        existing_account_ids = [
+                            acc.id for acc in existing_accounts
+                        ]
+                        accounts_with_repositories = set()
 
-                        for missing_id in sorted(missing_inst_ids):
-                            inst_payload = inst_map.get(missing_id, {})
+                        if existing_account_ids:
+                            repo_account_stmt = select(
+                                AccountRepo.account_id
+                            ).where(
+                                AccountRepo.account_id.in_(existing_account_ids)
+                            ).distinct()
+                            repo_account_res = await db.execute(
+                                repo_account_stmt
+                            )
+                            accounts_with_repositories = set(
+                                repo_account_res.scalars().all()
+                            )
+
+                        retry_inst_ids = {
+                            acc.github_installation_id
+                            for acc in existing_accounts
+                            if acc.id not in accounts_with_repositories
+                        }
+                        candidate_ids = (
+                            (inst_ids - existing_inst_ids) | retry_inst_ids
+                        )
+
+                        semaphore = asyncio.Semaphore(
+                            MAX_CONCURRENT_REPOSITORY_FETCHES
+                        )
+
+                        async def fetch_repositories(installation_id):
+                            async with semaphore:
+                                try:
+                                    return await _fetch_installation_repositories(
+                                        client,
+                                        token,
+                                        installation_id,
+                                    )
+                                except Exception as err:
+                                    log.warning(
+                                        "Failed fetching repositories for "
+                                        "installation %s: %s",
+                                        installation_id,
+                                        err,
+                                    )
+                                    return [], False
+
+                        candidates = []
+                        for installation_id in sorted(candidate_ids):
+                            inst_payload = inst_map.get(installation_id, {})
                             account_data = inst_payload.get("account")
 
                             if (
@@ -216,34 +269,45 @@ async def get_user_authorized_accounts(
                             ):
                                 continue
 
-                            pending_installations[missing_id] = {
-                                "github_account_id": (
-                                    account_data.get("id")
-                                    if isinstance(account_data.get("id"), int)
-                                    else None
-                                ),
-                                "org_login": account_data["login"],
-                                "account_type": (
-                                    account_data.get("type") or "Organization"
-                                ),
-                            }
+                            candidates.append(
+                                (
+                                    installation_id,
+                                    {
+                                        "github_account_id": (
+                                            account_data.get("id")
+                                            if isinstance(account_data.get("id"), int)
+                                            else None
+                                        ),
+                                        "org_login": account_data["login"],
+                                        "account_type": (
+                                            account_data.get("type")
+                                            or "Organization"
+                                        ),
+                                    },
+                                )
+                            )
 
-                            try:
-                                repo_names, repos_complete = (
-                                    await _fetch_installation_repositories(
-                                        client,
-                                        token,
-                                        missing_id,
-                                    )
-                                )
-                                if repos_complete:
-                                    pending_repositories[missing_id] = repo_names
-                            except Exception as err:
-                                log.warning(
-                                    "Failed fetching repositories for installation %s: %s",
-                                    missing_id,
-                                    err,
-                                )
+                        fetch_results = await asyncio.gather(
+                            *(
+                                fetch_repositories(installation_id)
+                                for installation_id, _ in candidates
+                            )
+                        )
+
+                        pending_installations = {}
+                        pending_repositories = {}
+
+                        for (
+                            installation_id,
+                            account_data,
+                        ), (repo_names, repos_complete) in zip(
+                            candidates, fetch_results
+                        ):
+                            if not repos_complete:
+                                continue
+
+                            pending_installations[installation_id] = account_data
+                            pending_repositories[installation_id] = repo_names
 
                 # Load existing links once, for both authorization and revocation.
                 links_stmt = (
@@ -259,55 +323,61 @@ async def get_user_authorized_accounts(
                 if inst_ids:
                     dialect = db.get_bind().dialect.name
 
-                    # Upsert missing installations. A concurrent sync may have
-                    # inserted the same installation after our initial lookup.
-                    for missing_id, account_data in pending_installations.items():
-                        account_stmt = (
-                            _installation_insert(Account, dialect)
-                            .values(
-                                github_installation_id=missing_id,
-                                github_account_id=account_data["github_account_id"],
-                                org_login=account_data["org_login"],
-                                account_type=account_data["account_type"],
-                                plan_tier="free",
-                                suspended_at=None,
-                            )
-                            .on_conflict_do_update(
-                                index_elements=[Account.github_installation_id],
-                                set_={
-                                    "github_account_id": account_data["github_account_id"],
-                                    "org_login": account_data["org_login"],
-                                    "account_type": account_data["account_type"],
-                                },
-                            )
+                    # Only create new accounts after a complete repository
+                    # fetch. A successful empty repository list is complete.
+                    account_values = [
+                        {
+                            "github_installation_id": installation_id,
+                            "github_account_id": account_data["github_account_id"],
+                            "org_login": account_data["org_login"],
+                            "account_type": account_data["account_type"],
+                            "plan_tier": "free",
+                            "suspended_at": None,
+                        }
+                        for installation_id, account_data
+                        in pending_installations.items()
+                        if installation_id not in existing_inst_ids
+                    ]
+
+                    if account_values:
+                        account_insert = _installation_insert(Account, dialect)
+                        account_stmt = account_insert.values(account_values)
+                        account_stmt = account_stmt.on_conflict_do_update(
+                            index_elements=[Account.github_installation_id],
+                            set_={
+                                "github_account_id": (
+                                    account_insert.excluded.github_account_id
+                                ),
+                                "org_login": account_insert.excluded.org_login,
+                                "account_type": (
+                                    account_insert.excluded.account_type
+                                ),
+                            },
                         )
                         await db.execute(account_stmt)
 
-                    # Re-query after upserts so this session has the actual
-                    # account IDs, including accounts created by concurrent syncs.
+                    # Re-query to obtain IDs, including accounts created by
+                    # concurrent syncs.
                     acc_stmt = select(Account).where(
                         Account.github_installation_id.in_(inst_ids)
                     )
                     acc_res = await db.execute(acc_stmt)
                     accounts = list(acc_res.scalars().all())
 
-                    # Insert repositories only after a complete fetch. The
-                    # unique constraint makes repeated syncs safe.
-                    for acc in accounts:
-                        repo_names = pending_repositories.get(
+                    # Batch repository inserts. Empty inventories are valid:
+                    # the account can still be created and authorized.
+                    repo_values = [
+                        {
+                            "account_id": acc.id,
+                            "repo_name": repo_name,
+                        }
+                        for acc in accounts
+                        for repo_name in pending_repositories.get(
                             acc.github_installation_id, []
                         )
-                        if not repo_names:
-                            continue
+                    ]
 
-                        repo_values = [
-                            {
-                                "account_id": acc.id,
-                                "repo_name": repo_name,
-                            }
-                            for repo_name in repo_names
-                        ]
-
+                    if repo_values:
                         repo_stmt = (
                             _installation_insert(AccountRepo, dialect)
                             .values(repo_values)
@@ -343,6 +413,7 @@ async def get_user_authorized_accounts(
                             )
                         )
                         await db.execute(link_stmt)
+
                         for acc in accounts:
                             existing_link = links.get(acc.id)
                             if existing_link is not None:

@@ -14,7 +14,7 @@ from app.auth.sync import (
     clear_sync_cache,
     get_user_authorized_accounts,
 )
-from app.db.models import Account, AccountUser, User, UserOAuthToken
+from app.db.models import Account, AccountRepo, AccountUser, User, UserOAuthToken
 
 
 def make_github_client_mock(status_code=200, json_data=None):
@@ -690,3 +690,250 @@ async def test_missing_installation_uses_open_client_and_paginates_repositories(
     ).scalars().all()
 
     assert len(repo_names) == 101
+
+
+
+@pytest.mark.asyncio
+async def test_existing_installation_retries_incomplete_repository_sync(db):
+    """An existing account with no repository inventory retries after failure."""
+    user = User(github_user_id=1002, github_login="retry-user")
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+
+    account = Account(
+        github_installation_id=98766,
+        org_login="retry-org",
+        plan_tier="free",
+    )
+    db.add(account)
+    await db.commit()
+    await db.refresh(account)
+
+    db.add(AccountUser(account_id=account.id, user_id=user.id, authorized=True))
+    db.add(
+        UserOAuthToken(
+            user_id=user.id,
+            encrypted_access_token=encrypt_token("gho_retry"),
+        )
+    )
+    await db.commit()
+
+    def make_response(status_code, payload):
+        response = MagicMock()
+        response.status_code = status_code
+        response.json = MagicMock(return_value=payload)
+        return response
+
+    def make_client():
+        client = MagicMock()
+        client.get = AsyncMock(
+            side_effect=[
+                make_response(
+                    200,
+                    {
+                        "installations": [
+                            {
+                                "id": 98766,
+                                "account": {
+                                    "id": 98767,
+                                    "login": "retry-org",
+                                    "type": "Organization",
+                                },
+                            }
+                        ]
+                    },
+                ),
+                make_response(502, {}),
+            ]
+        )
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=client)
+        context.__aexit__ = AsyncMock(return_value=False)
+        return context, client
+
+    clear_sync_cache()
+    first_context, first_client = make_client()
+
+    with patch(
+        "app.auth.sync.httpx.AsyncClient",
+        return_value=first_context,
+    ):
+        first_result = await get_user_authorized_accounts(
+            user, db, force_sync=True
+        )
+
+    assert first_result[0]["repos"] == []
+    assert first_client.get.await_count == 2
+
+    repo_count = await db.execute(
+        select(AccountRepo).where(AccountRepo.account_id == account.id)
+    )
+    assert repo_count.scalars().all() == []
+
+    second_context, second_client = make_client()
+    second_client.get.side_effect = [
+        make_response(
+            200,
+            {
+                "installations": [
+                    {
+                        "id": 98766,
+                        "account": {
+                            "id": 98767,
+                            "login": "retry-org",
+                            "type": "Organization",
+                        },
+                    }
+                ]
+            },
+        ),
+        make_response(
+            200,
+            {"repositories": [{"name": "web-app"}]},
+        ),
+    ]
+
+    with patch(
+        "app.auth.sync.httpx.AsyncClient",
+        return_value=second_context,
+    ):
+        second_result = await get_user_authorized_accounts(
+            user, db, force_sync=True
+        )
+
+    assert second_client.get.await_count == 2
+    assert second_result[0]["repos"] == ["web-app"]
+
+    repo_names = (
+        await db.execute(
+            select(AccountRepo.repo_name).where(
+                AccountRepo.account_id == account.id
+            )
+        )
+    ).scalars().all()
+
+    assert repo_names == ["web-app"]
+
+
+
+@pytest.mark.asyncio
+async def test_new_installation_is_not_created_until_repository_fetch_succeeds(db):
+    """A failed initial repository fetch must not create a stranded account."""
+    user = User(github_user_id=1003, github_login="new-retry-user")
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+
+    db.add(
+        UserOAuthToken(
+            user_id=user.id,
+            encrypted_access_token=encrypt_token("gho_new_retry"),
+        )
+    )
+    await db.commit()
+
+    installation = {
+        "id": 98767,
+        "account": {
+            "id": 98768,
+            "login": "new-retry-org",
+            "type": "Organization",
+        },
+    }
+
+    def make_response(status_code, payload):
+        response = MagicMock()
+        response.status_code = status_code
+        response.json = MagicMock(return_value=payload)
+        return response
+
+    def make_client(repository_status, repository_payload):
+        client = MagicMock()
+        client.get = AsyncMock(
+            side_effect=[
+                make_response(200, {"installations": [installation]}),
+                make_response(repository_status, repository_payload),
+            ]
+        )
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=client)
+        context.__aexit__ = AsyncMock(return_value=False)
+        return context, client
+
+    clear_sync_cache()
+    first_context, first_client = make_client(502, {})
+
+    with patch(
+        "app.auth.sync.httpx.AsyncClient",
+        return_value=first_context,
+    ):
+        first_result = await get_user_authorized_accounts(
+            user, db, force_sync=True
+        )
+
+    assert first_result == []
+    assert first_client.get.await_count == 2
+
+    account = (
+        await db.execute(
+            select(Account).where(
+                Account.github_installation_id == 98767
+            )
+        )
+    ).scalar_one_or_none()
+    assert account is None
+
+    link = (
+        await db.execute(
+            select(AccountUser).where(AccountUser.user_id == user.id)
+        )
+    ).scalar_one_or_none()
+    assert link is None
+
+    second_context, second_client = make_client(
+        200,
+        {"repositories": [{"name": "web-app"}]},
+    )
+
+    with patch(
+        "app.auth.sync.httpx.AsyncClient",
+        return_value=second_context,
+    ):
+        second_result = await get_user_authorized_accounts(
+            user, db, force_sync=True
+        )
+
+    assert second_client.get.await_count == 2
+    assert len(second_result) == 1
+    assert second_result[0]["github_installation_id"] == 98767
+    assert second_result[0]["repos"] == ["web-app"]
+
+    account = (
+        await db.execute(
+            select(Account).where(
+                Account.github_installation_id == 98767
+            )
+        )
+    ).scalar_one()
+    assert account.org_login == "new-retry-org"
+    assert account.github_account_id == 98768
+
+    repo_names = (
+        await db.execute(
+            select(AccountRepo.repo_name).where(
+                AccountRepo.account_id == account.id
+            )
+        )
+    ).scalars().all()
+    assert repo_names == ["web-app"]
+
+    link = (
+        await db.execute(
+            select(AccountUser).where(
+                AccountUser.account_id == account.id,
+                AccountUser.user_id == user.id,
+            )
+        )
+    ).scalar_one()
+    assert link.authorized is True
