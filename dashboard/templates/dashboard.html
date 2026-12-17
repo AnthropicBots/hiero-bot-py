@@ -804,7 +804,7 @@
               <th>Tests</th>
               <th>Issue Ref</th>
               <th>DCO</th>
-              <th>Approvals</th>
+              <th>Passing CI</th>
               <th>Status</th>
               <th>Time</th>
             </tr>
@@ -1059,7 +1059,11 @@ async function loadPRHealth() {
           : '<span class="pill pill-rose"><span class="dot-status dot-rose"></span>Missing</span>'}</td>
       <td>${r.has_linked_issue ? '<span class="pill pill-neutral">Linked</span>' : '<span class="pill pill-neutral" style="opacity:0.6;">None</span>'}</td>
       <td>${r.dco_signed ? '<span class="pill pill-neutral">Signed</span>' : '<span class="pill pill-amber">Unsigned</span>'}</td>
-      <td class="mono">${r.review_count}</td>
+      <td>${r.ci_passing === true
+        ? '<span class="pill pill-emerald"><span class="dot-status dot-emerald"></span>Passing</span>'
+        : r.ci_passing === false
+          ? '<span class="pill pill-rose"><span class="dot-status dot-rose"></span>Failing</span>'
+          : '<span class="pill pill-neutral">N/A</span>'}</td>
       <td>${statusPill(r.label_applied, r.score)}</td>
       <td style="color:var(--text-muted)">${relativeTime(r.created_at)}</td>
     </tr>
