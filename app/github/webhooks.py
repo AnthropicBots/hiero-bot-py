@@ -34,6 +34,7 @@ from app.workflows.counters import (
 from app.workflows.issuemanagement import IssueManagementWorkflow
 from app.workflows.milestone_notices import deliver_milestone, queue_milestone
 from app.workflows.onboarding import OnboardingWorkflow
+from app.workflows.pr_health_ci import handle_ci_event, queue_health_check, wait_for_ci
 from app.workflows.pr_size import PRSizeWorkflow
 from app.workflows.prhealth import PRHealthWorkflow
 from app.workflows.progression import ProgressionWorkflow
@@ -281,6 +282,9 @@ class WebhookRouter:
             elif event == "pull_request":
                 await self._handle_pull_request(action, payload, ctx)
 
+            elif event in {"check_run", "check_suite", "status"}:
+                await handle_ci_event(self._gh, ctx, event, payload)
+
             elif event == "issue_comment":
                 if action == "created":
                     body = payload.get("comment", {}).get("body", "")
@@ -316,7 +320,6 @@ class WebhookRouter:
     async def _handle_pull_request(self, action: str, payload: dict, ctx: dict) -> None:
         wf_pr = PullRequestWorkflow(self._gh)
         wf_reviewer = ReviewerAssignmentWorkflow(self._gh)
-        wf_health = PRHealthWorkflow(self._gh)
         wf_prog = ProgressionWorkflow(self._gh)
 
         pr = payload.get("pull_request", {})
@@ -350,7 +353,7 @@ class WebhookRouter:
                     )
 
             # PR health scoring is available to all accounts (free feature).
-            await self._run_step("health scoring", wf_health.score_pr(ctx, payload), ctx)
+            await self._run_step("health scoring", self._schedule_health_score(ctx, payload), ctx)
             if not pr.get("draft"):
                 await self._run_step(
                     "PR size labeling", PRSizeWorkflow(self._gh).label_pr(ctx, pr.get("number")), ctx
@@ -363,8 +366,17 @@ class WebhookRouter:
                     ctx,
                 )
 
+        elif action == "edited" and not pr.get("draft") and "body" in (payload.get("changes") or {}):
+            await self._run_step("health scoring", self._schedule_health_score(ctx, payload), ctx)
+
         elif action == "closed" and pr.get("merged"):
             await wf_prog.handle_merged_pr(ctx, payload)
+
+    async def _schedule_health_score(self, ctx: dict, payload: dict) -> None:
+        if wait_for_ci(ctx["config"]):
+            await queue_health_check(ctx, payload["pull_request"])
+        else:
+            await PRHealthWorkflow(self._gh).score_pr(ctx, payload)
 
     @staticmethod
     async def _run_step(name: str, step, ctx: dict) -> None:

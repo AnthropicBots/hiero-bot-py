@@ -804,7 +804,7 @@
               <th>Tests</th>
               <th>Issue Ref</th>
               <th>DCO</th>
-              <th>Approvals</th>
+              <th>Passing CI</th>
               <th>Status</th>
               <th>Time</th>
             </tr>
@@ -1019,7 +1019,7 @@ async function loadStats() {
   document.getElementById('totalPRs').textContent =
     stats ? stats.total_prs_scored : '—';
   document.getElementById('avgScore').textContent =
-    healthStats && typeof healthStats.avg_score === 'number' && healthStats.avg_score > 0
+    healthStats?.total_prs && typeof healthStats.avg_score === 'number'
       ? healthStats.avg_score.toFixed(0)
       : '—';
 
@@ -1038,12 +1038,12 @@ async function loadPRHealth() {
   const rows = await api(`/pr-health${qs({owner: o, repo: r, limit: 50})}`);
 
   if (rows === null) {
-    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:32px; color:var(--text-muted);">Could not load PR health data</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:32px; color:var(--text-muted);">Could not load PR health evaluations.</td></tr>';
     return false;
   }
 
   if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:32px; color:var(--text-muted);">No pull requests found</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:32px; color:var(--text-muted);">No current PR health evaluations.</td></tr>';
     return true;
   }
 
@@ -1052,10 +1052,18 @@ async function loadPRHealth() {
       <td class="mono"><span class="copyable" data-copy="#${esc(r.pr_number)}" style="font-weight:700; color:#60a5fa;">#${esc(r.pr_number)}</span></td>
       <td style="font-weight:600; color:var(--text-primary);">@${esc(r.pr_author)}</td>
       <td class="mono" style="font-weight:700; color:${r.score >= 80 ? 'var(--emerald)' : r.score >= 60 ? 'var(--amber)' : 'var(--rose)'}">${r.score.toFixed(0)}</td>
-      <td>${r.has_tests ? '<span class="pill pill-emerald"><span class="dot-status dot-emerald"></span>Pass</span>' : '<span class="pill pill-rose"><span class="dot-status dot-rose"></span>Missing</span>'}</td>
+      <td>${r.has_tests === null
+        ? '<span class="pill pill-neutral">N/A</span>'
+        : r.has_tests
+          ? '<span class="pill pill-emerald"><span class="dot-status dot-emerald"></span>Pass</span>'
+          : '<span class="pill pill-rose"><span class="dot-status dot-rose"></span>Missing</span>'}</td>
       <td>${r.has_linked_issue ? '<span class="pill pill-neutral">Linked</span>' : '<span class="pill pill-neutral" style="opacity:0.6;">None</span>'}</td>
       <td>${r.dco_signed ? '<span class="pill pill-neutral">Signed</span>' : '<span class="pill pill-amber">Unsigned</span>'}</td>
-      <td class="mono">${r.review_count}</td>
+      <td>${r.ci_passing === true
+        ? '<span class="pill pill-emerald"><span class="dot-status dot-emerald"></span>Passing</span>'
+        : r.ci_passing === false
+          ? '<span class="pill pill-rose"><span class="dot-status dot-rose"></span>Failing</span>'
+          : '<span class="pill pill-neutral">N/A</span>'}</td>
       <td>${statusPill(r.label_applied, r.score)}</td>
       <td style="color:var(--text-muted)">${relativeTime(r.created_at)}</td>
     </tr>
@@ -1098,10 +1106,8 @@ async function loadCharts() {
     return false;
   }
 
-  const list = rows;
-
   const buckets = {'<60': 0, '60-75': 0, '75-90': 0, '90-100': 0};
-  list.forEach(r => {
+  rows.forEach(r => {
     if (r.score < 60) buckets['<60']++;
     else if (r.score < 75) buckets['60-75']++;
     else if (r.score < 90) buckets['75-90']++;
@@ -1151,13 +1157,17 @@ async function loadCharts() {
     options: chartOpts
   });
 
-  const total = list.length;
-  const signals = {
-    'Tests': total ? Math.round(list.filter(r => r.has_tests).length / total * 100) : 0,
-    'Linked Issue': total ? Math.round(list.filter(r => r.has_linked_issue).length / total * 100) : 0,
-    'DCO Signed': total ? Math.round(list.filter(r => r.dco_signed).length / total * 100) : 0,
-    'Reviewed': total ? Math.round(list.filter(r => r.review_count > 0).length / total * 100) : 0,
+  const signalFields = {
+    'Tests': 'has_tests',
+    'Passing CI': 'ci_passing',
+    'DCO Signed': 'dco_signed',
+    'Linked Issue': 'has_linked_issue',
   };
+  const signals = Object.fromEntries(Object.entries(signalFields).map(([label, field]) => {
+    const applicable = rows.filter(row => typeof row[field] === 'boolean');
+    const passing = applicable.filter(row => row[field]).length;
+    return [label, applicable.length ? Math.round(passing / applicable.length * 100) : null];
+  }));
 
   if (signalsChart) signalsChart.destroy();
   const ctxSignals = document.getElementById('signalsChart').getContext('2d');

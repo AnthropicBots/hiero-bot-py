@@ -37,14 +37,11 @@ workflows:
 
   pr_health:
     enabled: true
-    # This project does not use DCO sign-off, so it carries no weight here.
-    # The other five signals share its 0.20, so a PR can still reach 100.
-    score_weights:
-      has_tests: 0.3125
-      has_linked_issue: 0.1875
-      has_description: 0.1875
-      review_count: 0.1875
-      small_diff: 0.125
+    signals:
+      # This project does not require DCO sign-off.
+      dco: {enabled: false}
+      tests: {weight: 0.3125}
+      linked_issue: {weight: 0.1875}
 
   progression:
     enabled: true

@@ -840,6 +840,7 @@ async def test_dispatch_pull_request_draft_is_skipped(ctx):
 
 @pytest.mark.asyncio
 async def test_dispatch_pull_request_ready_for_review_calls_pr_reviewer_and_health(ctx):
+    ctx["config"].workflows.pr_health.signals.ci_passing.enabled = False
     router, _gh, _ = make_router()
 
     with (
@@ -867,6 +868,7 @@ async def test_dispatch_pull_request_ready_for_review_calls_pr_reviewer_and_heal
 
 @pytest.mark.asyncio
 async def test_dispatch_pull_request_opened_calls_pr_reviewer_and_health(ctx):
+    ctx["config"].workflows.pr_health.signals.ci_passing.enabled = False
     router, _gh, _ = make_router()
 
     with (
@@ -892,6 +894,7 @@ async def test_dispatch_pull_request_opened_calls_pr_reviewer_and_health(ctx):
 @pytest.mark.asyncio
 async def test_dispatch_pull_request_synchronize_skips_reviewer_assignment(ctx):
     """Reviewer assignment only runs on the initial 'opened' action."""
+    ctx["config"].workflows.pr_health.signals.ci_passing.enabled = False
     router, _gh, _ = make_router()
 
     with (

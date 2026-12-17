@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 
+from app.config.schema import RepoConfig
 from app.github.webhooks import WebhookRouter
 from app.workflows.prhealth import PRHealthWorkflow
 from app.workflows.pullrequest import PullRequestWorkflow
@@ -19,7 +20,10 @@ CTX = {
     "owner": "o",
     "repo": "r",
     "installation_id": 1,
-    "config": None,
+    "config": RepoConfig.model_validate({
+        "repo": "o/r",
+        "workflows": {"pr_health": {"signals": {"ci_passing": {"enabled": False}}}},
+    }),
     "db": None,
     "account": types.SimpleNamespace(plan_tier="premium"),
 }

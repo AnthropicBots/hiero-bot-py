@@ -100,6 +100,13 @@ https://github.com/settings/apps
 
 Configure the app with the required repository permissions and webhook events.
 
+When PR-health scoring uses the CI signal, grant **Checks: Read** and
+**Commit statuses: Read** and subscribe to **Check run**, **Check suite**,
+and **Status** events in addition to pull request events. Keep the bot's
+scheduler enabled to process deferred scores. Health scores wait for the
+current head's outstanding checks, and the score omits the CI signal when
+no checks appear during the initial one-minute detection window.
+
 Then:
 
 - Generate a private key (`.pem`)

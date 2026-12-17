@@ -176,7 +176,7 @@ def test_start_registers_scheduler_jobs():
     ):
         scheduler.start()
 
-    assert mock_add_job.call_count == 5
+    assert mock_add_job.call_count == 6
     mock_start.assert_called_once()
 
     stale_job = mock_add_job.call_args_list[0].kwargs
@@ -184,6 +184,12 @@ def test_start_registers_scheduler_jobs():
     session_gc_job = mock_add_job.call_args_list[2].kwargs
     contribution_backfill_job = mock_add_job.call_args_list[3].kwargs
     milestone_notice_job = mock_add_job.call_args_list[4].kwargs
+    pr_health_ci_job = mock_add_job.call_args_list[5].kwargs
+
+    assert pr_health_ci_job["id"] == "pr_health_ci"
+    assert pr_health_ci_job["seconds"] == 30
+    assert pr_health_ci_job["coalesce"] is True
+    assert pr_health_ci_job["max_instances"] == 1
 
     assert stale_job["id"] == "stale_scan"
     assert stale_job["coalesce"] is True

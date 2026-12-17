@@ -58,7 +58,8 @@ class PRHealthEntry(BaseModel):
     pr_number: int
     pr_author: str
     score: float
-    has_tests: bool
+    has_tests: bool | None
+    ci_passing: bool | None
     has_linked_issue: bool
     has_description: bool
     dco_signed: bool

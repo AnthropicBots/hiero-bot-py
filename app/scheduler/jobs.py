@@ -15,6 +15,7 @@ from app.utils.logger import get_logger
 from app.workflows.contribution_backfill import backfill_contribution_counts
 from app.workflows.issuemanagement import IssueManagementWorkflow
 from app.workflows.milestone_notices import retry_milestone_notices
+from app.workflows.pr_health_ci import run_pending_health_checks
 
 log = get_logger("scheduler")
 
@@ -108,6 +109,17 @@ class BotScheduler:
             args=[self._gh, self._config_loader, AsyncSessionLocal],
             id="milestone_notices",
             name="Retry queued contribution milestone comments",
+            replace_existing=True,
+            coalesce=True,
+            max_instances=1,
+        )
+        self._scheduler.add_job(
+            run_pending_health_checks,
+            "interval",
+            seconds=30,
+            args=[self._gh, self._config_loader, AsyncSessionLocal],
+            id="pr_health_ci",
+            name="Continue CI-aware PR health scoring",
             replace_existing=True,
             coalesce=True,
             max_instances=1,

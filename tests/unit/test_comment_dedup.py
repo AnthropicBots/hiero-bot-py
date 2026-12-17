@@ -47,17 +47,13 @@ class Thread:
 
 
 def _ptet_health(ctx):
-    """The ptet-web scoring setup: description + linked issue + small diff = 65 (healthy)."""
+    """Use a setup where a linked issue is sufficient for a healthy score."""
     cfg = ctx["config"].workflows.pr_health
-    cfg.score_weights = {
-        "has_tests": 0.10,
-        "has_linked_issue": 0.25,
-        "has_description": 0.25,
-        "review_count": 0.25,
-        "small_diff": 0.15,
-    }
-    cfg.label_healthy_above = 60
-    cfg.comment_threshold = 40
+    cfg.signals.tests.weight = 0.10
+    cfg.signals.linked_issue.weight = 0.25
+    cfg.signals.dco.enabled = False
+    cfg.healthy_at_or_above = 60
+    cfg.comment_below = 40
     return ctx
 
 
