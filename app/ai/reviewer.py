@@ -211,6 +211,19 @@ Respond with JSON only:
 }}"""
 
     @staticmethod
+    def _parse_comment_line(value: Any) -> int | None:
+        """Parse an inline comment line number, clamping values below 1 to 1."""
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return max(1, value)
+        if isinstance(value, str):
+            stripped = value.strip()
+            if re.fullmatch(r"[+-]?[0-9]+", stripped):
+                return max(1, int(stripped))
+        return None
+
+    @staticmethod
     def _parse(text: str) -> dict[str, Any]:
         try:
             clean = (
@@ -235,6 +248,27 @@ Respond with JSON only:
                 or not all(isinstance(c, dict) for c in parsed["comments"])
             ):
                 raise ValueError("Incomplete AI review response")
+
+            comments = []
+            for c in (parsed.get("comments") or [])[:20]:
+                if not c.get("path") or not c.get("body"):
+                    continue
+                line = AIReviewer._parse_comment_line(c.get("line", 1))
+                if line is None:
+                    continue
+                comments.append(
+                    {
+                        "path": str(c.get("path", "")),
+                        "line": line,
+                        "body": str(c.get("body", "")),
+                        "severity": (
+                            c.get("severity", "info")
+                            if c.get("severity") in ("info", "warning", "error")
+                            else "info"
+                        ),
+                    }
+                )
+
             return {
                 "summary": str(parsed.get("summary", "")),
                 "failed": False,
@@ -245,21 +279,7 @@ Respond with JSON only:
                     else "comment"
                 ),
                 "score": max(0, min(100, int(parsed.get("score", 50)))),
-                "comments": [
-                    {
-                        "path": str(c.get("path", "")),
-                        "line": max(1, int(c.get("line", 1))),
-                        "body": str(c.get("body", "")),
-                        "severity": (
-                            c.get("severity", "info")
-                            if c.get("severity")
-                            in ("info", "warning", "error")
-                            else "info"
-                        ),
-                    }
-                    for c in (parsed.get("comments") or [])[:20]
-                    if c.get("path") and c.get("body")
-                ],
+                "comments": comments,
             }
         except Exception as exc:
             log.warning("Failed to parse AI response: %s | raw=%s", exc, text[:300])

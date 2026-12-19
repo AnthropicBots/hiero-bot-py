@@ -444,3 +444,172 @@ async def test_incomplete_review_is_marked_failed(response):
     assert result["failed"] is True
     assert result["comments"] == []
     assert result["verdict"] == "comment"
+
+
+@pytest.mark.parametrize(
+    "invalid_line",
+    [
+        None,
+        True,
+        False,
+        12.5,
+        12.0,
+        [],
+        {"start": 1},
+        "",
+        "   ",
+        "N/A",
+        "10-12",
+        "12.5",
+        "1_000",
+    ],
+)
+def test_parse_skips_comment_with_invalid_line_and_preserves_review(invalid_line):
+    r = AIReviewer(StubBackend())
+    result = r._parse(
+        json.dumps(
+            {
+                "summary": "Overall solid change.",
+                "verdict": "request_changes",
+                "score": 68,
+                "comments": [
+                    {
+                        "path": "src/bad.py",
+                        "line": invalid_line,
+                        "body": "Malformed line comment",
+                        "severity": "warning",
+                    },
+                    {
+                        "path": "src/good.py",
+                        "line": 14,
+                        "body": "Valid sibling comment",
+                        "severity": "error",
+                    },
+                ],
+            }
+        )
+    )
+
+    assert result["failed"] is False
+    assert result["summary"] == "Overall solid change."
+    assert result["verdict"] == "request_changes"
+    assert result["score"] == 68
+    assert result["comments"] == [
+        {
+            "path": "src/good.py",
+            "line": 14,
+            "body": "Valid sibling comment",
+            "severity": "error",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("raw_line", "expected_line"),
+    [
+        (1, 1),
+        (42, 42),
+        (0, 1),
+        (-5, 1),
+        ("42", 42),
+        (" 7 ", 7),
+        ("+15", 15),
+        ("0", 1),
+        ("-3", 1),
+    ],
+)
+def test_parse_accepts_and_clamps_valid_comment_lines(raw_line, expected_line):
+    r = AIReviewer(StubBackend())
+    result = r._parse(
+        json.dumps(
+            {
+                "summary": "Checked line normalization.",
+                "verdict": "comment",
+                "score": 80,
+                "comments": [
+                    {
+                        "path": "src/app.py",
+                        "line": raw_line,
+                        "body": "Check this line",
+                        "severity": "info",
+                    }
+                ],
+            }
+        )
+    )
+
+    assert result["failed"] is False
+    assert len(result["comments"]) == 1
+    assert result["comments"][0]["line"] == expected_line
+
+
+def test_parse_defaults_omitted_comment_line_to_one():
+    r = AIReviewer(StubBackend())
+    result = r._parse(
+        json.dumps(
+            {
+                "summary": "Missing line key defaults to 1.",
+                "verdict": "comment",
+                "score": 75,
+                "comments": [
+                    {
+                        "path": "src/app.py",
+                        "body": "No line provided",
+                        "severity": "unknown-level",
+                    }
+                ],
+            }
+        )
+    )
+
+    assert result["failed"] is False
+    assert result["comments"] == [
+        {
+            "path": "src/app.py",
+            "line": 1,
+            "body": "No line provided",
+            "severity": "info",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_review_flow_survives_invalid_comment_line_with_stub_backend():
+    payload = json.dumps(
+        {
+            "summary": "Needs one fix.",
+            "verdict": "request_changes",
+            "score": 60,
+            "comments": [
+                {
+                    "path": "src/auth.py",
+                    "line": None,
+                    "body": "General file feedback",
+                    "severity": "info",
+                },
+                {
+                    "path": "src/auth.py",
+                    "line": " 1 ",
+                    "body": "Hardcoded password.",
+                    "severity": "error",
+                },
+            ],
+        }
+    )
+
+    result = await AIReviewer(StubBackend(payload)).review(
+        CFG, "fix: auth", "Updates auth", DIFFS
+    )
+
+    assert result["failed"] is False
+    assert result["summary"] == "Needs one fix."
+    assert result["verdict"] == "request_changes"
+    assert result["score"] == 60
+    assert result["comments"] == [
+        {
+            "path": "src/auth.py",
+            "line": 1,
+            "body": "Hardcoded password.",
+            "severity": "error",
+        }
+    ]
