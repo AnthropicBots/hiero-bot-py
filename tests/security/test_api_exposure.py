@@ -5,8 +5,9 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.api.routes import health_router
 from app.api.routes import router as api_router
-from app.auth.session import SESSION_COOKIE_NAME, create_db_session
+from app.auth.session import SESSION_COOKIE_NAME, create_db_session, delete_db_session
 from app.auth.sync import clear_sync_cache
 from app.db.database import Base, get_db
 from app.db.models import (
@@ -199,9 +200,21 @@ async def unauthenticated_client(api_db):
 # ── Authentication ────────────────────────────────────────────
 
 
+PROTECTED_API_PATHS = (
+    "/api/v1/audit",
+    "/api/v1/pr-health",
+    "/api/v1/pr-health/stats?owner=hiero&repo=sdk-js",
+    "/api/v1/contributors",
+    "/api/v1/repos/stats?owner=hiero&repo=sdk-js",
+    "/api/v1/stale-log",
+    "/api/v1/me/accounts",
+)
+
+
 @pytest.mark.asyncio
-async def test_api_requires_authentication(unauthenticated_client):
-    response = await unauthenticated_client.get("/api/v1/audit")
+@pytest.mark.parametrize("endpoint", PROTECTED_API_PATHS)
+async def test_api_requires_authentication(unauthenticated_client, endpoint):
+    response = await unauthenticated_client.get(endpoint)
 
     assert response.status_code == 401
     assert response.json()["detail"] == "Authentication required"
@@ -233,10 +246,47 @@ async def test_api_rejects_signed_session_cookie_as_bearer_token(
 
 
 @pytest.mark.asyncio
-async def test_api_accepts_valid_session(client):
-    response = await client.get("/api/v1/audit")
+@pytest.mark.parametrize("endpoint", PROTECTED_API_PATHS)
+@pytest.mark.parametrize("session_state", ["malformed", "tampered", "expired", "revoked"])
+async def test_api_rejects_invalid_sessions(
+    api_db, api_user, unauthenticated_client, endpoint, session_state
+):
+    if session_state == "malformed":
+        cookie_value = "not-a-signed-session"
+    else:
+        raw_id, cookie_value = await create_db_session(
+            api_db, api_user.id, ttl_seconds=-1 if session_state == "expired" else 3600
+        )
+        if session_state == "tampered":
+            cookie_value = "tampered-" + cookie_value
+        elif session_state == "revoked":
+            await delete_db_session(api_db, raw_id)
+
+    unauthenticated_client.cookies.set(SESSION_COOKIE_NAME, cookie_value)
+    response = await unauthenticated_client.get(endpoint)
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Authentication required"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", PROTECTED_API_PATHS)
+async def test_api_accepts_valid_session(client, endpoint):
+    response = await client.get(endpoint)
 
     assert response.status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cookie_value", [None, "invalid-session"])
+async def test_health_remains_public(unauthenticated_client, cookie_value):
+    if cookie_value is not None:
+        unauthenticated_client.cookies.set(SESSION_COOKIE_NAME, cookie_value)
+
+    response = await unauthenticated_client.get("/api/v1/health")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "service": "hiero-maintainer-bot"}
 
 
 # ── The API is read-only ──────────────────────────────────────
@@ -258,7 +308,7 @@ def test_no_mutating_routes_are_registered():
     """
     Nothing under /api/v1 may create, change or delete state.
     """
-    methods = _registered_methods(api_router)
+    methods = _registered_methods(api_router) | _registered_methods(health_router)
     methods.difference_update({"HEAD", "OPTIONS"})
 
     assert methods == {"GET"}
