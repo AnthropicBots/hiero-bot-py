@@ -97,6 +97,14 @@ class PRHealthWorkflow:
             await self._clear_score(ctx, pr_number)
             return
 
+        previous_score = await self._find_score(
+            db, owner, repo, pr_number
+        )
+        score_changed = (
+            previous_score is None
+            or round(previous_score.score, 1) != round(score, 1)
+        )
+
         visible_signals = {
             name: health_signals[name] for name, signal in cfg.signals if signal.enabled
         }
@@ -128,10 +136,11 @@ class PRHealthWorkflow:
         # Comment when below the comment threshold. Labels are governed
         # separately by healthy_at_or_above so the two knobs stay independent.
         # One comment per PR: later pushes edit it rather than stacking new ones.
-        await self._sync_health_comment(
-            ctx, pr_number, score, visible_signals, cfg,
-            due=score < cfg.comment_below,
-        )
+        if score_changed:
+            await self._sync_health_comment(
+                ctx, pr_number, score, visible_signals, cfg,
+                due=score < cfg.comment_below,
+            )
 
         await audit.record(
             db, action="pr.health_scored", owner=owner, repo=repo,

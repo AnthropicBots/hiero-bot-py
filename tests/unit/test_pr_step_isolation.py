@@ -13,7 +13,12 @@ from app.workflows.reviewerassignment import ReviewerAssignmentWorkflow
 
 PAYLOAD = {
     "action": "opened",
-    "pull_request": {"number": 1, "draft": False, "user": {"login": "author"}},
+    "pull_request": {
+        "number": 1,
+        "draft": False,
+        "head": {"sha": "a" * 40},
+        "user": {"login": "author"},
+    },
 }
 # Include a premium account so the gating check allows reviewer and health steps.
 CTX = {

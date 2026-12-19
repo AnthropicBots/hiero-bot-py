@@ -63,16 +63,38 @@ async def test_ci_state_for_current_head(mock_gh, run, status_count, combined, s
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("event", ["check_run", "check_suite", "status"])
-async def test_ci_event_queues_only_open_non_draft_prs_for_its_head(ctx, db, mock_gh, event):
+async def test_ci_event_queues_only_open_non_draft_prs_for_its_head(
+    ctx, db, mock_gh, event
+):
     router = WebhookRouter(mock_gh, make_config_loader(ctx))
+
+    candidates = [
+        make_pr(),
+        {**make_pr(OLD_HEAD), "number": 13},
+        {**make_pr(draft=True), "number": 14},
+    ]
     mock_gh.list_pull_requests_for_commit = AsyncMock(
-        return_value=[make_pr(), {**make_pr(OLD_HEAD), "number": 13}, {**make_pr(draft=True), "number": 14}],
+        return_value=candidates,
     )
+
+    current_prs = {
+        12: make_pr(),
+        13: {**make_pr(OLD_HEAD), "number": 13},
+        14: {**make_pr(draft=True), "number": 14},
+    }
+
+    async def get_current_pr(owner, repo, number, installation_id):
+        return current_prs[number]
+
+    mock_gh.get_pull_request = AsyncMock(side_effect=get_current_pr)
+
     payload = {"sha": HEAD} if event == "status" else {event: {"head_sha": HEAD}}
 
     await router._dispatch(event, payload, ctx)
 
-    mock_gh.list_pull_requests_for_commit.assert_awaited_once_with("hiero", "sdk-js", HEAD, 42)
+    mock_gh.list_pull_requests_for_commit.assert_awaited_once_with(
+        "hiero", "sdk-js", HEAD, 42
+    )
     row = (await db.scalars(select(PendingPRHealthCheck))).one()
     assert (row.pr_number, row.head_sha) == (12, HEAD)
     mock_gh.add_label.assert_not_awaited()
@@ -173,6 +195,58 @@ async def test_stale_head_is_discarded_before_reading_ci(ctx, db, mock_gh):
 
 
 @pytest.mark.asyncio
+async def test_new_commit_replaces_older_pending_health_check(ctx, db):
+    await ci.queue_health_check(ctx, make_pr(OLD_HEAD))
+    await ci.queue_health_check(ctx, make_pr(HEAD))
+
+    rows = (await db.scalars(select(PendingPRHealthCheck))).all()
+
+    assert len(rows) == 1
+    assert rows[0].pr_number == 12
+    assert rows[0].head_sha == HEAD
+
+
+@pytest.mark.asyncio
+async def test_new_commit_during_worker_run_prevents_old_commit_scoring(
+    ctx, db, mock_gh, monkeypatch
+):
+    original = make_pr()
+    newer = make_pr(OLD_HEAD)
+
+    await ci.queue_health_check(ctx, original)
+
+    current_pr = original
+
+    async def new_commit_arrives(*args, **kwargs):
+        nonlocal current_pr
+        current_pr = newer
+        mock_gh.get_pull_request.return_value = current_pr
+
+        await ci.queue_health_check(ctx, newer, mock_gh)
+        return ci.CIState.PASSED
+
+    monkeypatch.setattr(ci, "read_ci_state", new_commit_arrives)
+    mock_gh.get_pull_request = AsyncMock(return_value=original)
+
+    factory = async_sessionmaker(db.bind, expire_on_commit=False)
+
+    await ci.run_pending_health_checks(
+        mock_gh,
+        make_config_loader(ctx),
+        factory,
+    )
+
+    mock_gh.add_label.assert_not_awaited()
+    mock_gh.post_comment.assert_not_awaited()
+    assert (await db.scalars(select(PRHealthScore))).all() == []
+
+    rows = (await db.scalars(select(PendingPRHealthCheck))).all()
+    assert len(rows) == 1
+    assert rows[0].head_sha == OLD_HEAD
+    assert rows[0].lease_until is None
+
+
+@pytest.mark.asyncio
 async def test_head_change_during_scoring_prevents_effects(ctx, db, mock_gh):
     await ci.queue_health_check(ctx, make_pr())
     mock_gh.get_pull_request = AsyncMock(side_effect=[make_pr(), make_pr(OLD_HEAD)])
@@ -262,8 +336,29 @@ async def test_event_received_during_worker_lease_is_preserved(ctx, db, mock_gh,
 
 
 @pytest.mark.asyncio
+async def test_converted_to_draft_cancels_pending_health_check(ctx, db, mock_gh):
+    await ci.queue_health_check(ctx, make_pr())
+
+    router = WebhookRouter(mock_gh, make_config_loader(ctx))
+
+    await router._dispatch(
+        "pull_request",
+        {
+            "action": "converted_to_draft",
+            "pull_request": make_pr(draft=True),
+        },
+        ctx,
+    )
+
+    assert (await db.scalars(select(PendingPRHealthCheck))).all() == []
+    mock_gh.add_label.assert_not_awaited()
+    mock_gh.post_comment.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_pull_request_opened_queues_ci_without_publishing_health(ctx, db, mock_gh):
     router = WebhookRouter(mock_gh, make_config_loader(ctx))
+    mock_gh.get_pull_request = AsyncMock(return_value=make_pr())
     with (
         patch("app.github.webhooks.PullRequestWorkflow") as quality,
         patch("app.github.webhooks.PRSizeWorkflow") as size,

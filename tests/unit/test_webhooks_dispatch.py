@@ -857,7 +857,10 @@ async def test_dispatch_pull_request_ready_for_review_calls_pr_reviewer_and_heal
             "pull_request",
             {
                 "action": "ready_for_review",
-                "pull_request": {"draft": False},
+                "pull_request": {
+                    "draft": False,
+                    "head": {"sha": "a" * 40},
+                },
             },
             ctx,
         )
@@ -883,7 +886,14 @@ async def test_dispatch_pull_request_opened_calls_pr_reviewer_and_health(ctx):
 
         await router._dispatch(
             "pull_request",
-            {"action": "opened", "pull_request": {"draft": False}},
+            {
+                "action": "opened",
+                "pull_request": {
+                    "number": 1,
+                    "draft": False,
+                    "head": {"sha": "a" * 40},
+                },
+            },
             ctx,
         )
 
@@ -909,7 +919,14 @@ async def test_dispatch_pull_request_synchronize_skips_reviewer_assignment(ctx):
 
         await router._dispatch(
             "pull_request",
-            {"action": "synchronize", "pull_request": {"draft": False}},
+            {
+                "action": "synchronize",
+                "pull_request": {
+                    "number": 1,
+                    "draft": False,
+                    "head": {"sha": "a" * 40},
+                },
+            },
             ctx,
         )
 

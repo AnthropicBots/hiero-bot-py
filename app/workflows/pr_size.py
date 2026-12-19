@@ -5,6 +5,7 @@ from app.github.client import GitHubClient
 from app.utils.logger import get_logger
 from app.utils.path_globs import matches_path
 from app.workflows.onboarding import BoundedLockRegistry
+from app.workflows.pr_actionable import is_actionable_pr
 
 log = get_logger("workflow.pr_size")
 _pr_size_locks = BoundedLockRegistry()
@@ -25,7 +26,7 @@ class PRSizeWorkflow:
         owner, repo, inst = ctx["owner"], ctx["repo"], ctx["installation_id"]
         async with _pr_size_locks.get((owner, repo, number)).acquire():
             pr = await self._gh.get(f"/repos/{owner}/{repo}/pulls/{number}", inst)
-            if pr.get("state") != "open" or pr.get("draft"):
+            if not is_actionable_pr(pr):
                 return
             await self._sync_label(ctx, number, pr)
 

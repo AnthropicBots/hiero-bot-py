@@ -1,14 +1,17 @@
+
 """Defer PR-health scoring until the current commit's CI has settled."""
 
 from __future__ import annotations
 
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from enum import Enum, auto
 from typing import cast
 
 import httpx
-from sqlalchemy import Table, delete, or_, select, update
+from sqlalchemy import Table, delete, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import RowMapping
@@ -19,6 +22,7 @@ from app.config.schema import RepoConfig
 from app.db.models import PendingPRHealthCheck
 from app.github.client import GitHubClient
 from app.utils.logger import get_logger
+from app.workflows.pr_actionable import is_actionable_pr
 from app.workflows.prhealth import PRHealthWorkflow
 
 log = get_logger("workflow.prhealth.ci")
@@ -44,16 +48,95 @@ def wait_for_ci(config: RepoConfig) -> bool:
 
 def _is_current(pr: dict, sha: str) -> bool:
     return (
-        pr.get("state") == "open"
-        and not pr.get("draft")
+        is_actionable_pr(pr)
         and (pr.get("head") or {}).get("sha") == sha
     )
 
 
-async def _enqueue(db: AsyncSession, ctx: dict, number: int, sha: str) -> None:
+@asynccontextmanager
+async def _locked_pr_session(
+    ctx: dict,
+    number: int,
+) -> AsyncIterator[AsyncSession]:
+    """Serialize pending-check mutations for one PR across app processes."""
+    source_db: AsyncSession = ctx["db"]
+    bind = source_db.bind
+    if bind is None:
+        raise RuntimeError("PR health check session has no database bind")
+
+    dialect = bind.dialect.name
+
+    # The in-memory SQLite test fixture uses StaticPool, which shares one
+    # connection between sessions. Reuse its existing session rather than
+    # opening a second session on that same connection.
+    if dialect == "sqlite" and bind.url.database in {None, "", ":memory:"}:
+        try:
+            yield source_db
+            await source_db.commit()
+        except BaseException:
+            await source_db.rollback()
+            raise
+        return
+
+    factory = async_sessionmaker(
+        bind=bind,
+        class_=AsyncSession,
+        expire_on_commit=False,
+    )
+
+    async with factory() as db:
+        try:
+            if dialect == "postgresql":
+                await db.execute(
+                    text(
+                        "SELECT pg_advisory_xact_lock("
+                        "hashtext(:repo_key), :pr_number)"
+                    ),
+                    {
+                        "repo_key": f'{ctx["owner"]}/{ctx["repo"]}',
+                        "pr_number": number,
+                    },
+                )
+            elif dialect == "sqlite":
+                # Acquire the write reservation before making the GitHub
+                # request. This avoids a deferred read-to-write upgrade.
+                await db.execute(text("BEGIN IMMEDIATE"))
+            else:
+                raise RuntimeError(
+                    f"PR health check locking is not supported for {dialect!r}"
+                )
+
+            yield db
+            await db.commit()
+        except BaseException:
+            await db.rollback()
+            raise
+
+
+async def _enqueue(
+    db: AsyncSession,
+    ctx: dict,
+    number: int,
+    sha: str,
+) -> None:
     now = datetime.now(UTC)
+
+    # Keep only the latest queued head for this PR.
+    await db.execute(
+        delete(PendingPRHealthCheck).where(
+            PendingPRHealthCheck.owner == ctx["owner"],
+            PendingPRHealthCheck.repo == ctx["repo"],
+            PendingPRHealthCheck.pr_number == number,
+            PendingPRHealthCheck.head_sha != sha,
+        )
+    )
+
     table = cast(Table, PendingPRHealthCheck.__table__)
-    insert = postgresql_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+    insert = (
+        postgresql_insert
+        if db.get_bind().dialect.name == "postgresql"
+        else sqlite_insert
+    )
     statement = insert(table).values(
         owner=ctx["owner"],
         repo=ctx["repo"],
@@ -64,48 +147,112 @@ async def _enqueue(db: AsyncSession, ctx: dict, number: int, sha: str) -> None:
         run_after=now,
         version=0,
     )
-    await db.execute(statement.on_conflict_do_update(
-        index_elements=["owner", "repo", "pr_number", "head_sha"],
-        set_={
-            "installation_id": statement.excluded.installation_id,
-            "run_after": now,
-            "version": table.c.version + 1,
-        },
-    ))
+    await db.execute(
+        statement.on_conflict_do_update(
+            index_elements=["owner", "repo", "pr_number", "head_sha"],
+            set_={
+                "installation_id": statement.excluded.installation_id,
+                "run_after": now,
+                "version": table.c.version + 1,
+            },
+        )
+    )
 
 
-async def queue_health_check(ctx: dict, pr: dict) -> None:
+async def queue_health_check(
+    ctx: dict,
+    pr: dict,
+    gh: GitHubClient | None = None,
+) -> None:
     sha = (pr.get("head") or {}).get("sha")
-    if pr.get("draft") or not isinstance(sha, str) or not _SHA.fullmatch(sha):
+    number = pr.get("number")
+
+    if (
+        not is_actionable_pr(pr)
+        or not isinstance(number, int)
+        or isinstance(number, bool)
+        or not isinstance(sha, str)
+        or not _SHA.fullmatch(sha)
+    ):
         return
-    db: AsyncSession = ctx["db"]
-    await _enqueue(db, ctx, pr["number"], sha)
-    await db.commit()
+
+    async with _locked_pr_session(ctx, number) as db:
+        if gh is not None:
+            current = await gh.get_pull_request(
+                ctx["owner"],
+                ctx["repo"],
+                number,
+                ctx["installation_id"],
+            )
+            if not _is_current(current, sha):
+                return
+
+        await _enqueue(db, ctx, number, sha)
 
 
-async def handle_ci_event(gh: GitHubClient, ctx: dict, event: str, payload: dict) -> None:
+async def cancel_pending_health_checks(ctx: dict, number: int) -> None:
+    if not isinstance(number, int) or isinstance(number, bool):
+        return
+
+    async with _locked_pr_session(ctx, number) as db:
+        await db.execute(
+            delete(PendingPRHealthCheck).where(
+                PendingPRHealthCheck.owner == ctx["owner"],
+                PendingPRHealthCheck.repo == ctx["repo"],
+                PendingPRHealthCheck.pr_number == number,
+            )
+        )
+
+
+async def handle_ci_event(
+    gh: GitHubClient,
+    ctx: dict,
+    event: str,
+    payload: dict,
+) -> None:
     if not wait_for_ci(ctx["config"]):
         return
 
-    sha = payload.get("sha") if event == "status" else (payload.get(event) or {}).get("head_sha")
+    sha = (
+        payload.get("sha")
+        if event == "status"
+        else (payload.get(event) or {}).get("head_sha")
+    )
     if not isinstance(sha, str) or not _SHA.fullmatch(sha):
         return
 
-    db: AsyncSession = ctx["db"]
     prs = await gh.list_pull_requests_for_commit(
-        ctx["owner"], ctx["repo"], sha, ctx["installation_id"],
+        ctx["owner"],
+        ctx["repo"],
+        sha,
+        ctx["installation_id"],
     )
-    # GitHub may omit PRs from fork check-event payloads. Resolve by commit and
-    # discard old heads even if GitHub still associates them with the PR.
-    for pr in prs:
-        if _is_current(pr, sha):
-            await _enqueue(db, ctx, pr["number"], sha)
 
-    await db.commit()
+    # GitHub may omit PRs from fork check-event payloads. Resolve candidates
+    # by commit, then re-fetch each PR while holding its queue lock. The
+    # candidate list itself may be stale by the time this event is handled.
+    for pr in prs:
+        number = pr.get("number")
+        if not isinstance(number, int) or isinstance(number, bool):
+            continue
+
+        async with _locked_pr_session(ctx, number) as db:
+            current = await gh.get_pull_request(
+                ctx["owner"],
+                ctx["repo"],
+                number,
+                ctx["installation_id"],
+            )
+            if _is_current(current, sha):
+                await _enqueue(db, ctx, number, sha)
 
 
 async def read_ci_state(
-    gh: GitHubClient, owner: str, repo: str, sha: str, inst: int,
+    gh: GitHubClient,
+    owner: str,
+    repo: str,
+    sha: str,
+    inst: int,
 ) -> CIState:
     runs = await gh.list_check_runs(owner, repo, sha, inst)
     status = await gh.get_combined_status(owner, repo, sha, inst)
@@ -139,10 +286,17 @@ async def read_ci_state(
 
 
 async def _run_check(
-    gh: GitHubClient, config_loader: ConfigLoader, db: AsyncSession, job: RowMapping,
+    gh: GitHubClient,
+    config_loader: ConfigLoader,
+    db: AsyncSession,
+    job: RowMapping,
 ) -> datetime | None:
     owner, repo, number, sha, inst = (
-        job["owner"], job["repo"], job["pr_number"], job["head_sha"], job["installation_id"],
+        job["owner"],
+        job["repo"],
+        job["pr_number"],
+        job["head_sha"],
+        job["installation_id"],
     )
     try:
         pr = await gh.get_pull_request(owner, repo, number, inst)
@@ -185,60 +339,98 @@ async def _run_check(
         if current.get("body") != pr.get("body"):
             description_changed = True
             return False
-        active = await db.scalar(select(PendingPRHealthCheck.id).where(
-            PendingPRHealthCheck.id == job["id"],
-            PendingPRHealthCheck.version == job["version"],
-            PendingPRHealthCheck.lease_until == job["lease_until"],
-            PendingPRHealthCheck.lease_until > datetime.now(UTC),
-        ))
+        active = await db.scalar(
+            select(PendingPRHealthCheck.id).where(
+                PendingPRHealthCheck.id == job["id"],
+                PendingPRHealthCheck.version == job["version"],
+                PendingPRHealthCheck.lease_until == job["lease_until"],
+                PendingPRHealthCheck.lease_until > datetime.now(UTC),
+            )
+        )
         return active is not None
 
-    ctx = {"owner": owner, "repo": repo, "installation_id": inst, "config": config, "db": db}
+    ctx = {
+        "owner": owner,
+        "repo": repo,
+        "installation_id": inst,
+        "config": config,
+        "db": db,
+    }
     await PRHealthWorkflow(gh).score_pr(
-        ctx, {"pull_request": pr}, ci_passing=ci_passing, before_publish=before_publish,
+        ctx,
+        {"pull_request": pr},
+        ci_passing=ci_passing,
+        before_publish=before_publish,
     )
     return datetime.now(UTC) if description_changed else None
 
 
-async def _finish_check(db: AsyncSession, job: RowMapping, run_after: datetime | None) -> None:
+async def _finish_check(
+    db: AsyncSession,
+    job: RowMapping,
+    run_after: datetime | None,
+) -> None:
     active_lease = (
         PendingPRHealthCheck.id == job["id"],
         PendingPRHealthCheck.lease_until == job["lease_until"],
     )
     same_version = PendingPRHealthCheck.version == job["version"]
     if run_after is None:
-        await db.execute(delete(PendingPRHealthCheck).where(*active_lease, same_version))
+        await db.execute(
+            delete(PendingPRHealthCheck).where(*active_lease, same_version)
+        )
     else:
         await db.execute(
-            update(PendingPRHealthCheck).where(*active_lease, same_version)
+            update(PendingPRHealthCheck)
+            .where(*active_lease, same_version)
             .values(lease_until=None, run_after=run_after)
         )
     # Preserve the newer event's due time if it arrived while this worker ran.
-    await db.execute(update(PendingPRHealthCheck).where(*active_lease).values(lease_until=None))
+    await db.execute(
+        update(PendingPRHealthCheck)
+        .where(*active_lease)
+        .values(lease_until=None)
+    )
     await db.commit()
 
 
 def _due_checks(now: datetime):
     return (
         PendingPRHealthCheck.run_after <= now,
-        or_(PendingPRHealthCheck.lease_until.is_(None), PendingPRHealthCheck.lease_until <= now),
+        or_(
+            PendingPRHealthCheck.lease_until.is_(None),
+            PendingPRHealthCheck.lease_until <= now,
+        ),
     )
 
 
 async def run_pending_health_checks(
-    gh: GitHubClient, config_loader: ConfigLoader, session_factory: async_sessionmaker[AsyncSession],
+    gh: GitHubClient,
+    config_loader: ConfigLoader,
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as db:
-        ids = list(await db.scalars(
-            select(PendingPRHealthCheck.id).where(*_due_checks(datetime.now(UTC)))
-            .order_by(PendingPRHealthCheck.run_after, PendingPRHealthCheck.id).limit(30)
-        ))
+        ids = list(
+            await db.scalars(
+                select(PendingPRHealthCheck.id)
+                .where(*_due_checks(datetime.now(UTC)))
+                .order_by(
+                    PendingPRHealthCheck.run_after,
+                    PendingPRHealthCheck.id,
+                )
+                .limit(30)
+            )
+        )
 
     for job_id in ids:
         async with session_factory() as db:
             now = datetime.now(UTC)
             claim = await db.execute(
-                update(PendingPRHealthCheck).where(PendingPRHealthCheck.id == job_id, *_due_checks(now))
+                update(PendingPRHealthCheck)
+                .where(
+                    PendingPRHealthCheck.id == job_id,
+                    *_due_checks(now),
+                )
                 .values(lease_until=now + WORKER_LEASE)
                 .returning(*PendingPRHealthCheck.__table__.columns)
             )
