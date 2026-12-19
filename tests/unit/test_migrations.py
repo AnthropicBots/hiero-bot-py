@@ -304,3 +304,43 @@ def test_make_alembic_config_preserves_percent_encoded_database_url():
     config = make_alembic_config(database_url)
 
     assert config.get_main_option("sqlalchemy.url") == database_url
+
+
+async def test_webhook_delivery_event_migration_preserves_existing_records(tmp_path):
+    """Existing delivery claims survive upgrading and downgrading the event column."""
+    url = f"sqlite+aiosqlite:///{tmp_path / 'webhook_deliveries.db'}"
+    test_engine = create_async_engine(url, future=True)
+    cfg = make_alembic_config(url)
+    previous_revision = "a0c58b3d7e24"
+    try:
+        async with test_engine.begin() as conn:
+            await conn.run_sync(_upgrade_to_revision, cfg, previous_revision)
+            await conn.execute(text(
+                "INSERT INTO webhook_deliveries (id, received_at) "
+                "VALUES ('legacy-delivery', '2026-01-20 00:00:00')"
+            ))
+
+        # Exercise the same automatic migration path used by app startup.
+        await init_db(target_engine=test_engine)
+        async with test_engine.connect() as conn:
+            row = (await conn.execute(text(
+                "SELECT id, received_at, event FROM webhook_deliveries"
+            ))).one()
+            assert tuple(row) == ("legacy-delivery", "2026-01-20 00:00:00", None)
+
+        async with test_engine.begin() as conn:
+            await conn.run_sync(_downgrade_to_revision, cfg, previous_revision)
+            row = (await conn.execute(text(
+                "SELECT id, received_at FROM webhook_deliveries"
+            ))).one()
+            assert tuple(row) == ("legacy-delivery", "2026-01-20 00:00:00")
+
+        await init_db(target_engine=test_engine)
+        async with test_engine.connect() as conn:
+            await conn.run_sync(_check_sync, cfg)
+            row = (await conn.execute(text(
+                "SELECT id, received_at, event FROM webhook_deliveries"
+            ))).one()
+            assert tuple(row) == ("legacy-delivery", "2026-01-20 00:00:00", None)
+    finally:
+        await test_engine.dispose()

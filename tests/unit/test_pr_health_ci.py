@@ -103,7 +103,7 @@ async def test_pending_head_waits_then_scores_on_check_event(ctx, db, mock_gh):
     mock_gh.list_pull_requests_for_commit = AsyncMock(return_value=[pr])
 
     request = Mock()
-    request.headers = {"X-GitHub-Event": "check_run"}
+    request.headers = {"X-GitHub-Event": "check_run", "X-GitHub-Delivery": "ci-completed"}
     request.body = AsyncMock(return_value=b"")
     request.json = AsyncMock(return_value={
         "action": "completed",

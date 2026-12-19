@@ -167,7 +167,7 @@ http://localhost:8000
 
 ### Existing databases
 
-Databases already tracked by Alembic are upgraded to the latest migration automatically during startup.
+Databases already tracked by Alembic are upgraded to the latest migration automatically during startup. The webhook delivery event migration preserves existing delivery IDs and timestamps; legacy deliveries have no recorded event.
 
 For an existing database without an `alembic_version` table:
 
