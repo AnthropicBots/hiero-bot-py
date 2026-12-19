@@ -61,6 +61,11 @@ MAX_TOKENS = 4096
 # Backoff between retries, in seconds. Overridable so tests don't sleep.
 RETRY_BASE_DELAY = 1.0
 
+# Sentinel returned by JSON parse_int when an integer token exceeds Python's
+# string-to-int conversion limit, so comment lines can be skipped without
+# failing an otherwise valid review.
+_OVERSIZED_INT = object()
+
 
 class AIReviewer:
     """
@@ -211,9 +216,16 @@ Respond with JSON only:
 }}"""
 
     @staticmethod
+    def _parse_json_int(raw: str) -> Any:
+        try:
+            return int(raw)
+        except ValueError:
+            return _OVERSIZED_INT
+
+    @staticmethod
     def _parse_comment_line(value: Any) -> int | None:
         """Parse an inline comment line number, clamping values below 1 to 1."""
-        if isinstance(value, bool):
+        if value is _OVERSIZED_INT or isinstance(value, bool):
             return None
         if isinstance(value, int):
             return max(1, value)
@@ -239,7 +251,7 @@ Respond with JSON only:
 
             match = re.search(r"\{.*\}", clean, re.DOTALL)
             clean = match.group(0) if match else clean
-            parsed = json.loads(clean)
+            parsed = json.loads(clean, parse_int=AIReviewer._parse_json_int)
             if (
                 not isinstance(parsed, dict)
                 or not isinstance(parsed.get("summary"), str)

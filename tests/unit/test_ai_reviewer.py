@@ -614,3 +614,33 @@ async def test_review_flow_survives_invalid_comment_line_with_stub_backend():
             "severity": "error",
         }
     ]
+
+
+def test_parse_skips_comment_with_unquoted_oversized_int_line():
+    oversized = "9" * 5000
+    raw_json = (
+        "{"
+        '"summary": "Overall solid change.", '
+        '"verdict": "request_changes", '
+        '"score": 68, '
+        '"comments": ['
+        f'{{"path": "src/bad.py", "line": {oversized}, "body": "Huge int line", "severity": "warning"}}, '
+        '{"path": "src/good.py", "line": 14, "body": "Valid sibling comment", "severity": "error"}'
+        "]"
+        "}"
+    )
+
+    result = AIReviewer(StubBackend())._parse(raw_json)
+
+    assert result["failed"] is False
+    assert result["summary"] == "Overall solid change."
+    assert result["verdict"] == "request_changes"
+    assert result["score"] == 68
+    assert result["comments"] == [
+        {
+            "path": "src/good.py",
+            "line": 14,
+            "body": "Valid sibling comment",
+            "severity": "error",
+        }
+    ]
