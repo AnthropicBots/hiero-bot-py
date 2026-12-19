@@ -220,7 +220,10 @@ Respond with JSON only:
         if isinstance(value, str):
             stripped = value.strip()
             if re.fullmatch(r"[+-]?[0-9]+", stripped):
-                return max(1, int(stripped))
+                try:
+                    return max(1, int(stripped))
+                except ValueError:
+                    return None
         return None
 
     @staticmethod

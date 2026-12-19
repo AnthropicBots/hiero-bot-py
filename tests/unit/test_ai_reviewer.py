@@ -462,6 +462,7 @@ async def test_incomplete_review_is_marked_failed(response):
         "10-12",
         "12.5",
         "1_000",
+        "9" * 5000,
     ],
 )
 def test_parse_skips_comment_with_invalid_line_and_preserves_review(invalid_line):
