@@ -66,5 +66,5 @@ The current security controls include:
 - **HMAC webhook verification:** GitHub webhook signatures are verified using HMAC-SHA256 with constant-time comparison.
 - **Replay protection:** GitHub delivery IDs are tracked for a limited TTL so previously processed deliveries are rejected.
 - **Dual-secret rotation:** A current webhook secret and optional previous secret can be accepted simultaneously during zero-downtime rotation.
-- **Dashboard authentication:** Dashboard/API access can be protected with HTTP Basic Authentication using constant-time credential comparison.
+- **Dashboard authentication:** GitHub OAuth and signed, database-backed sessions protect dashboard data and API access. Protected API routes require authentication by default, with repository-level authorization enforced separately. The health endpoint remains public.
 - **Rate limiting:** Webhook and API requests have separate configurable rate limits.

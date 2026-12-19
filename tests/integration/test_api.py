@@ -1,11 +1,16 @@
 # tests/integration/test_api.py
 
+from copy import copy
+
 import pytest
 import pytest_asyncio
+from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.api.routes import router as api_router
 from app.auth.dependencies import get_current_user, get_current_user_optional
+from app.auth.session import SESSION_COOKIE_NAME, create_db_session
 from app.db.database import Base, get_db
 from app.db.models import (
     Account,
@@ -69,9 +74,39 @@ async def test_healthz(client):
 
 
 @pytest.mark.asyncio
-async def test_api_health(client):
-    r = await client.get("/api/v1/health")
+async def test_api_health():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        r = await client.get("/api/v1/health")
     assert r.status_code == 200
+    assert r.json() == {"status": "ok", "service": "hiero-maintainer-bot"}
+
+
+@pytest.mark.asyncio
+async def test_api_router_requires_authentication_by_default(test_db):
+    # Test a new endpoint that has no explicit route-level auth dependency.
+    test_router = copy(api_router)
+    test_router.routes = []
+
+    @test_router.get("/auth-regression")
+    async def endpoint():
+        return {"ok": True}
+
+    test_app = FastAPI()
+    test_app.include_router(test_router)
+    test_app.dependency_overrides[get_db] = lambda: test_db
+
+    async with AsyncClient(
+        transport=ASGITransport(app=test_app), base_url="http://test"
+    ) as client:
+        denied = await client.get("/api/v1/auth-regression")
+        assert denied.status_code == 401
+        assert denied.json()["detail"] == "Authentication required"
+
+        _, cookie_value = await create_db_session(test_db, user_id=1)
+        client.cookies.set(SESSION_COOKIE_NAME, cookie_value)
+        allowed = await client.get("/api/v1/auth-regression")
+        assert allowed.status_code == 200
+        assert allowed.json() == {"ok": True}
 
 
 @pytest.mark.asyncio
