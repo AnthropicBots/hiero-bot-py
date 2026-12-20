@@ -34,7 +34,14 @@ from app.workflows.counters import (
 from app.workflows.issuemanagement import IssueManagementWorkflow
 from app.workflows.milestone_notices import deliver_milestone, queue_milestone
 from app.workflows.onboarding import OnboardingWorkflow
-from app.workflows.pr_health_ci import handle_ci_event, queue_health_check, wait_for_ci
+from app.workflows.pr_actionable import is_actionable_pr
+from app.workflows.pr_health_ci import (
+    cancel_pending_health_checks,
+    handle_ci_event,
+    locked_pr_session,
+    queue_health_check,
+    wait_for_ci,
+)
 from app.workflows.pr_size import PRSizeWorkflow
 from app.workflows.prhealth import PRHealthWorkflow
 from app.workflows.progression import ProgressionWorkflow
@@ -329,6 +336,12 @@ class WebhookRouter:
         if not pr:
             return
 
+        if action == "converted_to_draft":
+            number = pr.get("number")
+            if isinstance(number, int) and not isinstance(number, bool):
+                await cancel_pending_health_checks(ctx, number)
+            return
+
         if action == "opened" and pr.get("draft"):
             return
 
@@ -336,17 +349,22 @@ class WebhookRouter:
         premium = account is not None and is_premium(account)
 
         if action in ("opened", "ready_for_review", "synchronize", "reopened"):
-            # Each step is isolated: one failing (e.g. GitHub rejecting a reviewer
-            # request with 422) must not silently skip the steps after it.
+            # Keep quality-gate behavior separate from the health, size, and
+            # conflict workflows governed by the actionable-PR predicate.
             await self._run_step(
                 "quality gates", wf_pr.handle_pr_opened(ctx, payload, action), ctx
             )
+
+            if not is_actionable_pr(pr):
+                return
 
             # Reviewer assignment is a Premium feature (AI-powered rota).
             if action in ("opened", "ready_for_review"):
                 if premium:
                     await self._run_step(
-                        "reviewer assignment", wf_reviewer.handle_pr_opened(ctx, payload), ctx
+                        "reviewer assignment",
+                        wf_reviewer.handle_pr_opened(ctx, payload),
+                        ctx,
                     )
                 else:
                     log.debug(
@@ -356,30 +374,69 @@ class WebhookRouter:
                     )
 
             # PR health scoring is available to all accounts (free feature).
-            await self._run_step("health scoring", self._schedule_health_score(ctx, payload), ctx)
-            if not pr.get("draft"):
-                await self._run_step(
-                    "PR size labeling", PRSizeWorkflow(self._gh).label_pr(ctx, pr.get("number")), ctx
-                )
-
-            if not pr.get("draft"):
-                await self._run_step(
-                    "conflict labeling",
-                    ConflictLabelWorkflow(self._gh).handle_pr_event(ctx, payload, action),
-                    ctx,
-                )
-
-        elif action == "edited" and not pr.get("draft") and "body" in (payload.get("changes") or {}):
-            await self._run_step("health scoring", self._schedule_health_score(ctx, payload), ctx)
-
+            await self._run_step(
+                "health scoring",
+                self._schedule_health_score(ctx, payload),
+                ctx,
+            )
+            await self._run_step(
+                "PR size labeling",
+                PRSizeWorkflow(self._gh).label_pr(ctx, pr.get("number")),
+                ctx,
+            )
+            await self._run_step(
+                "conflict labeling",
+                ConflictLabelWorkflow(self._gh).handle_pr_event(ctx, payload, action),
+                ctx,
+            )
         elif action == "closed" and pr.get("merged"):
             await wf_prog.handle_merged_pr(ctx, payload)
 
     async def _schedule_health_score(self, ctx: dict, payload: dict) -> None:
+        pr = payload["pull_request"]
+
         if wait_for_ci(ctx["config"]):
-            await queue_health_check(ctx, payload["pull_request"])
-        else:
-            await PRHealthWorkflow(self._gh).score_pr(ctx, payload)
+            await queue_health_check(ctx, pr, self._gh)
+            return
+
+        number = pr.get("number")
+        expected_sha = (pr.get("head") or {}).get("sha")
+        if not isinstance(expected_sha, str) or not expected_sha:
+            log.warning(
+                "Skipping PR health scoring for #%s: webhook payload has no head SHA",
+                number,
+            )
+            return
+        if not isinstance(number, int) or isinstance(number, bool):
+            log.warning(
+                "Skipping PR health scoring: webhook payload has an invalid PR number"
+            )
+            return
+
+        async def before_publish() -> bool:
+            current = await self._gh.get_pull_request(
+                ctx["owner"],
+                ctx["repo"],
+                number,
+                ctx["installation_id"],
+            )
+            return (
+                is_actionable_pr(current)
+                and (current.get("head") or {}).get("sha") == expected_sha
+            )
+
+        # Share the same per-PR lock used by CI queueing and worker publication.
+        async with locked_pr_session(ctx, number) as publish_db:
+            publish_ctx = {
+                **ctx,
+                "db": publish_db,
+            }
+
+            await PRHealthWorkflow(self._gh).score_pr(
+                publish_ctx,
+                payload,
+                before_publish=before_publish,
+            )
 
     @staticmethod
     async def _run_step(name: str, step, ctx: dict) -> None:

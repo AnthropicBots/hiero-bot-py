@@ -13,6 +13,20 @@ jobs:
   test:
     name: Test (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: hiero
+          POSTGRES_PASSWORD: hiero_test_password
+          POSTGRES_DB: hiero_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U hiero -d hiero_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     strategy:
       matrix:
         python-version: ["3.11", "3.12"]
@@ -23,7 +37,10 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
       - run: pip install -r requirements-dev.txt
-      - run: python -m pytest tests/unit/ tests/integration/ --cov=app --cov-report=xml --cov-fail-under=60 -q
+      - name: Run tests
+        run: python -m pytest tests/unit/ tests/integration/ --cov=app --cov-report=xml --cov-fail-under=60 -q
+        env:
+          TEST_POSTGRES_URL: postgresql+asyncpg://hiero:hiero_test_password@localhost:5432/hiero_test
       - uses: actions/upload-artifact@v4
         with:
           name: coverage-${{ matrix.python-version }}

@@ -1,10 +1,12 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from sqlalchemy import select, update
-from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy import event, select, update
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.db.database import Base
 from app.db.models import PendingPRHealthCheck, PRHealthScore
 from app.github.webhooks import WebhookRouter
 from app.workflows import pr_health_ci as ci
@@ -63,16 +65,38 @@ async def test_ci_state_for_current_head(mock_gh, run, status_count, combined, s
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("event", ["check_run", "check_suite", "status"])
-async def test_ci_event_queues_only_open_non_draft_prs_for_its_head(ctx, db, mock_gh, event):
+async def test_ci_event_queues_only_open_non_draft_prs_for_its_head(
+    ctx, db, mock_gh, event
+):
     router = WebhookRouter(mock_gh, make_config_loader(ctx))
+
+    candidates = [
+        make_pr(),
+        {**make_pr(OLD_HEAD), "number": 13},
+        {**make_pr(draft=True), "number": 14},
+    ]
     mock_gh.list_pull_requests_for_commit = AsyncMock(
-        return_value=[make_pr(), {**make_pr(OLD_HEAD), "number": 13}, {**make_pr(draft=True), "number": 14}],
+        return_value=candidates,
     )
+
+    current_prs = {
+        12: make_pr(),
+        13: {**make_pr(OLD_HEAD), "number": 13},
+        14: {**make_pr(draft=True), "number": 14},
+    }
+
+    async def get_current_pr(owner, repo, number, installation_id):
+        return current_prs[number]
+
+    mock_gh.get_pull_request = AsyncMock(side_effect=get_current_pr)
+
     payload = {"sha": HEAD} if event == "status" else {event: {"head_sha": HEAD}}
 
     await router._dispatch(event, payload, ctx)
 
-    mock_gh.list_pull_requests_for_commit.assert_awaited_once_with("hiero", "sdk-js", HEAD, 42)
+    mock_gh.list_pull_requests_for_commit.assert_awaited_once_with(
+        "hiero", "sdk-js", HEAD, 42
+    )
     row = (await db.scalars(select(PendingPRHealthCheck))).one()
     assert (row.pr_number, row.head_sha) == (12, HEAD)
     mock_gh.add_label.assert_not_awaited()
@@ -173,6 +197,337 @@ async def test_stale_head_is_discarded_before_reading_ci(ctx, db, mock_gh):
 
 
 @pytest.mark.asyncio
+async def test_new_commit_replaces_older_pending_health_check(ctx, db):
+    await ci.queue_health_check(ctx, make_pr(OLD_HEAD))
+    await ci.queue_health_check(ctx, make_pr(HEAD))
+
+    rows = (await db.scalars(select(PendingPRHealthCheck))).all()
+
+    assert len(rows) == 1
+    assert rows[0].pr_number == 12
+    assert rows[0].head_sha == HEAD
+
+
+@pytest.mark.asyncio
+async def test_new_commit_during_worker_run_prevents_old_commit_scoring(
+    ctx, db, mock_gh, monkeypatch
+):
+    original = make_pr()
+    newer = make_pr(OLD_HEAD)
+
+    await ci.queue_health_check(ctx, original)
+
+    current_pr = original
+
+    async def new_commit_arrives(*args, **kwargs):
+        nonlocal current_pr
+        current_pr = newer
+        mock_gh.get_pull_request.return_value = current_pr
+
+        await ci.queue_health_check(ctx, newer, mock_gh)
+        return ci.CIState.PASSED
+
+    monkeypatch.setattr(ci, "read_ci_state", new_commit_arrives)
+    mock_gh.get_pull_request = AsyncMock(return_value=original)
+
+    factory = async_sessionmaker(db.bind, expire_on_commit=False)
+
+    await ci.run_pending_health_checks(
+        mock_gh,
+        make_config_loader(ctx),
+        factory,
+    )
+
+    mock_gh.add_label.assert_not_awaited()
+    mock_gh.post_comment.assert_not_awaited()
+    assert (await db.scalars(select(PRHealthScore))).all() == []
+
+    rows = (await db.scalars(select(PendingPRHealthCheck))).all()
+    assert len(rows) == 1
+    assert rows[0].head_sha == OLD_HEAD
+    assert rows[0].lease_until is None
+
+
+@pytest.mark.asyncio
+async def test_new_commit_waits_for_direct_health_publication_lock(
+    ctx, mock_gh, tmp_path, monkeypatch
+):
+    original = make_pr()
+    newer = make_pr(OLD_HEAD)
+
+    ctx["config"].workflows.pr_health.signals.ci_passing.enabled = False
+
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / 'direct-pr-health-lock.db'}",
+        future=True,
+    )
+
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    publication_started = asyncio.Event()
+    allow_publication = asyncio.Event()
+    enqueue_lock_attempted = asyncio.Event()
+    lock_attempts = 0
+
+    def observe_lock_attempt(
+        conn, cursor, statement, parameters, execution_context, executemany
+    ):
+        nonlocal lock_attempts
+
+        if statement.strip().upper() == "BEGIN IMMEDIATE":
+            lock_attempts += 1
+            if lock_attempts == 2:
+                enqueue_lock_attempted.set()
+
+    event.listen(
+        engine.sync_engine,
+        "before_cursor_execute",
+        observe_lock_attempt,
+    )
+
+    async def blocked_score(
+        self,
+        score_ctx,
+        payload,
+        *,
+        ci_passing=None,
+        before_publish=None,
+    ):
+        assert await before_publish() is True
+        publication_started.set()
+        await allow_publication.wait()
+
+    monkeypatch.setattr(ci.PRHealthWorkflow, "score_pr", blocked_score)
+
+    direct_task = None
+    enqueue_task = None
+
+    try:
+        async with factory() as source_db:
+            direct_ctx = {
+                **ctx,
+                "db": source_db,
+            }
+
+            mock_gh.get_pull_request = AsyncMock(
+                side_effect=[original, newer]
+            )
+
+            router = WebhookRouter(
+                mock_gh,
+                make_config_loader(ctx),
+            )
+
+            direct_task = asyncio.create_task(
+                router._schedule_health_score(
+                    direct_ctx,
+                    {"pull_request": original},
+                )
+            )
+
+            await asyncio.wait_for(
+                publication_started.wait(),
+                timeout=5,
+            )
+
+            async def enqueue_new_commit():
+                await ci.queue_health_check(
+                    direct_ctx,
+                    newer,
+                    mock_gh,
+                )
+
+            enqueue_task = asyncio.create_task(enqueue_new_commit())
+
+            await asyncio.wait_for(
+                enqueue_lock_attempted.wait(),
+                timeout=5,
+            )
+
+            assert not enqueue_task.done()
+
+            allow_publication.set()
+
+            await asyncio.wait_for(direct_task, timeout=10)
+            await asyncio.wait_for(enqueue_task, timeout=10)
+
+        async with factory() as verify_db:
+            rows = (
+                await verify_db.scalars(
+                    select(PendingPRHealthCheck)
+                )
+            ).all()
+
+        assert len(rows) == 1
+        assert rows[0].head_sha == OLD_HEAD
+
+    finally:
+        allow_publication.set()
+
+        for task in (enqueue_task, direct_task):
+            if task is not None and not task.done():
+                task.cancel()
+
+        await asyncio.gather(
+            *(
+                task
+                for task in (enqueue_task, direct_task)
+                if task is not None
+            ),
+            return_exceptions=True,
+        )
+
+        event.remove(
+            engine.sync_engine,
+            "before_cursor_execute",
+            observe_lock_attempt,
+        )
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_new_commit_waits_for_worker_publication_lock(
+    ctx, mock_gh, tmp_path, monkeypatch
+):
+    original = make_pr()
+    newer = make_pr(OLD_HEAD)
+
+    ctx["config"].workflows.pr_health.signals.ci_passing.enabled = False
+
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / 'worker-pr-health-lock.db'}",
+        future=True,
+    )
+
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    publication_started = asyncio.Event()
+    allow_publication = asyncio.Event()
+    enqueue_lock_attempted = asyncio.Event()
+    lock_attempts = 0
+
+    def observe_lock_attempt(
+        conn, cursor, statement, parameters, execution_context, executemany
+    ):
+        nonlocal lock_attempts
+
+        if statement.strip().upper() == "BEGIN IMMEDIATE":
+            lock_attempts += 1
+            if lock_attempts == 2:
+                enqueue_lock_attempted.set()
+
+    event.listen(
+        engine.sync_engine,
+        "before_cursor_execute",
+        observe_lock_attempt,
+    )
+
+    async def blocked_score(
+        self,
+        score_ctx,
+        payload,
+        *,
+        ci_passing=None,
+        before_publish=None,
+    ):
+        assert await before_publish() is True
+        publication_started.set()
+        await allow_publication.wait()
+
+    monkeypatch.setattr(ci.PRHealthWorkflow, "score_pr", blocked_score)
+
+    worker_task = None
+    enqueue_task = None
+
+    try:
+        async with factory() as source_db:
+            worker_ctx = {
+                **ctx,
+                "db": source_db,
+            }
+
+            await ci.queue_health_check(worker_ctx, original)
+
+            mock_gh.get_pull_request = AsyncMock(
+                side_effect=[original, original, newer]
+            )
+
+            worker_task = asyncio.create_task(
+                ci.run_pending_health_checks(
+                    mock_gh,
+                    make_config_loader(ctx),
+                    factory,
+                )
+            )
+
+            await asyncio.wait_for(
+                publication_started.wait(),
+                timeout=5,
+            )
+
+            async def enqueue_new_commit():
+                await ci.queue_health_check(
+                    worker_ctx,
+                    newer,
+                    mock_gh,
+                )
+
+            enqueue_task = asyncio.create_task(enqueue_new_commit())
+
+            await asyncio.wait_for(
+                enqueue_lock_attempted.wait(),
+                timeout=5,
+            )
+
+            assert not enqueue_task.done()
+
+            allow_publication.set()
+
+            await asyncio.wait_for(worker_task, timeout=10)
+            await asyncio.wait_for(enqueue_task, timeout=10)
+
+        async with factory() as verify_db:
+            rows = (
+                await verify_db.scalars(
+                    select(PendingPRHealthCheck)
+                )
+            ).all()
+
+        assert len(rows) == 1
+        assert rows[0].head_sha == OLD_HEAD
+        assert rows[0].lease_until is None
+
+    finally:
+        allow_publication.set()
+
+        for task in (enqueue_task, worker_task):
+            if task is not None and not task.done():
+                task.cancel()
+
+        await asyncio.gather(
+            *(
+                task
+                for task in (enqueue_task, worker_task)
+                if task is not None
+            ),
+            return_exceptions=True,
+        )
+
+        event.remove(
+            engine.sync_engine,
+            "before_cursor_execute",
+            observe_lock_attempt,
+        )
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_head_change_during_scoring_prevents_effects(ctx, db, mock_gh):
     await ci.queue_health_check(ctx, make_pr())
     mock_gh.get_pull_request = AsyncMock(side_effect=[make_pr(), make_pr(OLD_HEAD)])
@@ -186,39 +541,48 @@ async def test_head_change_during_scoring_prevents_effects(ctx, db, mock_gh):
 
 
 @pytest.mark.asyncio
-async def test_edited_pr_description_rescores_the_existing_head(ctx, db, mock_gh):
-    original = make_pr()
-    edited = {**original, "body": "No linked issue now."}
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"title": {"from": "old title"}},
+        {"body": {"from": "Fixes #10"}},
+        {
+            "title": {"from": "old title"},
+            "body": {"from": "Fixes #10"},
+        },
+    ],
+)
+async def test_edited_pr_does_not_queue_health_scoring(
+    ctx, db, mock_gh, changes
+):
+    original = {**make_pr(), "title": "Old title"}
+    edited = {**original}
+
+    if "title" in changes:
+        edited["title"] = "Updated title"
+
+    if "body" in changes:
+        edited["body"] = "Updated description."
     mock_gh.get_pull_request = AsyncMock(return_value=original)
-    make_ci(mock_gh, runs=[{"status": "completed", "conclusion": "success"}])
+
     loader = make_config_loader(ctx)
-    factory = async_sessionmaker(db.bind, expire_on_commit=False)
     router = WebhookRouter(mock_gh, loader)
 
-    await ci.queue_health_check(ctx, original)
-    await ci.run_pending_health_checks(mock_gh, loader, factory)
-    original_score = (await db.scalars(select(PRHealthScore))).one()
-    assert original_score.score == 50
-    assert original_score.ci_passing is True
+    await router._dispatch(
+        "pull_request",
+        {
+            "action": "edited",
+            "pull_request": edited,
+            "changes": changes,
+        },
+        ctx,
+    )
 
-    await router._dispatch("pull_request", {
-        "action": "edited", "pull_request": edited, "changes": {"title": {"from": "old"}},
-    }, ctx)
     assert (await db.scalars(select(PendingPRHealthCheck))).all() == []
-
-    await router._dispatch("pull_request", {
-        "action": "edited", "pull_request": edited, "changes": {"body": {"from": original["body"]}},
-    }, ctx)
-    pending = (await db.scalars(select(PendingPRHealthCheck))).one()
-    assert pending.head_sha == HEAD
-
-    mock_gh.get_pull_request.return_value = edited
-    await ci.run_pending_health_checks(mock_gh, loader, factory)
-    rows = (await db.scalars(select(PRHealthScore).execution_options(populate_existing=True))).all()
-    assert len(rows) == 1
-    assert rows[0].score == 30
-    assert rows[0].has_linked_issue is False
-    assert rows[0].ci_passing is True
+    assert (await db.scalars(select(PRHealthScore))).all() == []
+    mock_gh.get_pull_request.assert_not_awaited()
+    mock_gh.add_label.assert_not_awaited()
+    mock_gh.post_comment.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -262,8 +626,29 @@ async def test_event_received_during_worker_lease_is_preserved(ctx, db, mock_gh,
 
 
 @pytest.mark.asyncio
+async def test_converted_to_draft_cancels_pending_health_check(ctx, db, mock_gh):
+    await ci.queue_health_check(ctx, make_pr())
+
+    router = WebhookRouter(mock_gh, make_config_loader(ctx))
+
+    await router._dispatch(
+        "pull_request",
+        {
+            "action": "converted_to_draft",
+            "pull_request": make_pr(draft=True),
+        },
+        ctx,
+    )
+
+    assert (await db.scalars(select(PendingPRHealthCheck))).all() == []
+    mock_gh.add_label.assert_not_awaited()
+    mock_gh.post_comment.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_pull_request_opened_queues_ci_without_publishing_health(ctx, db, mock_gh):
     router = WebhookRouter(mock_gh, make_config_loader(ctx))
+    mock_gh.get_pull_request = AsyncMock(return_value=make_pr())
     with (
         patch("app.github.webhooks.PullRequestWorkflow") as quality,
         patch("app.github.webhooks.PRSizeWorkflow") as size,

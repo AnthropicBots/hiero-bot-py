@@ -673,3 +673,181 @@ async def test_score_pr_missing_or_ghost_author(mock_gh, ctx, user_val):
     mock_gh.list_pr_files.assert_not_awaited()
     mock_gh.add_label.assert_not_awaited()
 
+
+@pytest.mark.asyncio
+async def test_unchanged_score_does_not_update_existing_comment(mock_gh, ctx, db):
+    config = ctx["config"].workflows.pr_health
+    config.signals.tests.enabled = False
+    config.signals.ci_passing.enabled = False
+    config.signals.dco.enabled = False
+
+    workflow = PRHealthWorkflow(mock_gh)
+    payload = make_payload(make_pr(number=201, body="fix stuff"))
+
+    mock_gh.list_pr_files.return_value = [{"filename": "src/app.py"}]
+
+    await workflow.score_pr(ctx, payload)
+
+    original_comment = mock_gh.post_comment.call_args.args[3]
+
+    original_score = (
+        await db.scalars(
+            select(PRHealthScore).where(PRHealthScore.pr_number == 201)
+        )
+    ).one().score
+
+    mock_gh.list_issue_comments.return_value = [
+        {
+            "id": 501,
+            "user": {"type": "Bot"},
+            "body": original_comment,
+        }
+    ]
+    mock_gh.post_comment.reset_mock()
+    mock_gh.update_comment.reset_mock()
+
+    await workflow.score_pr(ctx, payload)
+
+    updated_score = (
+        await db.scalars(
+            select(PRHealthScore).where(PRHealthScore.pr_number == 201)
+        )
+    ).one().score
+
+    assert updated_score == original_score
+    assert mock_gh.update_comment.await_count == 0
+    mock_gh.post_comment.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unchanged_score_restores_missing_health_comment(mock_gh, ctx, db):
+    config = ctx["config"].workflows.pr_health
+    config.signals.tests.enabled = False
+    config.signals.ci_passing.enabled = False
+    config.signals.dco.enabled = False
+
+    workflow = PRHealthWorkflow(mock_gh)
+    payload = make_payload(make_pr(number=204, body="fix stuff"))
+
+    mock_gh.list_pr_files.return_value = [{"filename": "src/app.py"}]
+
+    await workflow.score_pr(ctx, payload)
+
+    original_score = (
+        await db.scalars(
+            select(PRHealthScore).where(PRHealthScore.pr_number == 204)
+        )
+    ).one().score
+
+    mock_gh.list_issue_comments.return_value = []
+    mock_gh.post_comment.reset_mock()
+    mock_gh.update_comment.reset_mock()
+
+    await workflow.score_pr(ctx, payload)
+
+    updated_score = (
+        await db.scalars(
+            select(PRHealthScore).where(PRHealthScore.pr_number == 204)
+        )
+    ).one().score
+
+    assert updated_score == original_score
+    mock_gh.post_comment.assert_awaited_once()
+    assert "Health Score" in mock_gh.post_comment.call_args.args[3]
+    mock_gh.update_comment.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_changed_score_updates_existing_health_comment(mock_gh, ctx, db):
+    config = ctx["config"].workflows.pr_health
+
+    config.signals.tests.enabled = False
+    config.signals.ci_passing.enabled = False
+    config.signals.dco.enabled = False
+
+    workflow = PRHealthWorkflow(mock_gh)
+    payload = make_payload(make_pr(number=202, body="fix stuff"))
+
+    mock_gh.list_pr_files.return_value = [{"filename": "src/app.py"}]
+
+    await workflow.score_pr(ctx, payload)
+
+    old_comment = mock_gh.post_comment.call_args.args[3]
+    old_score = (
+        await db.scalars(
+            select(PRHealthScore).where(PRHealthScore.pr_number == 202)
+        )
+    ).one().score
+
+    mock_gh.list_issue_comments.return_value = [
+        {
+            "id": 502,
+            "user": {"type": "Bot"},
+            "body": old_comment,
+        }
+    ]
+
+    mock_gh.post_comment.reset_mock()
+    mock_gh.update_comment.reset_mock()
+
+    updated_payload = make_payload(
+        make_pr(number=202, body="This fixes the issue. Closes #10")
+    )
+
+    await workflow.score_pr(ctx, updated_payload)
+
+    updated_score = (
+        await db.scalars(
+            select(PRHealthScore).where(PRHealthScore.pr_number == 202)
+        )
+    ).one().score
+
+    assert updated_score > old_score
+    mock_gh.update_comment.assert_awaited_once()
+    assert mock_gh.update_comment.call_args.args[2] == 502
+    assert "PR Health Score" in mock_gh.update_comment.call_args.args[3]
+    mock_gh.post_comment.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_changed_healthy_score_without_comment_does_not_post_comment(
+    mock_gh, ctx, db
+):
+    config = ctx["config"].workflows.pr_health
+
+    config.signals.tests.enabled = False
+    config.signals.ci_passing.enabled = False
+    config.signals.dco.enabled = False
+    config.comment_below = 0
+
+    workflow = PRHealthWorkflow(mock_gh)
+    payload = make_payload(make_pr(number=203, body="fix stuff"))
+
+    mock_gh.list_pr_files.return_value = [{"filename": "src/app.py"}]
+
+    await workflow.score_pr(ctx, payload)
+
+    old_score = (
+        await db.scalars(
+            select(PRHealthScore).where(PRHealthScore.pr_number == 203)
+        )
+    ).one().score
+
+    mock_gh.post_comment.reset_mock()
+    mock_gh.update_comment.reset_mock()
+
+    updated_payload = make_payload(
+        make_pr(number=203, body="This fixes the issue. Closes #10")
+    )
+
+    await workflow.score_pr(ctx, updated_payload)
+
+    updated_score = (
+        await db.scalars(
+            select(PRHealthScore).where(PRHealthScore.pr_number == 203)
+        )
+    ).one().score
+
+    assert updated_score > old_score
+    mock_gh.post_comment.assert_not_awaited()
+    mock_gh.update_comment.assert_not_awaited()

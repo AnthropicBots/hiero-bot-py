@@ -152,7 +152,7 @@ async def test_dispatch_size_label_independent_of_quality_and_health(gh, ctx, ac
     ctx["config"].workflows.pr_health.enabled = False
     router = WebhookRouter(gh, MagicMock())
     with patch.object(PRSizeWorkflow, "label_pr", new_callable=AsyncMock) as label_pr:
-        pr = {"number": 7, "draft": draft}
+        pr = {"number": 7, "state": "open", "draft": draft}
         await router._dispatch("pull_request", {"action": action, "pull_request": pr}, ctx)
 
     if labels_pr:
