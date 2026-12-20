@@ -38,6 +38,7 @@ from app.workflows.pr_actionable import is_actionable_pr
 from app.workflows.pr_health_ci import (
     cancel_pending_health_checks,
     handle_ci_event,
+    locked_pr_session,
     queue_health_check,
     wait_for_ci,
 )
@@ -424,11 +425,18 @@ class WebhookRouter:
                 and (current.get("head") or {}).get("sha") == expected_sha
             )
 
-        await PRHealthWorkflow(self._gh).score_pr(
-            ctx,
-            payload,
-            before_publish=before_publish,
-        )
+        # Share the same per-PR lock used by CI queueing and worker publication.
+        async with locked_pr_session(ctx, number) as publish_db:
+            publish_ctx = {
+                **ctx,
+                "db": publish_db,
+            }
+
+            await PRHealthWorkflow(self._gh).score_pr(
+                publish_ctx,
+                payload,
+                before_publish=before_publish,
+            )
 
     @staticmethod
     async def _run_step(name: str, step, ctx: dict) -> None:

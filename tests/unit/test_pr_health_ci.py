@@ -249,13 +249,16 @@ async def test_new_commit_during_worker_run_prevents_old_commit_scoring(
 
 
 @pytest.mark.asyncio
-async def test_new_commit_waits_for_worker_publication_lock(
+async def test_new_commit_waits_for_direct_health_publication_lock(
     ctx, mock_gh, tmp_path, monkeypatch
 ):
     original = make_pr()
     newer = make_pr(OLD_HEAD)
+
+    ctx["config"].workflows.pr_health.signals.ci_passing.enabled = False
+
     engine = create_async_engine(
-        f"sqlite+aiosqlite:///{tmp_path / 'pr-health-lock.db'}",
+        f"sqlite+aiosqlite:///{tmp_path / 'direct-pr-health-lock.db'}",
         future=True,
     )
 
@@ -263,7 +266,146 @@ async def test_new_commit_waits_for_worker_publication_lock(
         await conn.run_sync(Base.metadata.create_all)
 
     factory = async_sessionmaker(engine, expire_on_commit=False)
-    queue_ctx = {**ctx}
+
+    publication_started = asyncio.Event()
+    allow_publication = asyncio.Event()
+    enqueue_lock_attempted = asyncio.Event()
+    lock_attempts = 0
+
+    def observe_lock_attempt(
+        conn, cursor, statement, parameters, execution_context, executemany
+    ):
+        nonlocal lock_attempts
+
+        if statement.strip().upper() == "BEGIN IMMEDIATE":
+            lock_attempts += 1
+            if lock_attempts == 2:
+                enqueue_lock_attempted.set()
+
+    event.listen(
+        engine.sync_engine,
+        "before_cursor_execute",
+        observe_lock_attempt,
+    )
+
+    async def blocked_score(
+        self,
+        score_ctx,
+        payload,
+        *,
+        ci_passing=None,
+        before_publish=None,
+    ):
+        assert await before_publish() is True
+        publication_started.set()
+        await allow_publication.wait()
+
+    monkeypatch.setattr(ci.PRHealthWorkflow, "score_pr", blocked_score)
+
+    direct_task = None
+    enqueue_task = None
+
+    try:
+        async with factory() as source_db:
+            direct_ctx = {
+                **ctx,
+                "db": source_db,
+            }
+
+            mock_gh.get_pull_request = AsyncMock(
+                side_effect=[original, newer]
+            )
+
+            router = WebhookRouter(
+                mock_gh,
+                make_config_loader(ctx),
+            )
+
+            direct_task = asyncio.create_task(
+                router._schedule_health_score(
+                    direct_ctx,
+                    {"pull_request": original},
+                )
+            )
+
+            await asyncio.wait_for(
+                publication_started.wait(),
+                timeout=5,
+            )
+
+            async def enqueue_new_commit():
+                await ci.queue_health_check(
+                    direct_ctx,
+                    newer,
+                    mock_gh,
+                )
+
+            enqueue_task = asyncio.create_task(enqueue_new_commit())
+
+            await asyncio.wait_for(
+                enqueue_lock_attempted.wait(),
+                timeout=5,
+            )
+
+            assert not enqueue_task.done()
+
+            allow_publication.set()
+
+            await asyncio.wait_for(direct_task, timeout=10)
+            await asyncio.wait_for(enqueue_task, timeout=10)
+
+        async with factory() as verify_db:
+            rows = (
+                await verify_db.scalars(
+                    select(PendingPRHealthCheck)
+                )
+            ).all()
+
+        assert len(rows) == 1
+        assert rows[0].head_sha == OLD_HEAD
+
+    finally:
+        allow_publication.set()
+
+        for task in (enqueue_task, direct_task):
+            if task is not None and not task.done():
+                task.cancel()
+
+        await asyncio.gather(
+            *(
+                task
+                for task in (enqueue_task, direct_task)
+                if task is not None
+            ),
+            return_exceptions=True,
+        )
+
+        event.remove(
+            engine.sync_engine,
+            "before_cursor_execute",
+            observe_lock_attempt,
+        )
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_new_commit_waits_for_worker_publication_lock(
+    ctx, mock_gh, tmp_path, monkeypatch
+):
+    original = make_pr()
+    newer = make_pr(OLD_HEAD)
+
+    ctx["config"].workflows.pr_health.signals.ci_passing.enabled = False
+
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / 'worker-pr-health-lock.db'}",
+        future=True,
+    )
+
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    factory = async_sessionmaker(engine, expire_on_commit=False)
 
     publication_started = asyncio.Event()
     allow_publication = asyncio.Event()
@@ -304,51 +446,51 @@ async def test_new_commit_waits_for_worker_publication_lock(
     enqueue_task = None
 
     try:
-        async with factory() as setup_db:
-            await ci.queue_health_check(
-                {**queue_ctx, "db": setup_db},
-                original,
+        async with factory() as source_db:
+            worker_ctx = {
+                **ctx,
+                "db": source_db,
+            }
+
+            await ci.queue_health_check(worker_ctx, original)
+
+            mock_gh.get_pull_request = AsyncMock(
+                side_effect=[original, original, newer]
             )
 
-        mock_gh.get_pull_request = AsyncMock(
-            side_effect=[original, original, newer]
-        )
-        make_ci(
-            mock_gh,
-            runs=[{"status": "completed", "conclusion": "success"}],
-        )
-
-        worker_task = asyncio.create_task(
-            ci.run_pending_health_checks(
-                mock_gh,
-                make_config_loader(ctx),
-                factory,
+            worker_task = asyncio.create_task(
+                ci.run_pending_health_checks(
+                    mock_gh,
+                    make_config_loader(ctx),
+                    factory,
+                )
             )
-        )
 
-        await asyncio.wait_for(publication_started.wait(), timeout=5)
+            await asyncio.wait_for(
+                publication_started.wait(),
+                timeout=5,
+            )
 
-        async def enqueue_new_commit():
-            async with factory() as enqueue_db:
+            async def enqueue_new_commit():
                 await ci.queue_health_check(
-                    {**queue_ctx, "db": enqueue_db},
+                    worker_ctx,
                     newer,
                     mock_gh,
                 )
 
-        enqueue_task = asyncio.create_task(enqueue_new_commit())
+            enqueue_task = asyncio.create_task(enqueue_new_commit())
 
-        await asyncio.wait_for(
-            enqueue_lock_attempted.wait(),
-            timeout=5,
-        )
+            await asyncio.wait_for(
+                enqueue_lock_attempted.wait(),
+                timeout=5,
+            )
 
-        assert not enqueue_task.done()
+            assert not enqueue_task.done()
 
-        allow_publication.set()
+            allow_publication.set()
 
-        await asyncio.wait_for(worker_task, timeout=10)
-        await asyncio.wait_for(enqueue_task, timeout=10)
+            await asyncio.wait_for(worker_task, timeout=10)
+            await asyncio.wait_for(enqueue_task, timeout=10)
 
         async with factory() as verify_db:
             rows = (
@@ -360,6 +502,7 @@ async def test_new_commit_waits_for_worker_publication_lock(
         assert len(rows) == 1
         assert rows[0].head_sha == OLD_HEAD
         assert rows[0].lease_until is None
+
     finally:
         allow_publication.set()
 

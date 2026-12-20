@@ -1,4 +1,3 @@
-
 """Defer PR-health scoring until the current commit's CI has settled."""
 
 from __future__ import annotations
@@ -54,11 +53,11 @@ def _is_current(pr: dict, sha: str) -> bool:
 
 
 @asynccontextmanager
-async def _locked_pr_session(
+async def locked_pr_session(
     ctx: dict,
     number: int,
 ) -> AsyncIterator[AsyncSession]:
-    """Serialize pending-check mutations for one PR across app processes."""
+    """Serialize PR-health queueing and publication for one PR."""
     source_db: AsyncSession = ctx["db"]
     bind = source_db.bind
     if bind is None:
@@ -69,7 +68,12 @@ async def _locked_pr_session(
     # The in-memory SQLite test fixture uses StaticPool, which shares one
     # connection between sessions. Reuse its existing session rather than
     # opening a second session on that same connection.
-    if dialect == "sqlite" and bind.url.database in {None, "", ":memory:"}:
+    bind_url = getattr(bind, "url", None)
+    if (
+        dialect == "sqlite"
+        and bind_url is not None
+        and bind_url.database in {None, "", ":memory:"}
+    ):
         try:
             yield source_db
             await source_db.commit()
@@ -98,8 +102,8 @@ async def _locked_pr_session(
                     },
                 )
             elif dialect == "sqlite":
-                # Acquire the write reservation before making the GitHub
-                # request. This avoids a deferred read-to-write upgrade.
+                # SQLite has database-wide write reservations rather than
+                # per-row locks. Keep this lock scoped to PR-health operations.
                 await db.execute(text("BEGIN IMMEDIATE"))
             else:
                 raise RuntimeError(
@@ -176,7 +180,7 @@ async def queue_health_check(
     ):
         return
 
-    async with _locked_pr_session(ctx, number) as db:
+    async with locked_pr_session(ctx, number) as db:
         if gh is not None:
             current = await gh.get_pull_request(
                 ctx["owner"],
@@ -194,7 +198,7 @@ async def cancel_pending_health_checks(ctx: dict, number: int) -> None:
     if not isinstance(number, int) or isinstance(number, bool):
         return
 
-    async with _locked_pr_session(ctx, number) as db:
+    async with locked_pr_session(ctx, number) as db:
         await db.execute(
             delete(PendingPRHealthCheck).where(
                 PendingPRHealthCheck.owner == ctx["owner"],
@@ -236,7 +240,7 @@ async def handle_ci_event(
         if not isinstance(number, int) or isinstance(number, bool):
             continue
 
-        async with _locked_pr_session(ctx, number) as db:
+        async with locked_pr_session(ctx, number) as db:
             current = await gh.get_pull_request(
                 ctx["owner"],
                 ctx["repo"],
@@ -339,7 +343,7 @@ async def _run_check(
     }
 
     # Serialize publication against webhook enqueueing for this PR.
-    async with _locked_pr_session(ctx, number) as publish_db:
+    async with locked_pr_session(ctx, number) as publish_db:
 
         async def before_publish() -> bool:
             nonlocal description_changed

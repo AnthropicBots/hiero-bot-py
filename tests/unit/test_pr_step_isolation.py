@@ -1,11 +1,14 @@
+
 """A failing PR step must not silently skip the steps after it."""
 
 import types
+from contextlib import asynccontextmanager
 from unittest.mock import MagicMock, patch
 
 import httpx
 
 from app.config.schema import RepoConfig
+from app.github import webhooks
 from app.github.webhooks import WebhookRouter
 from app.workflows.prhealth import PRHealthWorkflow
 from app.workflows.pullrequest import PullRequestWorkflow
@@ -21,6 +24,7 @@ PAYLOAD = {
         "user": {"login": "author"},
     },
 }
+
 # Include a premium account so the gating check allows reviewer and health steps.
 CTX = {
     "owner": "o",
@@ -33,6 +37,12 @@ CTX = {
     "db": None,
     "account": types.SimpleNamespace(plan_tier="premium"),
 }
+
+
+@asynccontextmanager
+async def _unlocked_pr_session(ctx, number):
+    """Skip database locking in tests that only exercise webhook step isolation."""
+    yield ctx["db"]
 
 
 def _http_422() -> httpx.HTTPStatusError:
@@ -53,6 +63,7 @@ async def _run(failing: str) -> list[str]:
 
     router = WebhookRouter(MagicMock(), MagicMock())
     with (
+        patch.object(webhooks, "locked_pr_session", _unlocked_pr_session),
         patch.object(PullRequestWorkflow, "handle_pr_opened", step("quality")),
         patch.object(ReviewerAssignmentWorkflow, "handle_pr_opened", step("reviewer")),
         patch.object(PRHealthWorkflow, "score_pr", step("health")),
@@ -85,6 +96,7 @@ async def test_free_account_still_gets_health_scoring():
     free_ctx = {**CTX, "account": types.SimpleNamespace(plan_tier="free")}
     router = WebhookRouter(MagicMock(), MagicMock())
     with (
+        patch.object(webhooks, "locked_pr_session", _unlocked_pr_session),
         patch.object(PullRequestWorkflow, "handle_pr_opened", await _step("quality")),
         patch.object(ReviewerAssignmentWorkflow, "handle_pr_opened", await _step("reviewer")),
         patch.object(PRHealthWorkflow, "score_pr", await _step("health")),
