@@ -851,3 +851,34 @@ async def test_changed_healthy_score_without_comment_does_not_post_comment(
     assert updated_score > old_score
     mock_gh.post_comment.assert_not_awaited()
     mock_gh.update_comment.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_custom_health_states_keep_one_bot_comment(mock_gh, ctx):
+    config = ctx["config"]
+    cfg = config.workflows.pr_health
+    cfg.comment_below = 60
+    cfg.healthy_at_or_above = 80
+    config.messages.pr_health = "{{ score }} {{ grade }} {{ signals_table }}"
+    config.messages.health_cleared = "Recovered {{ score }}/{{ comment_threshold }} {{ healthy }}"
+    config.messages.health_no_signals = "No applicable signals"
+    workflow = PRHealthWorkflow(mock_gh)
+    mock_gh.list_issue_comments.return_value = []
+    await workflow._sync_health_comment(ctx, 42, 45, {"tests": False}, cfg, due=True)
+    body = mock_gh.post_comment.call_args.args[3]
+    assert body.startswith(f"{HEALTH_MARKER}\n45 needs_work ")
+    assert "❌" in body
+    mock_gh.list_issue_comments.return_value = [
+        {"id": 12, "user": {"type": "Bot"}, "body": body},
+    ]
+    await workflow._sync_health_comment(ctx, 42, 65, {}, cfg, due=False)
+    recovered = mock_gh.update_comment.call_args.args[3]
+    assert recovered == f"{HEALTH_MARKER}\nRecovered 65/60 False"
+    mock_gh.get_issue.return_value = {"labels": []}
+    await workflow._clear_score(ctx, 42)
+    cleared = mock_gh.update_comment.call_args.args[3]
+    assert cleared == f"{HEALTH_MARKER}\nNo applicable signals"
+    mock_gh.list_issue_comments.return_value[0]["body"] = cleared
+    await workflow._clear_score(ctx, 42)
+    assert mock_gh.update_comment.await_count == 2
+    mock_gh.post_comment.assert_awaited_once()

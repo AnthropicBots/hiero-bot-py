@@ -54,7 +54,21 @@ async def test_welcomes_first_time_contributor(mock_gh, ctx):
     wf = OnboardingWorkflow(mock_gh)
     await wf.handle_new_contributor(ctx, make_payload())
     mock_gh.post_comment.assert_awaited_once()
-    assert "Welcome to Hiero" in mock_gh.post_comment.call_args[0][3]
+    body = mock_gh.post_comment.call_args.args[3]
+    assert "Welcome to this project, @alice" in body
+    assert "hiero" not in body.lower()
+
+
+@pytest.mark.asyncio
+async def test_welcome_uses_repository_brand_and_template(mock_gh, ctx):
+    mock_gh.get = only_own_issue()
+    config = ctx["config"]
+    config.branding.name = "Hiero"
+    config.workflows.onboarding.welcome_message = "Welcome aboard"
+    config.workflows.onboarding.onboarding_checklist = ["Read the guide"]
+    config.messages.welcome = "{{ project_name }} @{{ login }} {{ welcome_message }} {{ checklist }}"
+    await OnboardingWorkflow(mock_gh).handle_new_contributor(ctx, make_payload())
+    assert mock_gh.post_comment.call_args.args[3] == "Hiero @alice Welcome aboard - [ ] Read the guide"
 
 
 @pytest.mark.asyncio
@@ -176,6 +190,23 @@ async def test_skips_when_disabled(mock_gh, ctx):
 
 
 @pytest.mark.asyncio
+async def test_oversized_welcome_still_assigns_mentor(mock_gh, ctx):
+    mock_gh.get = only_own_issue()
+    onboarding = ctx["config"].workflows.onboarding
+    onboarding.welcome_message = "x" * 16_385
+    onboarding.onboarding_checklist = ["Read the guide"]
+    onboarding.auto_assign_mentor = True
+    ctx["config"].teams.mentors = "mentors"
+
+    await OnboardingWorkflow(mock_gh).handle_new_contributor(ctx, make_payload())
+
+    body = mock_gh.post_comment.await_args_list[0].args[3]
+    assert "x" * 16_383 + "…" in body
+    assert "- [ ] Read the guide" in body
+    assert "mentor1" in mock_gh.add_assignees.call_args.args[3]
+
+
+@pytest.mark.asyncio
 async def test_assigns_mentor_when_enabled(mock_gh, ctx):
     mock_gh.get = only_own_issue()
     ctx["config"].workflows.onboarding.auto_assign_mentor = True
@@ -223,7 +254,7 @@ async def test_redelivery_completes_mentor_assignment_without_reposting_welcome(
     welcome_calls = [
         call
         for call in mock_gh.post_comment.await_args_list
-        if "Welcome to Hiero" in call.args[3]
+        if "Thanks for your first contribution" in call.args[3]
     ]
     assert len(welcome_calls) == 1
 

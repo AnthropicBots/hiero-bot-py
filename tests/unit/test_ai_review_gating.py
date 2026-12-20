@@ -4,12 +4,15 @@ import types
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config.schema import MessagesConfig
 from app.workflows.pullrequest import PullRequestWorkflow
 
 
 def _make_ctx(plan_tier: str) -> dict:
     cfg = MagicMock()
+    cfg.messages = MessagesConfig()
     cfg.workflows.pull_request.enabled = True
     gates = cfg.workflows.pull_request.quality_gates
     gates.require_linked_issue = False
@@ -23,7 +26,7 @@ def _make_ctx(plan_tier: str) -> dict:
     cfg.workflows.pull_request.reviewer_recommendation = False
     return {
         "owner": "o", "repo": "r", "installation_id": 1,
-        "config": cfg, "db": AsyncMock(),
+        "config": cfg, "db": AsyncMock(spec=AsyncSession),
         "account": types.SimpleNamespace(plan_tier=plan_tier),
     }
 

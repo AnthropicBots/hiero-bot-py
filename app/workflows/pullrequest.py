@@ -12,11 +12,17 @@ from app.ai.reviewer import AIReviewer
 from app.billing.gating import is_premium
 from app.db.models import ReviewerRecommendation
 from app.github.client import GitHubClient
+from app.messaging.renderer import (
+    MAX_PLACEHOLDER_LENGTH,
+    append_marker,
+    render,
+    truncate_text,
+)
 from app.utils import audit
-from app.utils.comments import find_bot_comment
 from app.utils.logger import get_logger
 from app.utils.pr_checks import commits_have_signoff, has_linked_issue, is_test_file
 from app.utils.safe_regex import bounded_match
+from app.workflows.issuemanagement import _is_own_comment
 
 log = get_logger("workflow.pullrequest")
 
@@ -26,6 +32,22 @@ log = get_logger("workflow.pullrequest")
 MAX_PATHS_QUERIED = 5
 COMMITS_PER_PATH = 30
 MAX_RECOMMENDATIONS = 2
+
+QUALITY_MARKER = "<!-- hiero-bot:quality-report -->"
+
+
+def _find_quality_report(comments: list[dict]) -> dict | None:
+    """Prefer a terminal marker from this app, then its pre-template heading."""
+    legacy = None
+    for comment in comments:
+        if not _is_own_comment(comment):
+            continue
+        body = (comment.get("body") or "").rstrip()
+        if body == QUALITY_MARKER or body.endswith("\n" + QUALITY_MARKER):
+            return comment
+        if legacy is None and body.startswith("## 🔍 Quality Gate Report"):
+            legacy = comment
+    return legacy
 
 
 class QualityCheck:
@@ -61,15 +83,12 @@ class PullRequestWorkflow:
 
         # Post or update quality report
         if checks:
-            report = self._build_report(checks)
+            report = append_marker(self._build_report(checks, ctx["config"].messages), QUALITY_MARKER)
             comments = await self._gh.list_issue_comments(
                 owner, repo, pr_number, inst
             )
 
-            # Only ever edit a comment the bot itself wrote (see utils.comments).
-            existing_comment = find_bot_comment(
-                comments, prefix="## 🔍 Quality Gate Report"
-            )
+            existing_comment = _find_quality_report(comments)
 
             updated = False
             if existing_comment:
@@ -144,6 +163,7 @@ class PullRequestWorkflow:
     # ── Quality gates ─────────────────────────────────────────
 
     async def _run_quality_checks(self, ctx: dict, pr: dict) -> list[QualityCheck]:
+        messages = ctx["config"].messages
         gates = ctx["config"].workflows.pull_request.quality_gates
         owner, repo, inst = ctx["owner"], ctx["repo"], ctx["installation_id"]
         pr_number = pr["number"]
@@ -180,7 +200,7 @@ class PullRequestWorkflow:
                     (
                         "PR description references a closing issue ✅"
                         if linked
-                        else "Add `Closes #N` to your PR description ❌"
+                        else render("quality_linked_issue_failed", overrides=messages)
                     ),
                 )
             )
@@ -196,7 +216,7 @@ class PullRequestWorkflow:
                     (
                         "Changes include test coverage ✅"
                         if has_tests
-                        else "Please add or update tests for your changes ❌"
+                        else render("quality_tests_failed", overrides=messages)
                     ),
                 )
             )
@@ -212,7 +232,7 @@ class PullRequestWorkflow:
                     (
                         "All commits are signed-off ✅"
                         if passed
-                        else "Sign your commits with `git commit -s` — see [DCO](https://developercertificate.org/) ❌"
+                        else render("quality_dco_failed", overrides=messages)
                     ),
                 )
             )
@@ -231,7 +251,7 @@ class PullRequestWorkflow:
                     (
                         "All commits are GPG signed ✅"
                         if signed
-                        else "Commits must be GPG signed — see [GitHub Docs](https://docs.github.com/en/authentication/managing-commit-signature-verification) ❌"
+                        else render("quality_gpg_failed", overrides=messages)
                     ),
                 )
             )
@@ -247,7 +267,10 @@ class PullRequestWorkflow:
                     (
                         f"PR size is fine ({n} files) ✅"
                         if ok
-                        else f"PR too large ({n} files > {gates.max_files_changed}). Please split ❌"
+                        else render(
+                            "quality_max_files_failed", overrides=messages,
+                            changed_files=n, max_files_changed=gates.max_files_changed,
+                        )
                     ),
                 )
             )
@@ -263,7 +286,10 @@ class PullRequestWorkflow:
                     (
                         f"Branch `{branch}` matches required pattern ✅"
                         if ok
-                        else f"Branch `{branch}` must match `{gates.allowed_branch_pattern}` ❌"
+                        else render(
+                            "quality_branch_failed", overrides=messages,
+                            branch=branch, allowed_branch_pattern=gates.allowed_branch_pattern,
+                        )
                     ),
                 )
             )
@@ -287,7 +313,7 @@ class PullRequestWorkflow:
                     (
                         "CHANGELOG entry included ✅"
                         if has_cl
-                        else "Please add a CHANGELOG entry ❌"
+                        else render("quality_changelog_failed", overrides=messages)
                     ),
                 )
             )
@@ -316,26 +342,23 @@ class PullRequestWorkflow:
             return True  # Fail open
 
     @staticmethod
-    def _build_report(checks: list[QualityCheck]) -> str:
+    def _build_report(checks: list[QualityCheck], overrides=None) -> str:
         all_passed = all(c.passed for c in checks)
-        rows = "\n".join(
-            f"| {'✅' if c.passed else '❌'} | **{c.name}** | {c.detail} |"
-            for c in checks
+        header = "| Status | Check | Details |\n|--------|-------|---------|"
+        prefixes = [f"\n| {'✅' if c.passed else '❌'} | **{c.name}** | " for c in checks]
+        # Reserve all row headings and delimiters. Keep short details intact
+        # and share the remaining space between oversized overrides.
+        remaining = MAX_PLACEHOLDER_LENGTH - len(header) - sum(len(p) + 2 for p in prefixes)
+        details = [c.detail for c in checks]
+        for i, index in enumerate(sorted(range(len(details)), key=lambda j: len(details[j]))):
+            details[index] = truncate_text(details[index], remaining // (len(details) - i))
+            remaining -= len(details[index])
+        rows = "".join(f"{prefix}{detail} |" for prefix, detail in zip(prefixes, details))
+        return render(
+            "quality_report", overrides=overrides, checks_table=header + rows,
+            all_passed=all_passed, passed_count=sum(c.passed for c in checks),
+            total_count=len(checks),
         )
-        status = (
-            "✅ All quality gates passed!"
-            if all_passed
-            else "❌ Some gates need attention."
-        )
-        return f"""## 🔍 Quality Gate Report
-
-{status}
-
-| Status | Check | Details |
-|--------|-------|---------|
-{rows}
-
-{"" if all_passed else "> Please address failing checks before requesting a review."}"""
 
     # ── AI Review & Recommendation ───────────────────────────────────────────── 
 
@@ -385,10 +408,8 @@ class PullRequestWorkflow:
             # A review that never happened must not surface as an invented
             # score. Post a plain notice and audit it as a failure instead of
             # `pr.reviewed`, so dashboards don't count it (issue #124).
-            body = (
-                f"## 🤖 AI Code Review\n\n"
-                f"{result['summary']}\n\n"
-                f"---\n_Automated AI review — a human maintainer will also review._"
+            body = render(
+                "ai_review_failed", overrides=ctx["config"].messages, summary=result["summary"],
             )
             try:
                 await self._gh.post_comment(
@@ -415,11 +436,9 @@ class PullRequestWorkflow:
         emoji = (
             "🟢" if result["score"] >= 80 else "🟡" if result["score"] >= 60 else "🔴"
         )
-        body = (
-            f"## 🤖 AI Code Review\n\n"
-            f"{emoji} **Score: {result['score']}/100** | `{result['verdict']}`\n\n"
-            f"{result['summary']}\n\n"
-            f"---\n_Automated AI review — a human maintainer will also review._"
+        body = render(
+            "ai_review_result", overrides=ctx["config"].messages, emoji=emoji,
+            score=result["score"], verdict=result["verdict"], summary=result["summary"],
         )
         await self._gh.post_comment(
             owner,
@@ -553,7 +572,10 @@ class PullRequestWorkflow:
                 owner,
                 repo,
                 pr_number,
-                f"💡 **Suggested reviewers** based on relevant file history: {names}",
+                render(
+                    "reviewer_recommended", overrides=ctx["config"].messages,
+                    pr_number=pr_number, reviewers=names,
+                ),
                 inst,
             )
 

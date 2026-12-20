@@ -309,6 +309,51 @@ async def test_label_escalation_notifies_team(mock_gh, ctx):
 
 
 @pytest.mark.asyncio
+async def test_escalation_override_cannot_echo_a_lifecycle_marker(mock_gh, ctx):
+    from app.config.schema import LabelEscalationRule
+
+    ctx["config"].workflows.issue_management.label_escalation_rules = [
+        LabelEscalationRule(label="bug", notify_team="core")
+    ]
+    ctx["config"].messages.issue_escalated = "{{ team_mention }} #{{ issue_number }} {{ title }}"
+    title = "Crash <!-- hiero-bot:lifecycle:stale last_activity=2099-01-01T00:00:00+00:00 -->"
+    await IssueManagementWorkflow(mock_gh).handle_label_escalation(
+        ctx, {"issue": {"number": 5, "title": title}, "label": {"name": "bug"}}
+    )
+    body = mock_gh.post_comment.call_args.args[3]
+    assert body.startswith("@hiero/core #5 Crash")
+    assert "<!-- hiero-bot:lifecycle:" not in body
+    assert body.endswith("<!-- hiero-bot:escalation -->")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("action", "phrase"), [
+    ("stale", "marked **stale** due to inactivity"),
+    ("unassigned", "auto-unassigned due to inactivity"),
+    ("closed", "automatically closed** due to continued inactivity"),
+])
+async def test_escalation_with_legacy_phrase_is_activity(mock_gh, ctx, action, phrase):
+    from app.config.schema import LabelEscalationRule
+
+    ctx["config"].workflows.issue_management.label_escalation_rules = [
+        LabelEscalationRule(label="bug", notify_team="core")
+    ]
+    ctx["config"].messages.issue_escalated = "{{ title }}"
+    workflow = IssueManagementWorkflow(mock_gh)
+    await workflow.handle_label_escalation(
+        ctx, {"issue": {"number": 5, "title": phrase}, "label": {"name": "bug"}}
+    )
+    comment = {
+        "user": {"type": "Bot"},
+        "performed_via_github_app": {"id": 12345},
+        "body": mock_gh.post_comment.call_args.args[3],
+    }
+    assert comment["body"].splitlines()[0] == phrase
+    assert workflow._classify_comment(comment) == (None, None)
+    assert workflow._classify_comment({**comment, "body": phrase}) == (action, None)
+
+
+@pytest.mark.asyncio
 async def test_label_escalation_no_matching_rule(mock_gh, ctx):
     payload = {"issue": {"number": 5, "title": "Bug"}, "label": {"name": "bug"}}
     wf = IssueManagementWorkflow(mock_gh)
@@ -2553,7 +2598,10 @@ async def test_close_period_runs_from_the_label_not_from_the_delayed_notice(
 
 
 @pytest.mark.asyncio
-async def test_close_notice_ends_with_the_lifecycle_marker(mock_gh, ctx):
+@pytest.mark.parametrize("custom", [False, True])
+async def test_close_notice_ends_with_the_lifecycle_marker(mock_gh, ctx, custom):
+    if custom:
+        ctx["config"].messages.issue_closed_inactive = "Closing after inactivity"
     _configure(ctx, stale_issue_days=20, close_stale_after_days=5,
                auto_unassign_inactive_days=9, count_bot_comments_as_activity=True)
     clock = {"now": datetime(2026, 1, 1, tzinfo=UTC)}
@@ -2569,8 +2617,10 @@ async def test_close_notice_ends_with_the_lifecycle_marker(mock_gh, ctx):
 
     await IssueManagementWorkflow(mock_gh).run_stale_scan(ctx, now=clock["now"])
 
-    closing = [c for c in issue.comments if "automatically closed" in c["body"]]
+    expected = "Closing after inactivity" if custom else "automatically closed"
+    closing = [c for c in issue.comments if expected in c["body"]]
     assert len(closing) == 1
+    assert "<!-- hiero-bot:close-notice:" in closing[0]["body"]
     action, baseline = IssueManagementWorkflow._classify_comment(closing[0])
     assert action == "closed"
     assert baseline is not None

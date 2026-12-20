@@ -37,7 +37,10 @@ class Thread:
         gh.update_comment = AsyncMock(side_effect=self._update)
 
     async def _post(self, owner, repo, number, body, inst):
-        self.comments.append({"id": self._next, "body": body, "user": {"type": "Bot"}})
+        self.comments.append({
+            "id": self._next, "body": body, "user": {"type": "Bot"},
+            "performed_via_github_app": {"id": 12345},
+        })
         self._next += 1
 
     async def _update(self, owner, repo, comment_id, body, inst):
@@ -156,7 +159,8 @@ async def test_quality_report_never_edits_a_humans_comment(mock_gh, ctx):
 
 
 @pytest.mark.asyncio
-async def test_quality_report_survives_push_then_reopen(mock_gh, ctx):
+async def test_quality_report_survives_push_then_reopen(mock_gh, ctx, monkeypatch):
+    monkeypatch.setattr("app.utils.settings.settings.github_app_id", "12345")
     _quality_ctx(ctx)
     thread = Thread(mock_gh)
     wf = PullRequestWorkflow(mock_gh)
@@ -170,10 +174,14 @@ async def test_quality_report_survives_push_then_reopen(mock_gh, ctx):
 
 
 @pytest.mark.asyncio
-async def test_quality_report_falls_back_to_post_if_edit_fails(mock_gh, ctx):
+async def test_quality_report_falls_back_to_post_if_edit_fails(mock_gh, ctx, monkeypatch):
+    monkeypatch.setattr("app.utils.settings.settings.github_app_id", "12345")
     _quality_ctx(ctx)
     thread = Thread(mock_gh)
-    thread.comments.append({"id": 9, "body": REPORT + "\nold", "user": {"type": "Bot"}})
+    thread.comments.append({
+        "id": 9, "body": REPORT + "\nold", "user": {"type": "Bot"},
+        "performed_via_github_app": {"id": 12345},
+    })
     req = httpx.Request("PATCH", "https://api.github.com/x")
     mock_gh.update_comment = AsyncMock(
         side_effect=httpx.HTTPStatusError("404", request=req, response=httpx.Response(404, request=req))
@@ -183,3 +191,4 @@ async def test_quality_report_falls_back_to_post_if_edit_fails(mock_gh, ctx):
         await PullRequestWorkflow(mock_gh).handle_pr_opened(ctx, {"pull_request": _pr("Closes #1")}, "synchronize")
 
     mock_gh.post_comment.assert_awaited_once()
+    mock_gh.update_comment.assert_awaited_once()

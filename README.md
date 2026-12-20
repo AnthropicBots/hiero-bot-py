@@ -91,6 +91,34 @@ Reviewer availability can be configured separately using `.github/reviewers.yml`
 
 For installation, GitHub App creation, environment variables, and local setup, see **[SETUP.md](SETUP.md)**.
 
+### Customizing workflow comments
+
+Add a top-level `messages` block to `.github/hiero-bot.yml`. Omitted keys use the built-in wording.
+
+```yaml
+messages:
+  quality_max_files_failed: "Please split this PR ({{ changed_files }} files, limit {{ max_files_changed }})."
+  health_cleared: "Score {{ score }}/100 meets the {{ comment_threshold }}/100 comment threshold."
+  health_no_signals: "No checks apply to this PR."
+```
+
+| Message key | Available placeholders |
+| --- | --- |
+| `quality_linked_issue_failed` | None |
+| `quality_tests_failed` | None |
+| `quality_dco_failed` | None |
+| `quality_gpg_failed` | None |
+| `quality_max_files_failed` | `changed_files`, `max_files_changed` |
+| `quality_branch_failed` | `branch`, `allowed_branch_pattern` |
+| `quality_changelog_failed` | None |
+| `pr_health` | `score`, `grade`, `healthy`, `signals_table`, `comment_threshold`, `emoji` |
+| `health_cleared` | `score`, `comment_threshold`, `healthy` |
+| `health_no_signals` | None |
+
+Quality failure text appears in the `checks_table` of `quality_report`. Keep that placeholder in a custom report to show individual check details. The bot updates an existing health warning with `health_cleared` when the score reaches `comment_below`, or with `health_no_signals` when no signal applies. The independent `healthy_at_or_above` setting determines `healthy` and `grade` (`healthy` or `needs_work`).
+
+Templates support sandboxed Jinja variables and simple conditionals. Filters, calls, loops and attribute access are disabled. Invalid templates and undefined variables encountered during rendering fall back to the built-in message. Templates and individual text placeholders are limited to 16,384 characters each, and rendered bodies to 65,536. The bot shortens oversized welcome text and quality details before rendering and manages tracking markers separately.
+
 ## Project Structure
 
 ```text

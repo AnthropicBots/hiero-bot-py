@@ -22,7 +22,7 @@ class MessageSpec:
     placeholders: frozenset[str]
 
 _MAX_TEMPLATE_LENGTH = 16_384
-_MAX_PLACEHOLDER_LENGTH = 16_384
+MAX_PLACEHOLDER_LENGTH = 16_384
 _MAX_RENDERED_LENGTH = 65_536
 
 MESSAGE_SPECS: dict[str, MessageSpec] = {
@@ -76,13 +76,61 @@ MESSAGE_SPECS: dict[str, MessageSpec] = {
             {"checks_table", "all_passed", "passed_count", "total_count"}
         ),
     ),
+    "quality_linked_issue_failed": MessageSpec(
+        default="Add `Closes #N` to your PR description ❌",
+        placeholders=frozenset(),
+    ),
+    "quality_tests_failed": MessageSpec(
+        default="Please add or update tests for your changes ❌",
+        placeholders=frozenset(),
+    ),
+    "quality_dco_failed": MessageSpec(
+        default="Sign your commits with `git commit -s` — see [DCO](https://developercertificate.org/) ❌",
+        placeholders=frozenset(),
+    ),
+    "quality_gpg_failed": MessageSpec(
+        default="Commits must be GPG signed — see [GitHub Docs](https://docs.github.com/en/authentication/managing-commit-signature-verification) ❌",
+        placeholders=frozenset(),
+    ),
+    "quality_max_files_failed": MessageSpec(
+        default="PR too large ({{ changed_files }} files > {{ max_files_changed }}). Please split ❌",
+        placeholders=frozenset({"changed_files", "max_files_changed"}),
+    ),
+    "quality_branch_failed": MessageSpec(
+        default="Branch `{{ branch }}` must match `{{ allowed_branch_pattern }}` ❌",
+        placeholders=frozenset({"branch", "allowed_branch_pattern"}),
+    ),
+    "quality_changelog_failed": MessageSpec(
+        default="Please add a CHANGELOG entry ❌",
+        placeholders=frozenset(),
+    ),
+    "health_cleared": MessageSpec(
+        default=(
+            "## 💚 PR Health Score: {{ score }}/100\n\n"
+            "This PR has reached or exceeded the **{{ comment_threshold }}/100** "
+            "comment threshold. Thanks for the improvements!"
+        ),
+        placeholders=frozenset({"score", "comment_threshold", "healthy"}),
+    ),
+    "health_no_signals": MessageSpec(
+        default="## PR Health Score: N/A\n\nNo health signals apply to this PR.",
+        placeholders=frozenset(),
+    ),
     "reviewer_recommended": MessageSpec(
         default="Suggested reviewers for PR #{{ pr_number }}: {{ reviewers }}",
         placeholders=frozenset({"pr_number", "reviewers"}),
     ),
     "pr_health": MessageSpec(
-        default="## PR Health Score: {{ score }}/100\n\n{{ signals_table }}",
-        placeholders=frozenset({"score", "grade", "signals_table", "healthy"}),
+        default=(
+            "## {% if emoji is defined %}{{ emoji }} {% endif %}PR Health Score: {{ score }}/100\n\n"
+            "{% if comment_threshold is defined %}"
+            "This PR's health score is below the **{{ comment_threshold }}/100** comment threshold.\n\n"
+            "{% endif %}{{ signals_table }}\n\n"
+            "Improving these signals will help reviewers engage faster and raise your score. 💪"
+        ),
+        placeholders=frozenset(
+            {"score", "grade", "signals_table", "healthy", "comment_threshold", "emoji"}
+        ),
     ),
     "issue_stale": MessageSpec(
         default=(
@@ -321,6 +369,13 @@ def _render_template(template_text: str, safe_context: dict[str, Any]) -> str:
     return "".join(chunks)
 
 
+def truncate_text(value: str, limit: int = MAX_PLACEHOLDER_LENGTH) -> str:
+    """Shorten display text explicitly at composition sites, before strict validation."""
+    if len(value) <= limit:
+        return value
+    return value[:limit - 1] + "…" if limit > 0 else ""
+
+
 def default_template(key: str) -> str:
     """Return the brand-neutral default template string for a known message key."""
     return MESSAGE_SPECS[key].default
@@ -374,7 +429,7 @@ def render(
                 "expected a string, number, boolean, or None"
             )
 
-        if isinstance(value, str) and len(value) > _MAX_PLACEHOLDER_LENGTH:
+        if isinstance(value, str) and len(value) > MAX_PLACEHOLDER_LENGTH:
             raise ValueError(
                 f"Message placeholder {name!r} exceeds the maximum allowed size"
             )

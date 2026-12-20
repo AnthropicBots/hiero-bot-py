@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import select
 
 from app.db.models import AuditLog
-from app.workflows.pullrequest import PullRequestWorkflow
+from app.workflows.pullrequest import QUALITY_MARKER, PullRequestWorkflow
 
 
 def make_pr():
@@ -84,9 +84,9 @@ async def test_opened_then_synchronize_skips_duplicate_reviews(
 
 @pytest.mark.asyncio
 async def test_opened_then_synchronize_updates_existing_quality_report(
-    mock_gh,
-    ctx,
+    mock_gh, ctx, monkeypatch,
 ):
+    monkeypatch.setattr("app.utils.settings.settings.github_app_id", "12345")
     cfg = ctx["config"].workflows.pull_request
 
     cfg.ai_review.enabled = False
@@ -116,11 +116,23 @@ async def test_opened_then_synchronize_updates_existing_quality_report(
 
     mock_gh.post_comment.assert_awaited_once()
 
-    # Simulate the comment that was created on the first run.
+    # A legacy report may coexist with other bots quoting a marker.
     mock_gh.list_issue_comments.return_value = [
+        {
+            "id": 9, "user": {"type": "Bot"},
+            "performed_via_github_app": {"id": 999},
+            "body": f"Quoted report\n\n{QUALITY_MARKER}",
+        },
+        {"id": 10, "user": {"type": "Bot"}, "body": QUALITY_MARKER},
+        {
+            "id": 11, "user": {"type": "Bot"},
+            "performed_via_github_app": {"id": 12345},
+            "body": f"Quoted: {QUALITY_MARKER} in text",
+        },
         {
             "id": 12345,
             "user": {"type": "Bot"},
+            "performed_via_github_app": {"id": 12345},
             "body": "## 🔍 Quality Gate Report\n\nPrevious report",
         }
     ]
@@ -138,6 +150,7 @@ async def test_opened_then_synchronize_updates_existing_quality_report(
     updated_comment = mock_gh.update_comment.await_args
     assert updated_comment.args[2] == 12345
     assert updated_comment.args[3].startswith("## 🔍 Quality Gate Report")
+    assert updated_comment.args[3].endswith(QUALITY_MARKER)
 
     # It must NOT create another Quality Gate comment.
     assert mock_gh.post_comment.await_count == 1
@@ -865,3 +878,73 @@ async def test_run_ai_review_handles_missing_author_in_audit(
 
     assert [row.action for row in rows] == ["pr.review_failed"]
     assert rows[0].target_login == ""
+
+
+@pytest.mark.asyncio
+async def test_custom_quality_report_updates_by_marker_and_renders_failures(mock_gh, ctx, monkeypatch):
+    monkeypatch.setattr("app.utils.settings.settings.github_app_id", "12345")
+    cfg = ctx["config"].workflows.pull_request
+    gates = cfg.quality_gates
+    gates.require_linked_issue = gates.require_gpg_signature = gates.require_changelog_entry = True
+    gates.max_files_changed = 2
+    gates.allowed_branch_pattern = "^feature/"
+    messages = ctx["config"].messages
+    messages.quality_report = "Results {{ passed_count }}/{{ total_count }}\n{{ checks_table }}"
+    messages.quality_linked_issue_failed = "Reference a ticket"
+    messages.quality_tests_failed = "Cover the fix"
+    messages.quality_dco_failed = "Add signoff"
+    messages.quality_gpg_failed = "Verify signature"
+    messages.quality_max_files_failed = "Files {{ changed_files }}/{{ max_files_changed }}"
+    messages.quality_branch_failed = "{{ branch }} needs {{ allowed_branch_pattern }}"
+    messages.quality_changelog_failed = "Document changes"
+    mock_gh.list_issue_comments.return_value = []
+    mock_gh.list_pr_files.return_value = []
+    mock_gh.list_pr_commits.return_value = [{"commit": {"message": "unsigned"}}]
+    payload = make_payload()
+    payload["pull_request"].update(body="", changed_files=5)
+    workflow = PullRequestWorkflow(mock_gh)
+    await workflow.handle_pr_opened(ctx, payload, "synchronize")
+    body = mock_gh.post_comment.call_args.args[3]
+    assert body.startswith("Results 0/7")
+    for text in (
+        "Reference a ticket", "Cover the fix", "Add signoff", "Verify signature",
+        "Files 5/2", "fix/pr-synchronize-duplicate-comments needs ^feature/", "Document changes",
+    ):
+        assert text in body
+    assert body.endswith(QUALITY_MARKER)
+    mock_gh.list_issue_comments.return_value = [
+        {"id": 11, "user": {"type": "User"}, "body": body},
+        {
+            "id": 12, "user": {"type": "Bot"}, "body": body,
+            "performed_via_github_app": {"id": 12345},
+        },
+    ]
+    messages.quality_dco_failed = "{{ unknown }}"
+    await workflow.handle_pr_opened(ctx, payload, "synchronize")
+    mock_gh.post_comment.assert_awaited_once()
+    mock_gh.update_comment.assert_awaited_once()
+    assert mock_gh.update_comment.call_args.args[2] == 12
+    updated = mock_gh.update_comment.call_args.args[3]
+    assert "https://developercertificate.org/" in updated
+    assert updated.count(QUALITY_MARKER) == 1
+
+
+@pytest.mark.asyncio
+async def test_oversized_quality_detail_still_labels_and_recommends(mock_gh, ctx):
+    cfg = ctx["config"].workflows.pull_request
+    cfg.ai_review.enabled = False
+    cfg.reviewer_recommendation = True
+    cfg.quality_gates.require_dco = False
+    cfg.quality_gates.require_changelog_entry = True
+    ctx["config"].messages.quality_tests_failed = "x" * 16_384
+    workflow = PullRequestWorkflow(mock_gh)
+    workflow._recommend_reviewers = AsyncMock()
+
+    await workflow.handle_pr_opened(ctx, make_payload())
+
+    body = mock_gh.post_comment.call_args.args[3]
+    assert "**Tests** | xxx" in body and "… |" in body
+    assert "Please add a CHANGELOG entry" in body
+    assert body.endswith(QUALITY_MARKER)
+    assert mock_gh.add_label.call_args.args[3] == ctx["config"].labels.quality_failed
+    workflow._recommend_reviewers.assert_awaited_once()

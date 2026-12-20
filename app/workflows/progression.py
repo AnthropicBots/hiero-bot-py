@@ -195,8 +195,7 @@ class ProgressionWorkflow:
         if current_role is None:
             await self._gh.post_comment(
                 owner, repo, issue_number,
-                f"@{login} — `/check-eligibility` is temporarily unavailable because "
-                "I couldn't verify your current repository role. Please try again later.",
+                render("eligibility_unavailable", overrides=ctx["config"].messages, login=login),
                 inst,
             )
             return
@@ -743,8 +742,10 @@ class ProgressionWorkflow:
             )
             await self._gh.post_comment(
                 owner, repo, pr_number,
-                f"🎉 Great work @{login}! Here are some suggested next issues:\n\n"
-                f"{issue_list}\n\nUse `/assign` to pick one up!",
+                render(
+                    "suggested_issues", overrides=ctx["config"].messages,
+                    login=login, issue_list=issue_list,
+                ),
                 inst,
             )
         except Exception as exc:
