@@ -57,6 +57,69 @@ async def test_handle_installation_created_and_deleted(db):
 
 
 @pytest.mark.asyncio
+async def test_installation_webhook_corrects_oauth_timestamps_and_initial_repo_boundary(
+    db,
+):
+    router = WebhookRouter(MagicMock(), MagicMock())
+    account = Account(
+        github_installation_id=18889,
+        github_account_id=17778,
+        org_login="timestamporg",
+        installed_at=datetime(2026, 12, 19, tzinfo=UTC),
+    )
+    db.add(account)
+    await db.flush()
+    existing_repo = AccountRepo(
+        account_id=account.id,
+        repo_name="existing-repo",
+        created_at=datetime(2026, 12, 19, tzinfo=UTC),
+    )
+    db.add(existing_repo)
+    await db.commit()
+
+    installed_at = datetime(2026, 12, 14, 12, tzinfo=UTC)
+    result = await router._handle_installation(
+        {
+            "action": "created",
+            "installation": {
+                "id": 18889,
+                "created_at": installed_at.isoformat(),
+                "account": {
+                    "id": 17778,
+                    "login": "timestamporg",
+                    "type": "Organization",
+                },
+            },
+            "repositories": [
+                {"name": "existing-repo"},
+                {"name": "new-repo"},
+            ],
+        },
+        db,
+    )
+
+    assert result == {"ok": True, "action": "created"}
+    account = await db.scalar(
+        select(Account).where(Account.github_installation_id == 18889)
+    )
+    assert account is not None
+    assert account.installed_at == installed_at
+
+    repos = (
+        await db.scalars(
+            select(AccountRepo)
+            .where(AccountRepo.account_id == account.id)
+            .order_by(AccountRepo.repo_name)
+            .execution_options(populate_existing=True)
+        )
+    ).all()
+    assert [(repo.repo_name, repo.created_at) for repo in repos] == [
+        ("existing-repo", installed_at),
+        ("new-repo", installed_at),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_handle_installation_repositories_added_and_removed(db):
     gh = MagicMock()
     config_loader = MagicMock()

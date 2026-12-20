@@ -79,6 +79,33 @@ def mock_github_merges(gh, *merges):
     }})
 
 
+async def add_activity_tracking(
+    db,
+    *,
+    installation_id: int = 7,
+    owner: str = "Hiero",
+    repo: str = "SDK",
+    since: datetime = datetime(2026, 12, 1, tzinfo=UTC),
+) -> None:
+    account = Account(
+        github_installation_id=installation_id,
+        github_account_id=installation_id,
+        org_login=owner,
+        account_type="Organization",
+        installed_at=since,
+    )
+    db.add(account)
+    await db.flush()
+    db.add(
+        AccountRepo(
+            account_id=account.id,
+            repo_name=repo,
+            created_at=since,
+        )
+    )
+    await db.flush()
+
+
 # ── Timestamp skew (defense-in-depth #2) ────────────────────────────────
 
 @pytest.mark.asyncio
@@ -161,6 +188,7 @@ async def test_review_webhook_counts_once_without_requiring_repository_config(db
 @pytest.mark.asyncio
 async def test_activity_webhook_records_human_without_config_and_skips_bot(db):
     router, _, loader = make_router(config=None)
+    await add_activity_tracking(db)
     body = {
         "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
         "installation": {"id": 7},
@@ -194,6 +222,7 @@ async def test_activity_webhook_records_human_without_config_and_skips_bot(db):
 @pytest.mark.asyncio
 async def test_delayed_activity_webhook_uses_event_day_not_delivery_day(db):
     router, _, _ = make_router(config=None)
+    await add_activity_tracking(db)
     body = {
         "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
         "installation": {"id": 7},
@@ -219,6 +248,7 @@ async def test_delayed_activity_webhook_uses_event_day_not_delivery_day(db):
 @pytest.mark.asyncio
 async def test_activity_webhook_edits_and_non_merge_pr_actions_use_event_actor_and_time(db):
     router, _, _ = make_router(config=None)
+    await add_activity_tracking(db)
     common = {
         "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
         "installation": {"id": 7},
@@ -272,6 +302,7 @@ async def test_activity_webhook_edits_and_non_merge_pr_actions_use_event_actor_a
 @pytest.mark.asyncio
 async def test_webhooks_record_all_activity_types_and_push_commit_authors(db):
     router, gh, _ = make_router(config=None)
+    await add_activity_tracking(db)
     gh.get_user = AsyncMock(
         side_effect=lambda login, installation_id: {
             "login": login,
@@ -378,6 +409,68 @@ async def test_webhooks_record_all_activity_types_and_push_commit_authors(db):
         (108, date(2026, 12, 16)),
     ]
     assert gh.get_user.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_activity_webhooks_ignore_deletions_dismissals_and_preinstallation_events(
+    db,
+):
+    router, _, _ = make_router(config=None)
+    installed_at = datetime(2026, 12, 16, tzinfo=UTC)
+    await add_activity_tracking(db, since=installed_at)
+    common = {
+        "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+        "installation": {"id": 7},
+        "sender": {"login": "actor", "id": 301, "type": "User"},
+    }
+    deleted_events = [
+        (
+            "issues",
+            {
+                "action": "deleted",
+                "issue": {"updated_at": "2026-12-17T12:00:00Z"},
+            },
+        ),
+        (
+            "issue_comment",
+            {
+                "action": "deleted",
+                "comment": {"created_at": "2026-12-17T12:00:00Z"},
+            },
+        ),
+        (
+            "pull_request_review",
+            {
+                "action": "dismissed",
+                "review": {"submitted_at": "2026-12-17T12:00:00Z"},
+            },
+        ),
+    ]
+
+    for event, body in deleted_events:
+        await router.handle(
+            make_request(
+                {"X-GitHub-Event": event},
+                {**common, **body},
+            ),
+            db,
+        )
+
+    await router.handle(
+        make_request(
+            {"X-GitHub-Event": "issue_comment"},
+            {
+                **common,
+                "action": "created",
+                "comment": {
+                    "created_at": "2026-12-15T23:59:59Z",
+                },
+            },
+        ),
+        db,
+    )
+
+    assert await db.scalar(select(ContributorActivityDay.user_id)) is None
 
 
 @pytest.mark.asyncio

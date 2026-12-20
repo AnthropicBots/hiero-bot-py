@@ -20,6 +20,7 @@ PULLS_PER_PAGE = 25
 REVIEWS_PER_PAGE = 100
 ACTIVITY_EVENTS_PER_PAGE = 100
 EVENTS_API_MAX_PAGES = 3
+BRANCHES_PER_PAGE = 100
 
 
 async def backfill_contribution_counts(
@@ -142,6 +143,9 @@ async def reconcile_recent_activity(
                     AccountRepo.activity_reconcile_source,
                     AccountRepo.activity_reconcile_page,
                     AccountRepo.activity_reconcile_since,
+                    AccountRepo.activity_reconcile_branch,
+                    AccountRepo.activity_reconcile_branch_page,
+                    AccountRepo.activity_reconcile_branch_index,
                 )
                 .join(AccountRepo, AccountRepo.account_id == Account.id)
                 .where(Account.suspended_at.is_(None))
@@ -159,6 +163,9 @@ async def reconcile_recent_activity(
         source,
         page,
         reconcile_since,
+        branch,
+        branch_page,
+        branch_index,
     ) in targets:
         try:
             async with sessions() as db:
@@ -177,6 +184,9 @@ async def reconcile_recent_activity(
                     source,
                     page,
                     reconcile_since,
+                    branch,
+                    branch_page,
+                    branch_index,
                 )
         except Exception:
             log.exception(
@@ -197,11 +207,17 @@ async def _reconcile_repo_activity(
     source: str | None,
     page: int,
     reconcile_since: datetime | None,
+    branch: str | None,
+    branch_page: int,
+    branch_index: int,
 ) -> None:
     if page <= 0 or source is None:
         source = "events"
         page = 1
         reconcile_since = since
+        branch = None
+        branch_page = 1
+        branch_index = 0
         async with db.begin():
             await db.execute(
                 update(AccountRepo)
@@ -210,10 +226,30 @@ async def _reconcile_repo_activity(
                     activity_reconcile_source=source,
                     activity_reconcile_page=page,
                     activity_reconcile_since=reconcile_since,
+                    activity_reconcile_branch=branch,
+                    activity_reconcile_branch_page=branch_page,
+                    activity_reconcile_branch_index=branch_index,
                 )
             )
     elif reconcile_since is not None:
-        since = reconcile_since
+        since = max(since, _utc_datetime(reconcile_since))
+
+    if source == "commits" and branch is None:
+        # Restart legacy default-branch-only cursors at the branch scan.
+        source, page, branch_page, branch_index = "branches", 1, 1, 0
+        async with db.begin():
+            await db.execute(
+                update(AccountRepo)
+                .where(AccountRepo.id == repo_id)
+                .values(
+                    activity_reconcile_source=source,
+                    activity_reconcile_page=page,
+                    activity_reconcile_since=since,
+                    activity_reconcile_branch=None,
+                    activity_reconcile_branch_page=branch_page,
+                    activity_reconcile_branch_index=branch_index,
+                )
+            )
 
     pages_read = 0
     while pages_read < MAX_PAGES:
@@ -223,12 +259,19 @@ async def _reconcile_repo_activity(
                 "per_page": ACTIVITY_EVENTS_PER_PAGE,
                 "page": page,
             }
+        elif source == "branches":
+            path = f"/repos/{owner}/{repo}/branches"
+            params = {
+                "per_page": BRANCHES_PER_PAGE,
+                "page": branch_page,
+            }
         elif source == "commits":
             path = f"/repos/{owner}/{repo}/commits"
             params = {
                 "since": since.isoformat(),
                 "per_page": ACTIVITY_EVENTS_PER_PAGE,
                 "page": page,
+                "sha": branch or "",
             }
         else:
             raise ValueError(f"Unknown activity reconciliation source: {source}")
@@ -240,6 +283,28 @@ async def _reconcile_repo_activity(
 
         reached_boundary = False
         event_api_limit_reached = False
+        branch_scan_complete = False
+        if source == "branches":
+            if branch_index < len(items):
+                current_branch = items[branch_index].get("name")
+                if not isinstance(current_branch, str) or not current_branch:
+                    raise TypeError(f"Unexpected branch entry from {path}")
+                next_source, next_page = "commits", 1
+                next_branch = current_branch
+                next_branch_page = branch_page
+                next_branch_index = branch_index
+            elif len(items) == BRANCHES_PER_PAGE:
+                next_source, next_page = "branches", 1
+                next_branch = None
+                next_branch_page = branch_page + 1
+                next_branch_index = 0
+            else:
+                branch_scan_complete = True
+                next_source, next_page = None, 0
+                next_branch = None
+                next_branch_page = 1
+                next_branch_index = 0
+
         async with db.begin():
             if source == "events":
                 for event in items:
@@ -266,7 +331,8 @@ async def _reconcile_repo_activity(
                         await record_activity_day(
                             db, owner, repo, user_id, occurred_at
                         )
-            else:
+
+            elif source == "commits":
                 for commit in items:
                     details = commit.get("commit") or {}
                     timestamp = (
@@ -283,27 +349,66 @@ async def _reconcile_repo_activity(
                             db, owner, repo, user_id, occurred_at
                         )
 
+                stream_complete = (
+                    not items
+                    or reached_boundary
+                    or len(items) < ACTIVITY_EVENTS_PER_PAGE
+                )
+                if stream_complete:
+                    next_source, next_page = "branches", 1
+                    next_branch = None
+                    next_branch_page = branch_page
+                    next_branch_index = branch_index + 1
+                else:
+                    next_source, next_page = "commits", page + 1
+                    next_branch = branch
+                    next_branch_page = branch_page
+                    next_branch_index = branch_index
+
             event_api_limit_reached = (
                 source == "events"
                 and page >= EVENTS_API_MAX_PAGES
                 and len(items) >= ACTIVITY_EVENTS_PER_PAGE
                 and not reached_boundary
             )
-            stream_complete = (
+            if event_api_limit_reached:
+                log.error(
+                    "Recent activity reconciliation for %s/%s reached GitHub's "
+                    "300-event history limit before the tracking boundary; "
+                    "continuing with the branch commit scan",
+                    owner,
+                    repo,
+                )
+
+            if source == "events" and (
                 not items
                 or reached_boundary
                 or len(items) < ACTIVITY_EVENTS_PER_PAGE
+                or event_api_limit_reached
+            ):
+                next_source, next_page = "branches", 1
+                next_branch = None
+                next_branch_page = 1
+                next_branch_index = 0
+            elif source == "events":
+                next_source, next_page = "events", page + 1
+                next_branch = None
+                next_branch_page = 1
+                next_branch_index = 0
+
+            if branch_scan_complete:
+                next_source, next_page = None, 0
+                next_branch = None
+                next_branch_page = 1
+                next_branch_index = 0
+
+            next_since = since if next_source is not None else None
+            source, page = next_source, next_page
+            branch, branch_page, branch_index = (
+                next_branch,
+                next_branch_page,
+                next_branch_index,
             )
-            if event_api_limit_reached:
-                next_since = since
-            elif stream_complete and source == "events":
-                source, page = "commits", 1
-                next_since = since
-            elif stream_complete:
-                source, page, next_since = None, 0, None
-            else:
-                page += 1
-                next_since = since
             await db.execute(
                 update(AccountRepo)
                 .where(AccountRepo.id == repo_id)
@@ -311,19 +416,11 @@ async def _reconcile_repo_activity(
                     activity_reconcile_source=source,
                     activity_reconcile_page=page,
                     activity_reconcile_since=next_since,
+                    activity_reconcile_branch=branch,
+                    activity_reconcile_branch_page=branch_page,
+                    activity_reconcile_branch_index=branch_index,
                 )
             )
-
-        if event_api_limit_reached:
-            log.error(
-                "Recent activity reconciliation for %s/%s reached GitHub's "
-                "300-event history limit before the tracking boundary; "
-                "the event cursor remains at page %d and reconciliation is incomplete",
-                owner,
-                repo,
-                page,
-            )
-            return
 
         if source is None:
             return

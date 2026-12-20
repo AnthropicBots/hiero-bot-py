@@ -11,7 +11,7 @@ from datetime import UTC, date, datetime
 from typing import Any
 
 from fastapi import HTTPException, Request
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -68,6 +68,17 @@ def _activity_timestamp(value: str | None) -> datetime | None:
 def _activity_entries(
     event: str, payload: dict[str, Any]
 ) -> list[tuple[dict, str | None]]:
+    action = payload.get("action")
+    if (event == "issues" and action == "deleted") or (
+        event in {
+            "issue_comment",
+            "pull_request_review_comment",
+            "commit_comment",
+        }
+        and action == "deleted"
+    ) or (event == "pull_request_review" and action == "dismissed"):
+        return []
+
     if event == "push":
         return [
             (commit.get("author") or {}, commit.get("timestamp"))
@@ -103,6 +114,35 @@ def _activity_entries(
             timestamp = activity.get("created_at") or activity.get("updated_at")
         return [(sender or activity.get("user") or {}, timestamp)]
     return []
+
+
+def _utc_datetime(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+async def _activity_tracking_since(
+    db: AsyncSession,
+    installation_id: int,
+    owner: str,
+    repo: str,
+) -> datetime | None:
+    tracking = (
+        await db.execute(
+            select(Account.installed_at, AccountRepo.created_at)
+            .join(AccountRepo, AccountRepo.account_id == Account.id)
+            .where(
+                Account.github_installation_id == installation_id,
+                func.lower(Account.org_login) == owner.lower(),
+                func.lower(AccountRepo.repo_name) == repo.lower(),
+            )
+        )
+    ).first()
+    if tracking is None:
+        return None
+    installed_at, repo_created_at = tracking
+    return max(_utc_datetime(installed_at), _utc_datetime(repo_created_at))
 
 
 HELP_INTRO = "## 🤖 Hiero Bot Help"
@@ -244,11 +284,18 @@ class WebhookRouter:
 
         if event in ACTIVITY_EVENTS:
             try:
+                activity_since = await _activity_tracking_since(
+                    db, installation_id, owner, repo
+                )
                 activity_days: dict[tuple[int, date], datetime] = {}
                 user_cache: dict[str, dict] = {}
                 for activity_actor, timestamp in _activity_entries(event, payload):
                     occurred_at = _activity_timestamp(timestamp)
-                    if occurred_at is None:
+                    if (
+                        occurred_at is None
+                        or activity_since is None
+                        or occurred_at < activity_since
+                    ):
                         continue
 
                     actor_id = contributor_id(activity_actor)
@@ -297,7 +344,15 @@ class WebhookRouter:
                 user_id = contributor_id(actor)
                 if user_id is not None:
                     backfill_page = await lock_contribution_repository(db, installation_id, repo)
-                new_contribution = await record_contribution_event(db, owner, repo, event, payload)
+                new_contribution = await record_contribution_event(
+                    db,
+                    owner,
+                    repo,
+                    event,
+                    payload,
+                    activity_since=activity_since,
+                    record_activity=activity_since is not None,
+                )
                 login = actor.get("login")
                 if new_contribution and backfill_page is not None and user_id is not None and login:
                     kind = "review" if event == "pull_request_review" else "merge"
@@ -698,7 +753,7 @@ class WebhookRouter:
         installation_id: int,
         account_info: dict,
         error_detail: str,
-        installed_at: datetime,
+        installed_at: datetime | None,
     ) -> Account:
         github_account_id = account_info.get("id")
         org_login = account_info.get("login")
@@ -727,7 +782,7 @@ class WebhookRouter:
                 org_login=org_login,
                 account_type=account_type,
                 plan_tier="free",
-                installed_at=installed_at,
+                installed_at=installed_at or datetime.now(UTC),
                 suspended_at=None,
             )
             .on_conflict_do_update(
@@ -737,6 +792,11 @@ class WebhookRouter:
                     "org_login": org_login,
                     "account_type": account_type,
                     "suspended_at": None,
+                    **(
+                        {"installed_at": installed_at}
+                        if installed_at is not None
+                        else {}
+                    ),
                 },
             )
         )
@@ -826,8 +886,7 @@ class WebhookRouter:
 
             async with self._installation_transaction(db):
                 installed_at = _activity_timestamp(inst.get("created_at"))
-                if installed_at is None:
-                    installed_at = datetime.now(UTC)
+                repo_tracking_since = installed_at or datetime.now(UTC)
                 acc = await self._upsert_installation_account(
                     db,
                     inst_id,
@@ -844,6 +903,7 @@ class WebhookRouter:
                         {
                             "account_id": acc.id,
                             "repo_name": repo_name,
+                            "created_at": repo_tracking_since,
                         }
                         for repo_name in sorted(repo_names)
                     ]
@@ -851,11 +911,12 @@ class WebhookRouter:
                     repo_stmt = (
                         self._installation_insert(AccountRepo, dialect)
                         .values(repo_values)
-                        .on_conflict_do_nothing(
+                        .on_conflict_do_update(
                             index_elements=[
                                 AccountRepo.account_id,
                                 AccountRepo.repo_name,
-                            ]
+                            ],
+                            set_={"created_at": repo_tracking_since},
                         )
                     )
 
@@ -870,14 +931,14 @@ class WebhookRouter:
 
         elif action in ("deleted", "suspend"):
             async with self._installation_transaction(db):
-                acc = await db.scalar(
+                existing_account = await db.scalar(
                     select(Account).where(
                         Account.github_installation_id == inst_id
                     )
                 )
 
-                if acc:
-                    acc.suspended_at = datetime.now(UTC)
+                if existing_account:
+                    existing_account.suspended_at = datetime.now(UTC)
 
         return {"ok": True, "action": action}
 
@@ -984,6 +1045,12 @@ class WebhookRouter:
                     inst_id,
                     acc.org_login,
                 )
+            else:
+                installed_at = _activity_timestamp(
+                    installation.get("created_at")
+                )
+                if installed_at is not None:
+                    acc.installed_at = installed_at
 
             if action == "added" and repo_names:
                 dialect = db.get_bind().dialect.name

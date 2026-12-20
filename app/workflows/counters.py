@@ -108,6 +108,7 @@ async def record_merge(
     *,
     from_webhook: bool = False,
     activity_since: datetime | None = None,
+    record_activity: bool = True,
 ) -> bool:
     recorded = await _record(
         db,
@@ -119,7 +120,9 @@ async def record_merge(
         author_id=author_id,
         merged_at=merged_at,
     )
-    if activity_since is None or _utc(merged_at) >= _utc(activity_since):
+    if record_activity and (
+        activity_since is None or _utc(merged_at) >= _utc(activity_since)
+    ):
         await record_activity_day(db, owner, repo, author_id, merged_at)
     return recorded
 
@@ -134,6 +137,7 @@ async def record_review(
     *,
     from_webhook: bool = False,
     activity_since: datetime | None = None,
+    record_activity: bool = True,
 ) -> bool:
     recorded = await _record(
         db,
@@ -144,13 +148,22 @@ async def record_review(
         pr_number=number,
         reviewer_id=reviewer_id,
     )
-    if activity_since is None or _utc(submitted_at) >= _utc(activity_since):
+    if record_activity and (
+        activity_since is None or _utc(submitted_at) >= _utc(activity_since)
+    ):
         await record_activity_day(db, owner, repo, reviewer_id, submitted_at)
     return recorded
 
 
 async def record_contribution_event(
-    db: AsyncSession, owner: str, repo: str, event: str, payload: dict,
+    db: AsyncSession,
+    owner: str,
+    repo: str,
+    event: str,
+    payload: dict,
+    *,
+    activity_since: datetime | None = None,
+    record_activity: bool = True,
 ) -> bool:
     pr = payload.get("pull_request") or {}
     number = pr.get("number")
@@ -170,6 +183,8 @@ async def record_contribution_event(
                 author_id,
                 datetime.fromisoformat(merged_at),
                 from_webhook=True,
+                activity_since=activity_since,
+                record_activity=record_activity,
             )
     elif (event, action) == ("pull_request_review", "submitted"):
         review = payload.get("review") or {}
@@ -184,6 +199,8 @@ async def record_contribution_event(
                 reviewer_id,
                 datetime.fromisoformat(submitted_at),
                 from_webhook=True,
+                activity_since=activity_since,
+                record_activity=record_activity,
             )
     return False
 

@@ -334,7 +334,10 @@ async def test_recent_activity_reconciliation_fills_gaps_idempotently(db):
                         ("PushEvent", 999),
                     ]
                 ]
+            if path == "/repos/Org/Repo/branches":
+                return [{"name": "main"}]
             assert path == "/repos/Org/Repo/commits"
+            assert params["sha"] == "main"
             assert params["since"]
             return [
                 {
@@ -412,7 +415,10 @@ async def test_reconciliation_resumes_after_page_cap_without_losing_activity(
                         },
                     }]
                 return []
+            if path == "/repos/Org/Repo/branches":
+                return [{"name": "main"}]
             assert path == "/repos/Org/Repo/commits"
+            assert params["sha"] == "main"
             return []
 
     github = GitHubHistory()
@@ -425,18 +431,29 @@ async def test_reconciliation_resumes_after_page_cap_without_losing_activity(
 
     await contribution_backfill.reconcile_recent_activity(github, sessions)
     async with sessions() as check:
-        assert await check.scalar(
-            select(AccountRepo.activity_reconcile_source)
-        ) == "commits"
+        repo = await check.scalar(select(AccountRepo))
+        assert repo.activity_reconcile_source == "branches"
         assert await check.scalar(
             select(AccountRepo.activity_reconcile_page)
         ) == 1
 
     await contribution_backfill.reconcile_recent_activity(github, sessions)
     async with sessions() as check:
+        repo = await check.scalar(select(AccountRepo))
+        assert repo.activity_reconcile_source == "commits"
+        assert repo.activity_reconcile_page == 1
+
+    await contribution_backfill.reconcile_recent_activity(github, sessions)
+    async with sessions() as check:
+        repo = await check.scalar(select(AccountRepo))
+        assert repo.activity_reconcile_source == "branches"
+        assert repo.activity_reconcile_branch_index == 1
+
+    await contribution_backfill.reconcile_recent_activity(github, sessions)
+    async with sessions() as check:
         assert await check.scalar(
-            select(AccountRepo.activity_reconcile_page)
-        ) == 0
+            select(AccountRepo.activity_reconcile_source)
+        ) is None
         users = (
             await check.scalars(
                 select(ContributorActivityDay.user_id).order_by(
@@ -448,7 +465,7 @@ async def test_reconciliation_resumes_after_page_cap_without_losing_activity(
 
 
 @pytest.mark.asyncio
-async def test_reconciliation_keeps_cursor_when_repository_events_api_is_capped(
+async def test_reconciliation_runs_commit_scan_when_repository_events_api_is_capped(
     db, monkeypatch
 ):
     monkeypatch.setattr(contribution_backfill, "MAX_PAGES", 10)
@@ -470,6 +487,7 @@ async def test_reconciliation_keeps_cursor_when_repository_events_api_is_capped(
     class GitHubHistory:
         def __init__(self):
             self.event_pages = []
+            self.commit_branches = []
 
         async def get(self, path, installation_id, *, params=None):
             if path == "/repos/Org/Repo/events":
@@ -483,20 +501,99 @@ async def test_reconciliation_keeps_cursor_when_repository_events_api_is_capped(
                         "type": "User",
                     },
                 }]
-            raise AssertionError("capped event history must not be marked complete")
+            if path == "/repos/Org/Repo/branches":
+                return [{"name": "feature"}]
+            assert path == "/repos/Org/Repo/commits"
+            self.commit_branches.append(params["sha"])
+            if params["page"] > 1:
+                return []
+            return [{
+                "author": {"id": 302, "login": "commit-author", "type": "User"},
+                "commit": {"author": {"date": now.isoformat()}},
+            }]
 
     github = GitHubHistory()
-    for _ in range(2):
+    await contribution_backfill.reconcile_recent_activity(github, sessions)
+
+    async with sessions() as check:
+        repo = await check.scalar(select(AccountRepo))
+        assert repo.activity_reconcile_source is None
+        users = (
+            await check.scalars(
+                select(ContributorActivityDay.user_id).order_by(
+                    ContributorActivityDay.user_id
+                )
+            )
+        ).all()
+    assert users == [301, 302]
+    assert github.event_pages == [1, 2]
+    assert github.commit_branches == ["feature", "feature"]
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_scans_feature_branches_and_resumes_commit_pages(
+    db, monkeypatch
+):
+    monkeypatch.setattr(contribution_backfill, "MAX_PAGES", 2)
+    monkeypatch.setattr(contribution_backfill, "ACTIVITY_EVENTS_PER_PAGE", 1)
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+    account = Account(
+        github_installation_id=17,
+        github_account_id=23,
+        org_login="Org",
+        account_type="Organization",
+    )
+    db.add(account)
+    await db.flush()
+    db.add(AccountRepo(account_id=account.id, repo_name="Repo"))
+    await db.commit()
+    now = datetime.now(UTC)
+
+    class GitHubHistory:
+        def __init__(self):
+            self.commit_requests = []
+
+        async def get(self, path, installation_id, *, params=None):
+            if path == "/repos/Org/Repo/events":
+                return []
+            if path == "/repos/Org/Repo/branches":
+                return [{"name": "main"}, {"name": "feature"}]
+            assert path == "/repos/Org/Repo/commits"
+            self.commit_requests.append((params["sha"], params["page"]))
+            if params["page"] == 1:
+                user_id = 501 if params["sha"] == "main" else 502
+                return [{
+                    "author": {
+                        "id": user_id,
+                        "login": f"user-{user_id}",
+                        "type": "User",
+                    },
+                    "commit": {"author": {"date": now.isoformat()}},
+                }]
+            return []
+
+    github = GitHubHistory()
+    for _ in range(4):
         await contribution_backfill.reconcile_recent_activity(github, sessions)
 
     async with sessions() as check:
         repo = await check.scalar(select(AccountRepo))
-        assert repo.activity_reconcile_source == "events"
-        assert repo.activity_reconcile_page == 2
-        assert await check.scalar(
-            select(ContributorActivityDay.user_id)
-        ) == 301
-    assert github.event_pages == [1, 2, 2]
+        user_ids = (
+            await check.scalars(
+                select(ContributorActivityDay.user_id).order_by(
+                    ContributorActivityDay.user_id
+                )
+            )
+        ).all()
+
+    assert repo.activity_reconcile_source is None
+    assert user_ids == [501, 502]
+    assert github.commit_requests == [
+        ("main", 1),
+        ("main", 2),
+        ("feature", 1),
+        ("feature", 2),
+    ]
 
 
 @pytest.mark.asyncio
@@ -534,7 +631,10 @@ async def test_recent_reconciliation_starts_when_repository_is_added(db):
                         "type": "User",
                     },
                 }]
+            if path == "/repos/Org/Repo/branches":
+                return [{"name": "main"}]
             assert path == "/repos/Org/Repo/commits"
+            assert params["sha"] == "main"
             assert params["since"] == repo_added_at.isoformat()
             return []
 
