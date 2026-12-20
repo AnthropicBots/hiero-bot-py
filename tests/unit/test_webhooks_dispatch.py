@@ -7,6 +7,7 @@
 import types
 from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
@@ -30,7 +31,10 @@ from app.workflows.milestone_notices import retry_milestone_notices
 
 def make_request(headers: dict, json_body: dict, body: bytes = b""):
     request = MagicMock()
-    request.headers = headers
+    request.headers = {
+        **headers,
+        "X-GitHub-Delivery": headers.get("X-GitHub-Delivery", str(uuid4())),
+    }
     request.body = AsyncMock(return_value=body)
     request.json = AsyncMock(return_value=json_body)
     return request
@@ -599,7 +603,7 @@ async def test_configured_merge_milestones_wait_for_backfill_and_fire_once_at_cr
     await db.commit()
 
     def send_merge(number, login="Alice"):
-        request = make_request({"X-GitHub-Event": "pull_request"}, {
+        request = make_request({"X-GitHub-Event": "pull_request", "X-GitHub-Delivery": str(uuid4())}, {
             "action": "closed",
             "repository": {"owner": {"login": "hiero"}, "name": "sdk"},
             "installation": {"id": 7},
@@ -656,7 +660,7 @@ async def test_delayed_merge_notices_use_the_rank_at_each_pr(db):
     await db.commit()
 
     async def send_merge(number, at):
-        request = make_request({"X-GitHub-Event": "pull_request"}, {
+        request = make_request({"X-GitHub-Event": "pull_request", "X-GitHub-Delivery": str(uuid4())}, {
             "action": "closed",
             "repository": {"owner": {"login": "hiero"}, "name": "sdk"},
             "installation": {"id": 7},
@@ -707,7 +711,7 @@ async def test_out_of_order_webhooks_and_notices_preserve_rank_ownership(db):
     await db.commit()
 
     async def send_merge(number, at):
-        request = make_request({"X-GitHub-Event": "pull_request"}, {
+        request = make_request({"X-GitHub-Event": "pull_request", "X-GitHub-Delivery": str(uuid4())}, {
             "action": "closed",
             "repository": {"owner": {"login": "hiero"}, "name": "sdk"},
             "installation": {"id": 7},
@@ -772,7 +776,7 @@ async def test_out_of_order_webhooks_after_backfill_use_actual_merge_order(db, t
     await db.commit()
 
     async def send_merge(number, at):
-        request = make_request({"X-GitHub-Event": "pull_request"}, {
+        request = make_request({"X-GitHub-Event": "pull_request", "X-GitHub-Delivery": str(uuid4())}, {
             "action": "closed",
             "repository": {"owner": {"login": "hiero"}, "name": "sdk"},
             "installation": {"id": 7},
@@ -832,7 +836,7 @@ async def test_missing_merge_webhook_does_not_hide_milestone_crossing(db):
         (50, "2026-10-11T00:00:00Z"),
     )
 
-    request = make_request({"X-GitHub-Event": "pull_request"}, {
+    request = make_request({"X-GitHub-Event": "pull_request", "X-GitHub-Delivery": str(uuid4())}, {
         "action": "closed",
         "repository": {"owner": {"login": "hiero"}, "name": "sdk"},
         "installation": {"id": 7},
@@ -887,7 +891,7 @@ async def test_prebaseline_milestones_are_suppressed_without_repeated_reconcilia
     sessions = async_sessionmaker(db.bind, expire_on_commit=False)
 
     async def send_merge(number, merged_at):
-        request = make_request({"X-GitHub-Event": "pull_request"}, {
+        request = make_request({"X-GitHub-Event": "pull_request", "X-GitHub-Delivery": str(uuid4())}, {
             "action": "closed",
             "repository": {"owner": {"login": "hiero"}, "name": "sdk"},
             "installation": {"id": 7},
@@ -949,7 +953,7 @@ async def test_merge_missing_from_stored_history_stays_pending_without_an_award(
     await db.commit()
 
     merged_at = "2026-10-07T00:00:00Z"
-    request = make_request({"X-GitHub-Event": "pull_request"}, {
+    request = make_request({"X-GitHub-Event": "pull_request", "X-GitHub-Delivery": str(uuid4())}, {
         "action": "closed",
         "repository": {"owner": {"login": "hiero"}, "name": "sdk"},
         "installation": {"id": 7},
@@ -1078,7 +1082,7 @@ async def test_installation_event_is_routed_before_repo_check(db):
     router._handle_installation = AsyncMock(return_value={"ok": True, "action": "created"})
 
     request = make_request(
-        {"X-GitHub-Event": "installation"},
+        {"X-GitHub-Event": "installation", "X-GitHub-Delivery": "installation-route"},
         {"action": "created", "installation": {"id": 1}},
     )
 
@@ -1095,7 +1099,7 @@ async def test_installation_repositories_event_is_routed_before_repo_check(db):
     )
 
     request = make_request(
-        {"X-GitHub-Event": "installation_repositories"},
+        {"X-GitHub-Event": "installation_repositories", "X-GitHub-Delivery": "installation-repos-route"},
         {"action": "added", "installation": {"id": 1}},
     )
 
@@ -1112,7 +1116,7 @@ async def test_missing_config_is_skipped(db):
         "repository": {"owner": {"login": "hiero"}, "name": "sdk-js"},
         "installation": {"id": 42},
     }
-    request = make_request({"X-GitHub-Event": "ping"}, payload)
+    request = make_request({"X-GitHub-Event": "ping", "X-GitHub-Delivery": "no-config"}, payload)
 
     result = await router.handle(request, db)
     assert result == {"ok": True, "skipped": "no config"}
@@ -1156,6 +1160,7 @@ async def test_dispatch_pull_request_draft_is_skipped(ctx):
 
 @pytest.mark.asyncio
 async def test_dispatch_pull_request_ready_for_review_calls_pr_reviewer_and_health(ctx):
+    ctx["config"].workflows.pr_health.signals.ci_passing.enabled = False
     router, _gh, _ = make_router()
 
     with (
@@ -1183,6 +1188,7 @@ async def test_dispatch_pull_request_ready_for_review_calls_pr_reviewer_and_heal
 
 @pytest.mark.asyncio
 async def test_dispatch_pull_request_opened_calls_pr_reviewer_and_health(ctx):
+    ctx["config"].workflows.pr_health.signals.ci_passing.enabled = False
     router, _gh, _ = make_router()
 
     with (
@@ -1208,6 +1214,7 @@ async def test_dispatch_pull_request_opened_calls_pr_reviewer_and_health(ctx):
 @pytest.mark.asyncio
 async def test_dispatch_pull_request_synchronize_skips_reviewer_assignment(ctx):
     """Reviewer assignment only runs on the initial 'opened' action."""
+    ctx["config"].workflows.pr_health.signals.ci_passing.enabled = False
     router, _gh, _ = make_router()
 
     with (

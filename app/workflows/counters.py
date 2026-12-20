@@ -1,9 +1,12 @@
 """Persist distinct human contributions inside the caller's transaction."""
 
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import Table, and_, func, or_, select
+from sqlalchemy.dialects.postgresql import Insert as PostgreSQLInsert
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import Insert as SQLiteInsert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -51,17 +54,19 @@ async def record_activity_day(
         "activity_date": occurred_at.date(),
     }
 
+    table = cast(Table, ContributorActivityDay.__table__)
     dialect = db.get_bind().dialect.name
+    statement: PostgreSQLInsert | SQLiteInsert
     if dialect == "postgresql":
-        statement = postgresql_insert(ContributorActivityDay.__table__)
+        statement = postgresql_insert(table)
     elif dialect == "sqlite":
-        statement = sqlite_insert(ContributorActivityDay.__table__)
+        statement = sqlite_insert(table)
     else:
         raise ValueError(f"Unsupported activity-day database: {dialect}")
 
     await db.execute(
         statement.values(**values).on_conflict_do_nothing(
-            index_elements=list(ContributorActivityDay.__table__.primary_key.columns),
+            index_elements=list(table.primary_key.columns),
         )
     )
 

@@ -399,7 +399,7 @@ class GitHubClient:
                 params={**(params or {}), "per_page": per_page, "page": page},
             )
 
-            batch = result.get(extract, []) if extract else result
+            batch = result.get(extract, None if require_complete else []) if extract else result
             if not isinstance(batch, list):
                 if require_complete:
                     raise ValueError(f"Unexpected GitHub page for {path}")
@@ -840,6 +840,36 @@ class GitHubClient:
             f"/repos/{owner}/{repo}/pulls/{pr_number}/reviews",
             installation_id,
             max_pages=max_pages,
+        )
+
+    async def list_pull_requests_for_commit(
+        self, owner: str, repo: str, sha: str, installation_id: int,
+    ) -> list[dict]:
+        return await self.paginate(
+            f"/repos/{owner}/{repo}/commits/{sha}/pulls",
+            installation_id,
+            require_complete=True,
+        )
+
+    async def list_check_runs(
+        self, owner: str, repo: str, sha: str, installation_id: int,
+    ) -> list[dict]:
+        return await self.paginate(
+            f"/repos/{owner}/{repo}/commits/{sha}/check-runs",
+            installation_id,
+            params={"filter": "latest"},
+            extract="check_runs",
+            require_complete=True,
+        )
+
+    async def list_check_suites(
+        self, owner: str, repo: str, sha: str, installation_id: int,
+    ) -> list[dict]:
+        return await self.paginate(
+            f"/repos/{owner}/{repo}/commits/{sha}/check-suites",
+            installation_id,
+            extract="check_suites",
+            require_complete=True,
         )
 
     async def get_combined_status(

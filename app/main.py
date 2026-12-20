@@ -13,6 +13,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.routes import health_router
 from app.api.routes import router as api_router
 from app.config.loader import ConfigLoader
 from app.db.database import get_db, init_db
@@ -162,6 +163,7 @@ from app.db.models import User
 
 app.include_router(auth_router)
 app.include_router(stripe_router)
+app.include_router(health_router)
 app.include_router(api_router)
 
 

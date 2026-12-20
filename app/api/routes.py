@@ -1,4 +1,4 @@
-# app/api/routes.py — Public REST API
+# app/api/routes.py — REST API
 
 from __future__ import annotations
 
@@ -29,7 +29,12 @@ from app.utils.access import (
 from app.utils.logger import get_logger
 
 log = get_logger("api.routes")
-router = APIRouter(prefix="/api/v1", tags=["API"])
+# Require a session on every protected API route, including future endpoints.
+# Keep the public health probe on a separate router.
+router = APIRouter(
+    prefix="/api/v1", tags=["API"], dependencies=[Depends(get_current_user)]
+)
+health_router = APIRouter(prefix="/api/v1", tags=["API"])
 router.include_router(me_router)
 
 
@@ -58,7 +63,8 @@ class PRHealthEntry(BaseModel):
     pr_number: int
     pr_author: str
     score: float
-    has_tests: bool
+    has_tests: bool | None
+    ci_passing: bool | None
     has_linked_issue: bool
     has_description: bool
     dco_signed: bool
@@ -98,7 +104,7 @@ class RepoStats(BaseModel):
 
 # Health
 
-@router.get("/health")
+@health_router.get("/health")
 async def health():
     return {"status": "ok", "service": "hiero-maintainer-bot"}
 

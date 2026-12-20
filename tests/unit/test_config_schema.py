@@ -408,47 +408,54 @@ def test_issue_management_can_be_enabled():
     assert cfg.workflows.issue_management.enabled is True
 
 
-def _health_weights(weights):
+def _health_config(**settings):
     return RepoConfig.model_validate(
-        {"repo": "hiero/sdk-js", "workflows": {"pr_health": {"score_weights": weights}}}
-    ).workflows.pr_health.score_weights
+        {"repo": "hiero/sdk-js", "workflows": {"pr_health": settings}}
+    ).workflows.pr_health
 
 
-PERFECT_PR = {
-    "has_tests": True,
-    "has_linked_issue": True,
-    "has_description": True,
-    "dco_signed": True,
-    "review_count": 5,
-    "small_diff": True,
-}
+def test_legacy_score_weights_and_thresholds_still_load():
+    cfg = _health_config(
+        score_weights={"has_tests": 0.5, "has_description": 0.25, "has_test": 9.0},
+        comment_threshold=53,
+        label_healthy_above=81,
+    )
+    assert cfg.comment_below == 53
+    assert cfg.healthy_at_or_above == 81
+    assert {name: signal.weight for name, signal in cfg.signals if signal.enabled} == {"tests": 0.5}
 
 
-def test_partial_score_weights_are_scaled_so_a_perfect_pr_scores_100():
-    from app.workflows.prhealth import PRHealthWorkflow
-
-    weights = _health_weights({"has_tests": 0.5})
-
-    assert PRHealthWorkflow._compute_score(PERFECT_PR, weights) == pytest.approx(100)
-
-
-def test_unknown_score_weight_keys_are_dropped():
-    weights = _health_weights({"has_tests": 0.5, "has_test": 9.0})
-
-    assert weights == {"has_tests": 1.0}
+def test_default_signal_weights():
+    cfg = _health_config()
+    assert {name: signal.weight for name, signal in cfg.signals} == {
+        "tests": 0.30, "ci_passing": 0.30, "dco": 0.20, "linked_issue": 0.20,
+    }
 
 
-def test_default_score_weights_are_unchanged():
-    cfg = RepoConfig.model_validate(MINIMAL)
-
-    assert sum(cfg.workflows.pr_health.score_weights.values()) == pytest.approx(1.0)
-    assert cfg.workflows.pr_health.score_weights["has_tests"] == 0.25
+def test_canonical_signal_settings_override_legacy_values():
+    cfg = _health_config(
+        signals={"tests": {"enabled": False}, "ci_passing": {"weight": 0.8}},
+        score_weights={"has_tests": 1},
+        comment_below=45,
+        comment_threshold=30,
+    )
+    assert cfg.signals.tests.enabled is False
+    assert cfg.signals.tests.weight == 0.30
+    assert cfg.signals.ci_passing.weight == 0.8
+    assert cfg.signals.dco.enabled and cfg.signals.linked_issue.enabled
+    assert cfg.comment_below == 45
 
 
 @pytest.mark.parametrize("weights", [{"has_tests": -1.0}, {"has_test": 1.0}, {}])
 def test_unusable_score_weights_are_rejected(weights):
     with pytest.raises(ValidationError):
-        _health_weights(weights)
+        _health_config(score_weights=weights)
+
+
+@pytest.mark.parametrize("weight", [-1, float("inf"), float("nan")])
+def test_invalid_current_signal_weight_is_rejected(weight):
+    with pytest.raises(ValidationError):
+        _health_config(signals={"tests": {"weight": weight}})
 
 
 @pytest.mark.parametrize("pattern", ["[", "a" * 201])
@@ -752,6 +759,14 @@ def test_every_schema_field_has_a_runtime_reader():
             ("app/ai/reviewer.py", "AIReviewer", "review", 'getattr(cfg, "timeout_seconds", 60)'),
         ],
     }
+
+    # PR health walks the signal model and reads these options for every signal.
+    for signal_name in ("tests", "ci_passing", "dco", "linked_issue"):
+        path = f"workflows.pr_health.signals.{signal_name}"
+        method = ("app/workflows/prhealth.py", "PRHealthWorkflow", "score_pr")
+        indirect_reader_contracts[path] = [(*method, "cfg.signals")]
+        indirect_reader_contracts[f"{path}.enabled"] = [(*method, "signal.enabled")]
+        indirect_reader_contracts[f"{path}.weight"] = [(*method, "signal.weight")]
 
     # These configuration keys reserve names for workflows that do not yet apply them.
     schema_only_fields = {

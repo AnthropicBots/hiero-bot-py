@@ -772,6 +772,37 @@ async def test_unknown_keys_are_reported_but_do_not_invalidate_the_config(monkey
 
 
 @pytest.mark.asyncio
+async def test_legacy_pr_health_config_loads_and_reports_only_unknown_fields(monkeypatch):
+    log = Mock()
+    monkeypatch.setattr(loader_module, "log", log)
+
+    loader, _ = make_loader(encode("""
+repo: hiero/sdk-js
+workflows:
+  pr_health:
+    score_weights:
+      has_tests: 0.7
+      ci_passing: 0.3
+    comment_threshold: 41
+    label_healthy_above: 82
+    comment_thresold: 40
+"""))
+    config = await loader.load("hiero", "sdk-js", 1)
+
+    assert config is not None
+    health = config.workflows.pr_health
+    assert health.signals.tests.weight == 0.7
+    assert health.signals.ci_passing.weight == 0.3
+    assert health.comment_below == 41
+    assert health.healthy_at_or_above == 82
+    log.warning.assert_called_once_with(
+        "Ignoring unknown keys in the config for %s: %s",
+        "hiero/sdk-js",
+        "workflows.pr_health.comment_thresold",
+    )
+
+
+@pytest.mark.asyncio
 async def test_legacy_progression_key_does_not_trigger_unknown_key_warning(
     monkeypatch,
 ):
