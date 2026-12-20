@@ -330,25 +330,6 @@ async def _run_check(
             ci_passing = state is CIState.PASSED
 
     description_changed = False
-
-    async def before_publish() -> bool:
-        nonlocal description_changed
-        current = await gh.get_pull_request(owner, repo, number, inst)
-        if not _is_current(current, sha):
-            return False
-        if current.get("body") != pr.get("body"):
-            description_changed = True
-            return False
-        active = await db.scalar(
-            select(PendingPRHealthCheck.id).where(
-                PendingPRHealthCheck.id == job["id"],
-                PendingPRHealthCheck.version == job["version"],
-                PendingPRHealthCheck.lease_until == job["lease_until"],
-                PendingPRHealthCheck.lease_until > datetime.now(UTC),
-            )
-        )
-        return active is not None
-
     ctx = {
         "owner": owner,
         "repo": repo,
@@ -356,12 +337,43 @@ async def _run_check(
         "config": config,
         "db": db,
     }
-    await PRHealthWorkflow(gh).score_pr(
-        ctx,
-        {"pull_request": pr},
-        ci_passing=ci_passing,
-        before_publish=before_publish,
-    )
+
+    # Serialize publication against webhook enqueueing for this PR.
+    async with _locked_pr_session(ctx, number) as publish_db:
+
+        async def before_publish() -> bool:
+            nonlocal description_changed
+
+            current = await gh.get_pull_request(owner, repo, number, inst)
+            if not _is_current(current, sha):
+                return False
+
+            if current.get("body") != pr.get("body"):
+                description_changed = True
+                return False
+
+            active = await publish_db.scalar(
+                select(PendingPRHealthCheck.id).where(
+                    PendingPRHealthCheck.id == job["id"],
+                    PendingPRHealthCheck.version == job["version"],
+                    PendingPRHealthCheck.lease_until == job["lease_until"],
+                    PendingPRHealthCheck.lease_until > datetime.now(UTC),
+                )
+            )
+            return active is not None
+
+        publish_ctx = {
+            **ctx,
+            "db": publish_db,
+        }
+
+        await PRHealthWorkflow(gh).score_pr(
+            publish_ctx,
+            {"pull_request": pr},
+            ci_passing=ci_passing,
+            before_publish=before_publish,
+        )
+
     return datetime.now(UTC) if description_changed else None
 
 

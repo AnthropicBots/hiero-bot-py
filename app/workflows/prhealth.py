@@ -97,14 +97,6 @@ class PRHealthWorkflow:
             await self._clear_score(ctx, pr_number)
             return
 
-        previous_score = await self._find_score(
-            db, owner, repo, pr_number
-        )
-        score_changed = (
-            previous_score is None
-            or round(previous_score.score, 1) != round(score, 1)
-        )
-
         visible_signals = {
             name: health_signals[name] for name, signal in cfg.signals if signal.enabled
         }
@@ -133,14 +125,16 @@ class PRHealthWorkflow:
         }
         await self._upsert_score(db, owner, repo, pr_number, fields)
 
-        # Comment when below the comment threshold. Labels are governed
-        # separately by healthy_at_or_above so the two knobs stay independent.
-        # One comment per PR: later pushes edit it rather than stacking new ones.
-        if score_changed:
-            await self._sync_health_comment(
-                ctx, pr_number, score, visible_signals, cfg,
-                due=score < cfg.comment_below,
-            )
+        # Reconcile the comment even when the numeric score is unchanged:
+        # signals or thresholds may have changed, or the comment may be missing.
+        await self._sync_health_comment(
+            ctx,
+            pr_number,
+            score,
+            visible_signals,
+            cfg,
+            due=score < cfg.comment_below,
+        )
 
         await audit.record(
             db, action="pr.health_scored", owner=owner, repo=repo,
@@ -207,6 +201,8 @@ class PRHealthWorkflow:
             return
 
         if existing:
+            if existing.get("body") == body:
+                return
             try:
                 await self._gh.update_comment(owner, repo, existing["id"], body, inst)
                 return

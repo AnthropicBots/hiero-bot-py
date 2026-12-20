@@ -388,16 +388,6 @@ class WebhookRouter:
                 ConflictLabelWorkflow(self._gh).handle_pr_event(ctx, payload, action),
                 ctx,
             )
-        elif (
-            action == "edited"
-            and is_actionable_pr(pr)
-            and "body" in (payload.get("changes") or {})
-        ):
-            await self._run_step(
-                "health scoring",
-                self._schedule_health_score(ctx, payload),
-                ctx,
-            )
         elif action == "closed" and pr.get("merged"):
             await wf_prog.handle_merged_pr(ctx, payload)
 
@@ -417,7 +407,9 @@ class WebhookRouter:
             )
             return
         if not isinstance(number, int) or isinstance(number, bool):
-            await PRHealthWorkflow(self._gh).score_pr(ctx, payload)
+            log.warning(
+                "Skipping PR health scoring: webhook payload has an invalid PR number"
+            )
             return
 
         async def before_publish() -> bool:

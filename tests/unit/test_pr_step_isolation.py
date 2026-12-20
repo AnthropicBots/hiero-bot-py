@@ -15,6 +15,7 @@ PAYLOAD = {
     "action": "opened",
     "pull_request": {
         "number": 1,
+        "state": "open",
         "draft": False,
         "head": {"sha": "a" * 40},
         "user": {"login": "author"},
