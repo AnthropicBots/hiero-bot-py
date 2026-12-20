@@ -1,6 +1,7 @@
 import asyncio
 from datetime import UTC, date, datetime, timedelta
 
+import httpx
 import pytest
 from sqlalchemy import select
 from sqlalchemy.engine import URL
@@ -20,6 +21,26 @@ from app.workflows.counters import (
 
 MERGED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 REVIEWED_AT = datetime(2026, 1, 2, tzinfo=UTC)
+
+
+def _branch_page(
+    branch_name: str | None,
+    cursor: str | None,
+    has_next_page: bool = False,
+) -> dict:
+    return {
+        "data": {
+            "repository": {
+                "refs": {
+                    "nodes": [{"name": branch_name}] if branch_name else [],
+                    "pageInfo": {
+                        "endCursor": cursor,
+                        "hasNextPage": has_next_page,
+                    },
+                }
+            }
+        }
+    }
 
 
 def test_reconciliation_timestamp_parser_accepts_utc_z_suffix():
@@ -334,8 +355,6 @@ async def test_recent_activity_reconciliation_fills_gaps_idempotently(db):
                         ("PushEvent", 999),
                     ]
                 ]
-            if path == "/repos/Org/Repo/branches":
-                return [{"name": "main"}]
             assert path == "/repos/Org/Repo/commits"
             assert params["sha"] == "main"
             assert params["since"]
@@ -351,6 +370,12 @@ async def test_recent_activity_reconciliation_fills_gaps_idempotently(db):
                     },
                 }
             ]
+
+        async def post(self, path, installation_id, *, json):
+            assert path == "/graphql"
+            assert installation_id == 17
+            assert json["variables"]["after"] is None
+            return _branch_page("main", "main-cursor")
 
     github = GitHubHistory()
     for _ in range(2):
@@ -415,11 +440,19 @@ async def test_reconciliation_resumes_after_page_cap_without_losing_activity(
                         },
                     }]
                 return []
-            if path == "/repos/Org/Repo/branches":
-                return [{"name": "main"}]
             assert path == "/repos/Org/Repo/commits"
             assert params["sha"] == "main"
             return []
+
+        async def post(self, path, installation_id, *, json):
+            assert path == "/graphql"
+            assert installation_id == 17
+
+            if json["variables"]["after"] is None:
+                return _branch_page("main", "main-cursor")
+
+            assert json["variables"]["after"] == "main-cursor"
+            return _branch_page(None, None)
 
     github = GitHubHistory()
     for expected_page in (2, 3):
@@ -447,7 +480,8 @@ async def test_reconciliation_resumes_after_page_cap_without_losing_activity(
     async with sessions() as check:
         repo = await check.scalar(select(AccountRepo))
         assert repo.activity_reconcile_source == "branches"
-        assert repo.activity_reconcile_branch_index == 1
+        assert repo.activity_reconcile_branch is None
+        assert repo.activity_reconcile_branch_cursor == "main-cursor"
 
     await contribution_backfill.reconcile_recent_activity(github, sessions)
     async with sessions() as check:
@@ -501,8 +535,6 @@ async def test_reconciliation_runs_commit_scan_when_repository_events_api_is_cap
                         "type": "User",
                     },
                 }]
-            if path == "/repos/Org/Repo/branches":
-                return [{"name": "feature"}]
             assert path == "/repos/Org/Repo/commits"
             self.commit_branches.append(params["sha"])
             if params["page"] > 1:
@@ -511,6 +543,16 @@ async def test_reconciliation_runs_commit_scan_when_repository_events_api_is_cap
                 "author": {"id": 302, "login": "commit-author", "type": "User"},
                 "commit": {"author": {"date": now.isoformat()}},
             }]
+
+        async def post(self, path, installation_id, *, json):
+            assert path == "/graphql"
+            assert installation_id == 17
+
+            if json["variables"]["after"] is None:
+                return _branch_page("feature", "feature-cursor")
+
+            assert json["variables"]["after"] == "feature-cursor"
+            return _branch_page(None, None)
 
     github = GitHubHistory()
     await contribution_backfill.reconcile_recent_activity(github, sessions)
@@ -528,6 +570,90 @@ async def test_reconciliation_runs_commit_scan_when_repository_events_api_is_cap
     assert users == [301, 302]
     assert github.event_pages == [1, 2]
     assert github.commit_branches == ["feature", "feature"]
+
+
+@pytest.mark.asyncio
+async def test_commit_reconciliation_continues_after_old_author_date(db, monkeypatch):
+    monkeypatch.setattr(contribution_backfill, "MAX_PAGES", 10)
+    monkeypatch.setattr(contribution_backfill, "ACTIVITY_EVENTS_PER_PAGE", 2)
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+
+    tracking_start = datetime.now(UTC) - timedelta(days=60)
+
+    account = Account(
+        github_installation_id=17,
+        github_account_id=23,
+        org_login="Org",
+        account_type="Organization",
+        installed_at=tracking_start,
+    )
+    db.add(account)
+    await db.flush()
+    db.add(
+        AccountRepo(
+            account_id=account.id,
+            repo_name="Repo",
+            created_at=tracking_start,
+        )
+    )
+    await db.commit()
+
+    now = datetime.now(UTC)
+    old_date = now - timedelta(days=30)
+    recent_date = now - timedelta(days=1)
+
+    class GitHubHistory:
+        async def get(self, path, installation_id, *, params=None):
+            if path == "/repos/Org/Repo/events":
+                return []
+            assert path == "/repos/Org/Repo/commits"
+            assert params["sha"] == "main"
+
+            if params["page"] == 1:
+                return [
+                    {
+                        "author": {
+                            "id": 601,
+                            "login": "old-author",
+                            "type": "User",
+                        },
+                        "commit": {
+                            "author": {"date": old_date.isoformat()},
+                        },
+                    },
+                    {
+                        "author": {
+                            "id": 602,
+                            "login": "recent-author",
+                            "type": "User",
+                        },
+                        "commit": {
+                            "author": {"date": recent_date.isoformat()},
+                        },
+                    },
+                ]
+            return []
+
+        async def post(self, path, installation_id, *, json):
+            assert path == "/graphql"
+            assert installation_id == 17
+            assert json["variables"]["after"] is None
+            return _branch_page("main", "main-cursor")
+
+    await contribution_backfill.reconcile_recent_activity(
+        GitHubHistory(), sessions
+    )
+
+    async with sessions() as check:
+        rows = (
+            await check.scalars(
+                select(ContributorActivityDay.user_id).order_by(
+                    ContributorActivityDay.user_id
+                )
+            )
+        ).all()
+
+    assert rows == [602]
 
 
 @pytest.mark.asyncio
@@ -556,8 +682,6 @@ async def test_reconciliation_scans_feature_branches_and_resumes_commit_pages(
         async def get(self, path, installation_id, *, params=None):
             if path == "/repos/Org/Repo/events":
                 return []
-            if path == "/repos/Org/Repo/branches":
-                return [{"name": "main"}, {"name": "feature"}]
             assert path == "/repos/Org/Repo/commits"
             self.commit_requests.append((params["sha"], params["page"]))
             if params["page"] == 1:
@@ -571,6 +695,19 @@ async def test_reconciliation_scans_feature_branches_and_resumes_commit_pages(
                     "commit": {"author": {"date": now.isoformat()}},
                 }]
             return []
+
+        async def post(self, path, installation_id, *, json):
+            assert path == "/graphql"
+            assert installation_id == 17
+
+            cursor = json["variables"]["after"]
+            if cursor is None:
+                return _branch_page("main", "main-cursor", True)
+            if cursor == "main-cursor":
+                return _branch_page("feature", "feature-cursor")
+
+            assert cursor == "feature-cursor"
+            return _branch_page(None, None)
 
     github = GitHubHistory()
     for _ in range(4):
@@ -597,6 +734,349 @@ async def test_reconciliation_scans_feature_branches_and_resumes_commit_pages(
 
 
 @pytest.mark.asyncio
+async def test_reconciliation_continues_after_branch_is_deleted(db, monkeypatch):
+    monkeypatch.setattr(contribution_backfill, "MAX_PAGES", 10)
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+
+    account = Account(
+        github_installation_id=17,
+        github_account_id=23,
+        org_login="Org",
+        account_type="Organization",
+    )
+    db.add(account)
+    await db.flush()
+    db.add(AccountRepo(account_id=account.id, repo_name="Repo"))
+    await db.commit()
+
+    now = datetime.now(UTC)
+
+    class GitHubHistory:
+        def __init__(self):
+            self.commit_branches = []
+
+        async def get(self, path, installation_id, *, params=None):
+            if path == "/repos/Org/Repo":
+                return {"id": 123}
+
+            if path == "/repos/Org/Repo/events":
+                return []
+
+            assert path == "/repos/Org/Repo/commits"
+            branch = params["sha"]
+            self.commit_branches.append(branch)
+
+            if branch == "main":
+                request = httpx.Request(
+                    "GET",
+                    "https://api.github.com/repos/Org/Repo/commits",
+                )
+                response = httpx.Response(404, request=request)
+                raise httpx.HTTPStatusError(
+                    "Not found",
+                    request=request,
+                    response=response,
+                )
+
+            assert branch == "feature"
+            if params["page"] > 1:
+                return []
+
+            return [
+                {
+                    "author": {
+                        "id": 502,
+                        "login": "feature-user",
+                        "type": "User",
+                    },
+                    "commit": {
+                        "author": {"date": now.isoformat()},
+                    },
+                }
+            ]
+
+        async def post(self, path, installation_id, *, json):
+            assert path == "/graphql"
+            assert installation_id == 17
+
+            if json["query"] == contribution_backfill._BRANCH_EXISTS_QUERY:
+                assert json["variables"]["qualifiedName"] == "refs/heads/main"
+                return {"data": {"repository": {"ref": None}}}
+
+            cursor = json["variables"]["after"]
+            if cursor is None:
+                return _branch_page("main", "main-cursor", True)
+            if cursor == "main-cursor":
+                return _branch_page("feature", "feature-cursor")
+
+            assert cursor == "feature-cursor"
+            return _branch_page(None, None)
+
+    github = GitHubHistory()
+    await contribution_backfill.reconcile_recent_activity(github, sessions)
+
+    async with sessions() as check:
+        repo = await check.scalar(select(AccountRepo))
+        user_ids = (
+            await check.scalars(
+                select(ContributorActivityDay.user_id).order_by(
+                    ContributorActivityDay.user_id
+                )
+            )
+        ).all()
+
+    assert repo.activity_reconcile_source is None
+    assert user_ids == [502]
+    assert github.commit_branches == ["main", "feature"]
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_finds_branch_added_before_saved_cursor(
+    db, monkeypatch
+):
+    monkeypatch.setattr(contribution_backfill, "MAX_PAGES", 2)
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+
+    account = Account(
+        github_installation_id=17,
+        github_account_id=23,
+        org_login="Org",
+        account_type="Organization",
+    )
+    db.add(account)
+    await db.flush()
+    db.add(AccountRepo(account_id=account.id, repo_name="Repo"))
+    await db.commit()
+
+    now = datetime.now(UTC)
+
+    class GitHubHistory:
+        def __init__(self):
+            self.branches = ["main", "z-feature"]
+            self.commit_branches = []
+
+        async def get(self, path, installation_id, *, params=None):
+            if path == "/repos/Org/Repo/events":
+                return []
+
+            assert path == "/repos/Org/Repo/commits"
+            branch = params["sha"]
+            self.commit_branches.append(branch)
+
+            if branch == "aaa-new":
+                return [
+                    {
+                        "author": {
+                            "id": 777,
+                            "login": "new-branch-user",
+                            "type": "User",
+                        },
+                        "commit": {
+                            "author": {"date": now.isoformat()},
+                        },
+                    }
+                ]
+
+            return []
+
+        async def post(self, path, installation_id, *, json):
+            assert path == "/graphql"
+            assert installation_id == 17
+            assert json["query"] == contribution_backfill._BRANCH_QUERY
+
+            cursor = json["variables"]["after"]
+
+            if cursor is None:
+                index = 0
+            else:
+                previous_branch = next(
+                    branch
+                    for branch in self.branches
+                    if f"{branch}-cursor" == cursor
+                )
+                index = self.branches.index(previous_branch) + 1
+
+            if index >= len(self.branches):
+                return _branch_page(None, None)
+
+            branch = self.branches[index]
+            next_cursor = f"{branch}-cursor"
+
+            return _branch_page(
+                branch,
+                next_cursor,
+                index < len(self.branches) - 1,
+            )
+
+    github = GitHubHistory()
+
+    # Start the scan and persist the cursor after main.
+    await contribution_backfill.reconcile_recent_activity(github, sessions)
+
+    async with sessions() as check:
+        repo = await check.scalar(select(AccountRepo))
+        assert repo.activity_reconcile_source == "commits"
+        assert repo.activity_reconcile_branch == "main"
+        assert repo.activity_reconcile_branch_cursor == "main-cursor"
+
+    # Add a branch alphabetically before the saved cursor.
+    github.branches.insert(0, "aaa-new")
+
+    # Finish the existing scan using its saved cursor.
+    await contribution_backfill.reconcile_recent_activity(github, sessions)
+    await contribution_backfill.reconcile_recent_activity(github, sessions)
+
+    async with sessions() as check:
+        repo = await check.scalar(select(AccountRepo))
+        assert repo.activity_reconcile_source is None
+
+    # The next full scan starts from the beginning and discovers aaa-new.
+    await contribution_backfill.reconcile_recent_activity(github, sessions)
+    await contribution_backfill.reconcile_recent_activity(github, sessions)
+
+    async with sessions() as check:
+        user_ids = (
+            await check.scalars(
+                select(ContributorActivityDay.user_id).order_by(
+                    ContributorActivityDay.user_id
+                )
+            )
+        ).all()
+
+    assert "aaa-new" in github.commit_branches
+    assert user_ids == [777]
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_does_not_skip_branch_when_repository_is_missing(
+    db, monkeypatch
+):
+    monkeypatch.setattr(contribution_backfill, "MAX_PAGES", 10)
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+
+    account = Account(
+        github_installation_id=17,
+        github_account_id=23,
+        org_login="Org",
+        account_type="Organization",
+    )
+    db.add(account)
+    await db.flush()
+    db.add(AccountRepo(account_id=account.id, repo_name="Repo"))
+    await db.commit()
+
+    class GitHubHistory:
+        async def get(self, path, installation_id, *, params=None):
+            if path == "/repos/Org/Repo/events":
+                return []
+
+            if path == "/repos/Org/Repo/commits":
+                request = httpx.Request(
+                    "GET",
+                    "https://api.github.com/repos/Org/Repo/commits",
+                )
+                response = httpx.Response(404, request=request)
+                raise httpx.HTTPStatusError(
+                    "Not found",
+                    request=request,
+                    response=response,
+                )
+
+            assert path == "/repos/Org/Repo"
+            request = httpx.Request(
+                "GET",
+                "https://api.github.com/repos/Org/Repo",
+            )
+            response = httpx.Response(404, request=request)
+            raise httpx.HTTPStatusError(
+                "Not found",
+                request=request,
+                response=response,
+            )
+
+        async def post(self, path, installation_id, *, json):
+            assert path == "/graphql"
+            assert installation_id == 17
+            assert json["query"] == contribution_backfill._BRANCH_QUERY
+            assert json["variables"]["after"] is None
+            return _branch_page("main", "main-cursor")
+
+    await contribution_backfill.reconcile_recent_activity(
+        GitHubHistory(),
+        sessions,
+    )
+
+    async with sessions() as check:
+        repo = await check.scalar(select(AccountRepo))
+
+    assert repo.activity_reconcile_source == "commits"
+    assert repo.activity_reconcile_branch == "main"
+    assert repo.activity_reconcile_branch_cursor == "main-cursor"
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_does_not_skip_existing_branch_on_commit_404(
+    db, monkeypatch
+):
+    monkeypatch.setattr(contribution_backfill, "MAX_PAGES", 10)
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+
+    account = Account(
+        github_installation_id=17,
+        github_account_id=23,
+        org_login="Org",
+        account_type="Organization",
+    )
+    db.add(account)
+    await db.flush()
+    db.add(AccountRepo(account_id=account.id, repo_name="Repo"))
+    await db.commit()
+
+    class GitHubHistory:
+        async def get(self, path, installation_id, *, params=None):
+            if path == "/repos/Org/Repo/events":
+                return []
+
+            if path == "/repos/Org/Repo":
+                return {"id": 123}
+
+            assert path == "/repos/Org/Repo/commits"
+            request = httpx.Request(
+                "GET",
+                "https://api.github.com/repos/Org/Repo/commits",
+            )
+            response = httpx.Response(404, request=request)
+            raise httpx.HTTPStatusError(
+                "Not found",
+                request=request,
+                response=response,
+            )
+
+        async def post(self, path, installation_id, *, json):
+            assert path == "/graphql"
+            assert installation_id == 17
+
+            if json["query"] == contribution_backfill._BRANCH_QUERY:
+                assert json["variables"]["after"] is None
+                return _branch_page("main", "main-cursor")
+
+            assert json["query"] == contribution_backfill._BRANCH_EXISTS_QUERY
+            assert json["variables"]["qualifiedName"] == "refs/heads/main"
+            return {"data": {"repository": {"ref": {"name": "main"}}}}
+
+    await contribution_backfill.reconcile_recent_activity(
+        GitHubHistory(),
+        sessions,
+    )
+
+    async with sessions() as check:
+        repo = await check.scalar(select(AccountRepo))
+
+    assert repo.activity_reconcile_source == "commits"
+    assert repo.activity_reconcile_branch == "main"
+    assert repo.activity_reconcile_branch_cursor == "main-cursor"
+
+
 async def test_recent_reconciliation_starts_when_repository_is_added(db):
     sessions = async_sessionmaker(db.bind, expire_on_commit=False)
     repo_added_at = datetime.now(UTC) - timedelta(days=1)
@@ -631,12 +1111,16 @@ async def test_recent_reconciliation_starts_when_repository_is_added(db):
                         "type": "User",
                     },
                 }]
-            if path == "/repos/Org/Repo/branches":
-                return [{"name": "main"}]
             assert path == "/repos/Org/Repo/commits"
             assert params["sha"] == "main"
             assert params["since"] == repo_added_at.isoformat()
             return []
+
+        async def post(self, path, installation_id, *, json):
+            assert path == "/graphql"
+            assert installation_id == 17
+            assert json["variables"]["after"] is None
+            return _branch_page("main", "main-cursor")
 
     await contribution_backfill.reconcile_recent_activity(
         GitHubHistory(), sessions

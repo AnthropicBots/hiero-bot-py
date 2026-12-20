@@ -401,6 +401,9 @@ class AccountRepo(Base):
     activity_reconcile_branch: Mapped[str | None] = mapped_column(
         Text, nullable=True
     )
+    activity_reconcile_branch_cursor: Mapped[str | None] = mapped_column(
+        Text, nullable=True
+    )
     activity_reconcile_branch_page: Mapped[int] = mapped_column(
         Integer, default=1, server_default="1"
     )

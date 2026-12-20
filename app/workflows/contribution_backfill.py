@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 
+import httpx
 from sqlalchemy import case, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -20,7 +21,6 @@ PULLS_PER_PAGE = 25
 REVIEWS_PER_PAGE = 100
 ACTIVITY_EVENTS_PER_PAGE = 100
 EVENTS_API_MAX_PAGES = 3
-BRANCHES_PER_PAGE = 100
 
 
 async def backfill_contribution_counts(
@@ -120,6 +120,134 @@ def _utc_datetime(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
+_BRANCH_QUERY = """
+query($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    refs(
+      refPrefix: "refs/heads/"
+      first: 1
+      after: $after
+      orderBy: {field: ALPHABETICAL, direction: ASC}
+    ) {
+      nodes {
+        name
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+}
+"""
+
+
+_BRANCH_EXISTS_QUERY = """
+query($owner: String!, $name: String!, $qualifiedName: String!) {
+  repository(owner: $owner, name: $name) {
+    ref(qualifiedName: $qualifiedName) {
+      name
+    }
+  }
+}
+"""
+
+
+async def _fetch_next_branch(
+    gh: GitHubClient,
+    owner: str,
+    repo: str,
+    installation_id: int,
+    cursor: str | None,
+) -> tuple[str | None, str | None]:
+    response = await gh.post(
+        "/graphql",
+        installation_id,
+        json={
+            "query": _BRANCH_QUERY,
+            "variables": {
+                "owner": owner,
+                "name": repo,
+                "after": cursor,
+            },
+        },
+    )
+
+    errors = response.get("errors")
+    if errors:
+        raise RuntimeError(f"GitHub GraphQL branch query failed: {errors}")
+
+    repository = (response.get("data") or {}).get("repository")
+    if not isinstance(repository, dict):
+        raise TypeError("Unexpected GitHub GraphQL repository response")
+
+    refs = repository.get("refs")
+    if not isinstance(refs, dict):
+        raise TypeError("Unexpected GitHub GraphQL refs response")
+
+    nodes = refs.get("nodes")
+    page_info = refs.get("pageInfo")
+    if not isinstance(nodes, list) or not isinstance(page_info, dict):
+        raise TypeError("Unexpected GitHub GraphQL branch page")
+
+    has_next_page = page_info.get("hasNextPage")
+    next_cursor = page_info.get("endCursor")
+    if not isinstance(has_next_page, bool):
+        raise TypeError("Missing GitHub GraphQL branch pagination state")
+
+    if not nodes:
+        if has_next_page:
+            raise TypeError("GitHub GraphQL returned an empty non-final branch page")
+        return None, None
+
+    branch_name = nodes[0].get("name")
+    if not isinstance(branch_name, str) or not branch_name:
+        raise TypeError("Unexpected GitHub GraphQL branch name")
+
+    if not isinstance(next_cursor, str) or not next_cursor:
+        raise TypeError("Missing GitHub GraphQL branch cursor")
+
+    return branch_name, next_cursor
+
+
+async def _fetch_branch_exists(
+    gh: GitHubClient,
+    owner: str,
+    repo: str,
+    installation_id: int,
+    branch: str,
+) -> bool:
+    response = await gh.post(
+        "/graphql",
+        installation_id,
+        json={
+            "query": _BRANCH_EXISTS_QUERY,
+            "variables": {
+                "owner": owner,
+                "name": repo,
+                "qualifiedName": f"refs/heads/{branch}",
+            },
+        },
+    )
+
+    errors = response.get("errors")
+    if errors:
+        raise RuntimeError(f"GitHub GraphQL branch lookup failed: {errors}")
+
+    data = response.get("data")
+    repository = data.get("repository") if isinstance(data, dict) else None
+    if not isinstance(repository, dict):
+        raise TypeError("Unexpected GitHub GraphQL repository response")
+
+    ref = repository.get("ref")
+    if ref is None:
+        return False
+    if not isinstance(ref, dict):
+        raise TypeError("Unexpected GitHub GraphQL branch ref response")
+
+    return True
+
+
 async def reconcile_recent_activity(
     gh: GitHubClient,
     sessions: async_sessionmaker[AsyncSession],
@@ -144,6 +272,7 @@ async def reconcile_recent_activity(
                     AccountRepo.activity_reconcile_page,
                     AccountRepo.activity_reconcile_since,
                     AccountRepo.activity_reconcile_branch,
+                    AccountRepo.activity_reconcile_branch_cursor,
                     AccountRepo.activity_reconcile_branch_page,
                     AccountRepo.activity_reconcile_branch_index,
                 )
@@ -164,6 +293,7 @@ async def reconcile_recent_activity(
         page,
         reconcile_since,
         branch,
+        branch_cursor,
         branch_page,
         branch_index,
     ) in targets:
@@ -185,6 +315,7 @@ async def reconcile_recent_activity(
                     page,
                     reconcile_since,
                     branch,
+                    branch_cursor,
                     branch_page,
                     branch_index,
                 )
@@ -208,6 +339,7 @@ async def _reconcile_repo_activity(
     page: int,
     reconcile_since: datetime | None,
     branch: str | None,
+    branch_cursor: str | None,
     branch_page: int,
     branch_index: int,
 ) -> None:
@@ -216,6 +348,7 @@ async def _reconcile_repo_activity(
         page = 1
         reconcile_since = since
         branch = None
+        branch_cursor = None
         branch_page = 1
         branch_index = 0
         async with db.begin():
@@ -229,6 +362,7 @@ async def _reconcile_repo_activity(
                     activity_reconcile_branch=branch,
                     activity_reconcile_branch_page=branch_page,
                     activity_reconcile_branch_index=branch_index,
+                    activity_reconcile_branch_cursor=branch_cursor,
                 )
             )
     elif reconcile_since is not None:
@@ -237,6 +371,7 @@ async def _reconcile_repo_activity(
     if source == "commits" and branch is None:
         # Restart legacy default-branch-only cursors at the branch scan.
         source, page, branch_page, branch_index = "branches", 1, 1, 0
+        branch_cursor = None
         async with db.begin():
             await db.execute(
                 update(AccountRepo)
@@ -248,23 +383,33 @@ async def _reconcile_repo_activity(
                     activity_reconcile_branch=None,
                     activity_reconcile_branch_page=branch_page,
                     activity_reconcile_branch_index=branch_index,
+                    activity_reconcile_branch_cursor=branch_cursor,
                 )
             )
 
     pages_read = 0
     while pages_read < MAX_PAGES:
+        next_branch_cursor = branch_cursor
+
         if source == "events":
             path = f"/repos/{owner}/{repo}/events"
             params: dict[str, int | str] = {
                 "per_page": ACTIVITY_EVENTS_PER_PAGE,
                 "page": page,
             }
+            items = await gh.get(path, installation_id, params=params)
+
         elif source == "branches":
-            path = f"/repos/{owner}/{repo}/branches"
-            params = {
-                "per_page": BRANCHES_PER_PAGE,
-                "page": branch_page,
-            }
+            path = f"/graphql refs for {owner}/{repo}"
+            current_branch, next_branch_cursor = await _fetch_next_branch(
+                gh,
+                owner,
+                repo,
+                installation_id,
+                branch_cursor,
+            )
+            items = [{"name": current_branch}] if current_branch else []
+
         elif source == "commits":
             path = f"/repos/{owner}/{repo}/commits"
             params = {
@@ -273,10 +418,37 @@ async def _reconcile_repo_activity(
                 "page": page,
                 "sha": branch or "",
             }
+            try:
+                items = await gh.get(path, installation_id, params=params)
+            except httpx.HTTPStatusError as exc:
+                if branch is None or exc.response.status_code != 404:
+                    raise
+
+                await gh.get(
+                    f"/repos/{owner}/{repo}",
+                    installation_id,
+                )
+
+                if await _fetch_branch_exists(
+                    gh,
+                    owner,
+                    repo,
+                    installation_id,
+                    branch,
+                ):
+                    raise
+
+                log.info(
+                    "Skipping deleted branch %s while reconciling %s/%s",
+                    branch,
+                    owner,
+                    repo,
+                )
+                items = []
+
         else:
             raise ValueError(f"Unknown activity reconciliation source: {source}")
 
-        items = await gh.get(path, installation_id, params=params)
         if not isinstance(items, list):
             raise TypeError(f"Unexpected activity page from {path}")
         pages_read += 1
@@ -285,18 +457,13 @@ async def _reconcile_repo_activity(
         event_api_limit_reached = False
         branch_scan_complete = False
         if source == "branches":
-            if branch_index < len(items):
-                current_branch = items[branch_index].get("name")
+            if items:
+                current_branch = items[0].get("name")
                 if not isinstance(current_branch, str) or not current_branch:
                     raise TypeError(f"Unexpected branch entry from {path}")
                 next_source, next_page = "commits", 1
                 next_branch = current_branch
-                next_branch_page = branch_page
-                next_branch_index = branch_index
-            elif len(items) == BRANCHES_PER_PAGE:
-                next_source, next_page = "branches", 1
-                next_branch = None
-                next_branch_page = branch_page + 1
+                next_branch_page = 1
                 next_branch_index = 0
             else:
                 branch_scan_complete = True
@@ -304,6 +471,7 @@ async def _reconcile_repo_activity(
                 next_branch = None
                 next_branch_page = 1
                 next_branch_index = 0
+                next_branch_cursor = None
 
         async with db.begin():
             if source == "events":
@@ -340,18 +508,17 @@ async def _reconcile_repo_activity(
                         or (details.get("committer") or {}).get("date")
                     )
                     occurred_at = _parse_utc_timestamp(timestamp)
-                    if occurred_at is not None and occurred_at < since:
-                        reached_boundary = True
-                        break
+                    if occurred_at is None or occurred_at < since:
+                        continue
+
                     user_id = contributor_id(commit.get("author") or {})
-                    if user_id is not None and occurred_at is not None:
+                    if user_id is not None:
                         await record_activity_day(
                             db, owner, repo, user_id, occurred_at
                         )
 
                 stream_complete = (
                     not items
-                    or reached_boundary
                     or len(items) < ACTIVITY_EVENTS_PER_PAGE
                 )
                 if stream_complete:
@@ -390,17 +557,20 @@ async def _reconcile_repo_activity(
                 next_branch = None
                 next_branch_page = 1
                 next_branch_index = 0
+                next_branch_cursor = None
             elif source == "events":
                 next_source, next_page = "events", page + 1
                 next_branch = None
                 next_branch_page = 1
                 next_branch_index = 0
+                next_branch_cursor = None
 
             if branch_scan_complete:
                 next_source, next_page = None, 0
                 next_branch = None
                 next_branch_page = 1
                 next_branch_index = 0
+                next_branch_cursor = None
 
             next_since = since if next_source is not None else None
             source, page = next_source, next_page
@@ -408,6 +578,9 @@ async def _reconcile_repo_activity(
                 next_branch,
                 next_branch_page,
                 next_branch_index,
+            )
+            branch_cursor = (
+                next_branch_cursor if next_source is not None else None
             )
             await db.execute(
                 update(AccountRepo)
@@ -419,6 +592,7 @@ async def _reconcile_repo_activity(
                     activity_reconcile_branch=branch,
                     activity_reconcile_branch_page=branch_page,
                     activity_reconcile_branch_index=branch_index,
+                    activity_reconcile_branch_cursor=branch_cursor,
                 )
             )
 
