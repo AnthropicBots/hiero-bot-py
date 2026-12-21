@@ -616,16 +616,14 @@ async def _reconcile_repo_activity(
                     if occurred_at is None or occurred_at < since:
                         continue
 
-                    # Attribution policy (shared with the push-webhook path
-                    # in app.github.webhooks.WebhookRouter.handle, which
-                    # applies the same "linked identity only" rule but can
-                    # additionally resolve a username candidate that only
-                    # the push payload exposes — see the note there for why
-                    # the two paths can't be made to behave identically):
-                    # credit the commit's GitHub-linked *author* only.
-                    # GitHub sets this field to null when it
-                    # cannot associate the git author identity (name/email)
-                    # with an account, even though the raw author/committer
+                    # Attribution policy note (see the matching note on the
+                    # push-webhook path in
+                    # app.github.webhooks.WebhookRouter.handle, which
+                    # recovers the same activity when a webhook delivery
+                    # arrives): credit the commit's GitHub-linked *author*
+                    # only. GitHub sets this field to null when it cannot
+                    # associate the git author identity (name/email) with
+                    # an account, even though the raw author/committer
                     # identity is present on `commit["commit"]`. We
                     # deliberately do NOT fall back to `commit["committer"]`
                     # (the GitHub account that pushed/rebased/merged the
@@ -633,9 +631,20 @@ async def _reconcile_repo_activity(
                     # rebases the committer is frequently a different human
                     # (or a bot such as GitHub's web-flow merge account)
                     # than whoever wrote the change, and crediting them
-                    # would misattribute someone else's contribution. A
-                    # commit with no GitHub-linked author is simply not
-                    # recoverable through this path; it is intentionally
+                    # would misattribute someone else's contribution.
+                    #
+                    # This is a best-effort recovery *limitation*, not
+                    # parity with the push-webhook path: that path can
+                    # additionally resolve a username candidate that
+                    # GitHub's push payload exposes on commit.author even
+                    # when no linked account is set, by looking that
+                    # username up directly. The commits-list API used here
+                    # exposes no such per-commit username candidate, only
+                    # the same (possibly null) top-level author object, so
+                    # there is nothing for this path to look up. A commit
+                    # that was credited via a delivered push webhook can
+                    # therefore go uncredited if that webhook is missed and
+                    # this path recovers it instead — it is intentionally
                     # left uncounted here rather than guessed at.
                     user_id = contributor_id(commit.get("author") or {})
                     if user_id is not None:

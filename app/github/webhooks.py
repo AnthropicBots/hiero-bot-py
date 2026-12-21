@@ -328,29 +328,40 @@ class WebhookRouter:
                     ):
                         continue
 
-                    # Shared attribution policy (see the matching note on
-                    # the "commits" branch of
+                    # Attribution policy note (see the matching note on the
+                    # "commits" branch of
                     # app.workflows.contribution_backfill._reconcile_repo_activity,
-                    # which recovers the same push activity when a webhook
-                    # delivery was missed): credit a commit only to a
-                    # GitHub-linked identity, never to a different human
-                    # (e.g. whoever pushed/merged/rebased it) merely to
-                    # fill an attribution gap.
+                    # which recovers push activity when a webhook delivery
+                    # was missed): both paths share the same underlying
+                    # rule — credit a commit only to a GitHub-linked
+                    # identity, never to a different human (e.g. whoever
+                    # pushed/merged/rebased it) merely to fill an
+                    # attribution gap — but they are NOT equivalent in what
+                    # they can recover, and this is an intentional,
+                    # documented recovery limitation rather than parity
+                    # between the two paths:
                     #
-                    # This path and that one are NOT able to behave
-                    # identically, because the two GitHub APIs expose
-                    # different raw material for the same commit: the push
-                    # webhook payload's commit.author includes a
-                    # best-effort `username`/`login` guess GitHub derived
-                    # from the git author's email, even when it has not
-                    # resolved a full linked account — so here we take that
-                    # extra step and look the account up by username. The
+                    # This (push webhook) path additionally resolves a
+                    # best-effort `username`/`login` guess that GitHub
+                    # includes on the push payload's commit.author even
+                    # when it has not resolved a full linked account, by
+                    # looking that username up via the API. The
                     # commits-list API used for branch-commit reconciliation
                     # does not expose any such username candidate per
-                    # commit, only a pre-resolved (possibly null) top-level
-                    # author/committer account object, so there is nothing
-                    # to look up there — see that function for why it
-                    # intentionally does not guess further.
+                    # commit — only a pre-resolved (possibly null)
+                    # top-level author/committer account object — so there
+                    # is nothing for that path to look up.
+                    #
+                    # Consequence: a commit whose push webhook is delivered
+                    # can be credited here via the username lookup, while
+                    # the *same* commit, if that webhook is missed and it
+                    # is instead recovered later by reconciliation, may go
+                    # uncredited because reconciliation has no username to
+                    # resolve. This is a best-effort recovery gap, not a
+                    # wrong-attribution bug: reconciliation never guesses a
+                    # different identity, it simply has strictly less
+                    # information available to it than a live webhook
+                    # delivery did.
                     actor_id = contributor_id(activity_actor)
                     if actor_id is None and event == "push":
                         login = activity_actor.get("username") or activity_actor.get(
@@ -457,17 +468,44 @@ class WebhookRouter:
             # Avoid repeating an ERROR for every webhook delivery that
             # encounters the cached invalid configuration.
             return {"ok": True, "skipped": "invalid config"}
+        except Exception:
+            # Unlike ConfigInvalid (a permanent, already-logged condition),
+            # anything else here — a transient I/O error loading config,
+            # say — deserves a chance to succeed on retry. The activity-day
+            # block above may already have committed and released its own
+            # concerns; this release is for the *rest* of this event's
+            # processing, which has not run yet.
+            if delivery_id:
+                try:
+                    await release_delivery(db, delivery_id)
+                except Exception:
+                    log.exception(
+                        "Failed to release webhook delivery %s after config load error",
+                        delivery_id,
+                    )
+            raise
 
         if config is None:
             log.debug("No config for %s/%s — skipping", owner, repo)
             return {"ok": True, "skipped": "no config"}
 
         # Look up the Account so downstream handlers can check plan_tier.
-        account = await db.scalar(
-            select(Account).where(
-                Account.github_installation_id == installation_id
+        try:
+            account = await db.scalar(
+                select(Account).where(
+                    Account.github_installation_id == installation_id
+                )
             )
-        )
+        except Exception:
+            if delivery_id:
+                try:
+                    await release_delivery(db, delivery_id)
+                except Exception:
+                    log.exception(
+                        "Failed to release webhook delivery %s after account lookup error",
+                        delivery_id,
+                    )
+            raise
 
         ctx = {
             "owner": owner,
@@ -477,6 +515,7 @@ class WebhookRouter:
             "db": db,
             "account": account,
             "new_contribution": new_contribution,
+            "delivery_id": delivery_id,
         }
 
         await self._dispatch(event, payload, ctx)
@@ -516,6 +555,40 @@ class WebhookRouter:
                 owner,
                 repo,
             )
+            # This intentionally still returns normally (see the comment
+            # on handle()'s _dispatch() call): a bug in one workflow must
+            # not turn into a 500 that GitHub retries forever, since a
+            # deterministic bug would fail identically on every retry and
+            # repeated 5xx responses risk GitHub disabling the webhook.
+            # However, the delivery claim committed by is_replay() before
+            # this handler ran would otherwise stay marked processed
+            # forever even though the actual workflow (onboarding, issue
+            # label handling, slash commands, push-based conflict
+            # labeling, CI event handling, ...) never completed — with no
+            # way to recover short of a human noticing the logged
+            # exception and manually re-triggering a GitHub redelivery,
+            # which would itself be silently dropped as a duplicate while
+            # the claim is held. Release it so that a manual redelivery
+            # (or any future automatic retry policy) is not blocked by our
+            # own idempotency guard.
+            #
+            # This assumes the handlers above tolerate at-least-once
+            # delivery of the same event; that has not been separately
+            # audited here, and is a pre-existing property of this code,
+            # not something introduced by this change — swallowing the
+            # exception without releasing the claim, as before, simply
+            # discarded the retry opportunity entirely rather than
+            # guaranteeing idempotence.
+            delivery_id = ctx.get("delivery_id")
+            db = ctx.get("db")
+            if delivery_id and db is not None:
+                try:
+                    await release_delivery(db, delivery_id)
+                except Exception:
+                    log.exception(
+                        "Failed to release webhook delivery %s after handler error",
+                        delivery_id,
+                    )
 
     #  Event handlers
 

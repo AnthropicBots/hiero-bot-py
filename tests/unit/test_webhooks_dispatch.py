@@ -26,6 +26,7 @@ from app.db.models import (
 )
 from app.github.webhooks import WebhookRouter
 from app.utils.settings import settings
+from app.workflows import contribution_backfill
 from app.workflows.counters import contribution_counts, record_merge
 from app.workflows.milestone_notices import retry_milestone_notices
 
@@ -414,6 +415,112 @@ async def test_webhooks_record_all_activity_types_and_push_commit_authors(db):
         (108, date(2026, 12, 16)),
     ]
     assert gh.get_user.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_push_webhook_recovers_commit_that_reconciliation_cannot(db):
+    """Documents the intentional recovery discrepancy between the two
+    commit-attribution paths for the identical underlying commit: the push
+    webhook payload carries a `username` candidate on commit.author even
+    when GitHub has not linked a full account, so it can resolve and credit
+    the commit via a username lookup. Branch-commit reconciliation, used to
+    recover activity when that webhook was missed, only ever receives a
+    pre-resolved (here: null) `author` field from the commits-list API with
+    no username to look up, so the identical commit goes uncredited there."""
+
+    # -- Half 1: the push webhook path credits the commit via get_user() --
+    router, gh, _ = make_router(config=None)
+    await add_activity_tracking(db, owner="Org", repo="Repo", installation_id=17)
+    gh.get_user = AsyncMock(
+        return_value={"login": "commit-author", "id": 601, "type": "User"}
+    )
+    occurred_at = datetime.now(UTC) - timedelta(hours=1)
+    push_body = {
+        "repository": {"owner": {"login": "Org"}, "name": "Repo"},
+        "installation": {"id": 17},
+        "commits": [
+            {
+                # No linked GitHub id, same as reconciliation would see,
+                # but the push payload additionally offers a username.
+                "author": {"name": "Commit Author", "username": "commit-author"},
+                "timestamp": occurred_at.isoformat(),
+            },
+        ],
+    }
+    await router.handle(
+        make_request({"X-GitHub-Event": "push"}, push_body), db
+    )
+
+    push_rows = (
+        await db.execute(select(ContributorActivityDay.user_id))
+    ).scalars().all()
+    assert push_rows == [601]
+    gh.get_user.assert_awaited_once_with("commit-author", 17)
+
+    # -- Half 2: reconciliation cannot recover the same commit shape --
+    # A *different* repo under the same installation is used so this
+    # half's result can't be confused with half 1's row: the commits-list
+    # API payload reconciliation receives for an equivalent
+    # unmatched-identity commit has no username field at all (unlike the
+    # push payload above), so there is nothing to look up and the commit
+    # goes uncredited.
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+    account = await db.scalar(
+        select(Account).where(Account.github_installation_id == 17)
+    )
+    db.add(
+        AccountRepo(
+            account_id=account.id,
+            repo_name="Repo2",
+            created_at=datetime(2026, 12, 1, tzinfo=UTC),
+        )
+    )
+    await db.commit()
+
+    class GitHubCommitsOnly:
+        async def get(self, path, installation_id, *, params=None):
+            if path == "/repos/Org/Repo2/events":
+                return []
+            assert path == "/repos/Org/Repo2/commits"
+            return [
+                {
+                    # The commits-list API's top-level author: null,
+                    # because GitHub could not link an account — and,
+                    # unlike the push payload, there is no username field
+                    # here at all for us to resolve.
+                    "author": None,
+                    "commit": {
+                        "author": {"date": occurred_at.isoformat()},
+                    },
+                }
+            ]
+
+        async def post(self, path, installation_id, *, json):
+            return {
+                "data": {
+                    "repository": {
+                        "refs": {
+                            "nodes": [],
+                            "pageInfo": {"endCursor": None, "hasNextPage": False},
+                        }
+                    }
+                }
+            }
+
+    await contribution_backfill.reconcile_recent_activity(
+        GitHubCommitsOnly(), sessions
+    )
+
+    reconciled_rows = (
+        await db.execute(
+            select(ContributorActivityDay.user_id, ContributorActivityDay.repo)
+            .where(ContributorActivityDay.repo == "Repo2")
+        )
+    ).all()
+    # The identical commit, recovered through reconciliation instead of a
+    # delivered webhook, is NOT credited: no username was available to
+    # resolve, unlike half 1 above.
+    assert reconciled_rows == []
 
 
 @pytest.mark.asyncio
@@ -1311,6 +1418,56 @@ async def test_dispatch_swallows_handler_exceptions(ctx):
         await router._dispatch("issues", {"action": "opened"}, ctx)
 
 
+@pytest.mark.asyncio
+async def test_push_dispatch_failure_releases_delivery_for_retry(db):
+    """A non-PR, non-activity event (push here) whose downstream handler
+    fails must not leave its delivery claim held forever: _dispatch() still
+    swallows the exception (a buggy handler must not turn into a GitHub-
+    facing 500 on every retry), but it must release the claim so a manual
+    redelivery of the same X-GitHub-Delivery is actually reprocessed
+    instead of being silently treated as a duplicate."""
+
+    router, _gh, _ = make_router()
+    delivery_id = "push-handler-failure"
+    request = make_request(
+        {"X-GitHub-Event": "push", "X-GitHub-Delivery": delivery_id},
+        {
+            "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+            "installation": {"id": 7},
+            "commits": [],
+        },
+    )
+
+    with patch(
+        "app.github.webhooks.ConflictLabelWorkflow"
+    ) as mock_cls:
+        mock_cls.return_value.handle_push = AsyncMock(
+            side_effect=RuntimeError("boom")
+        )
+        # _dispatch() swallows this: handle() still reports success to
+        # GitHub rather than surfacing a 500 for a workflow bug.
+        assert await router.handle(request, db) == {"ok": True}
+
+    # But the delivery claim must be released, unlike before this fix.
+    assert (
+        await db.scalar(
+            select(WebhookDelivery).where(WebhookDelivery.id == delivery_id)
+        )
+    ) is None
+
+    # A manual redelivery of the same event now actually reprocesses it
+    # rather than being dropped as a duplicate.
+    retry_request = make_request(
+        {"X-GitHub-Event": "push", "X-GitHub-Delivery": delivery_id},
+        {
+            "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+            "installation": {"id": 7},
+            "commits": [],
+        },
+    )
+    assert await router.handle(retry_request, db) == {"ok": True}
+
+
 # ── Slash commands ───────────────────────────────────────────────────────
 
 def slash_payload(body: str, issue_number=5, commenter="alice"):
@@ -1655,6 +1812,63 @@ async def test_handle_installation_repositories_adds_repositories(db):
     ).scalars().all()
 
     assert {repo.repo_name for repo in repos} == {"repo-one", "repo-two"}
+
+
+@pytest.mark.asyncio
+async def test_config_load_failure_releases_delivery_for_retry(db):
+    """An unexpected (non-ConfigInvalid) failure loading config must release
+    the delivery claim and propagate, so GitHub's automatic retry on the
+    resulting error response is not silently dropped as a duplicate."""
+
+    router, _gh, loader = make_router()
+    loader.load = AsyncMock(side_effect=RuntimeError("config store unavailable"))
+    delivery_id = "config-load-failure"
+    request = make_request(
+        {"X-GitHub-Event": "push", "X-GitHub-Delivery": delivery_id},
+        {
+            "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+            "installation": {"id": 7},
+            "commits": [],
+        },
+    )
+
+    with pytest.raises(RuntimeError):
+        await router.handle(request, db)
+
+    assert (
+        await db.scalar(
+            select(WebhookDelivery).where(WebhookDelivery.id == delivery_id)
+        )
+    ) is None
+
+
+@pytest.mark.asyncio
+async def test_account_lookup_failure_releases_delivery_for_retry(db):
+    """An unexpected failure looking up the Account for plan-tier checks
+    must release the delivery claim and propagate, for the same reason as
+    the config-load case above."""
+
+    router, _gh, _ = make_router()
+    delivery_id = "account-lookup-failure"
+    request = make_request(
+        {"X-GitHub-Event": "push", "X-GitHub-Delivery": delivery_id},
+        {
+            "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+            "installation": {"id": 7},
+            "commits": [],
+        },
+    )
+
+    with patch.object(
+        type(db), "scalar", new=AsyncMock(side_effect=RuntimeError("db unavailable"))
+    ), pytest.raises(RuntimeError):
+        await router.handle(request, db)
+
+    assert (
+        await db.scalar(
+            select(WebhookDelivery).where(WebhookDelivery.id == delivery_id)
+        )
+    ) is None
 
 
 @pytest.mark.asyncio
