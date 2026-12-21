@@ -125,11 +125,14 @@ class PRHealthWorkflow:
         }
         await self._upsert_score(db, owner, repo, pr_number, fields)
 
-        # Comment when below the comment threshold. Labels are governed
-        # separately by healthy_at_or_above so the two knobs stay independent.
-        # One comment per PR: later pushes edit it rather than stacking new ones.
+        # Reconcile the comment even when the numeric score is unchanged:
+        # signals or thresholds may have changed, or the comment may be missing.
         await self._sync_health_comment(
-            ctx, pr_number, score, visible_signals, cfg,
+            ctx,
+            pr_number,
+            score,
+            visible_signals,
+            cfg,
             due=score < cfg.comment_below,
         )
 
@@ -198,6 +201,8 @@ class PRHealthWorkflow:
             return
 
         if existing:
+            if existing.get("body") == body:
+                return
             try:
                 await self._gh.update_comment(owner, repo, existing["id"], body, inst)
                 return
