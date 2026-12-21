@@ -22,6 +22,7 @@ from app.db.models import (
     CountedMerge,
     MilestoneAward,
     PendingMilestoneNotice,
+    WebhookDelivery,
 )
 from app.github.webhooks import WebhookRouter
 from app.utils.settings import settings
@@ -1654,6 +1655,113 @@ async def test_handle_installation_repositories_adds_repositories(db):
     ).scalars().all()
 
     assert {repo.repo_name for repo in repos} == {"repo-one", "repo-two"}
+
+
+@pytest.mark.asyncio
+async def test_installation_repositories_transient_failure_releases_delivery_for_retry(
+    db,
+):
+    """A transient failure (DB error, connection drop, etc.) while processing
+    an installation_repositories delivery must not leave the delivery
+    permanently marked as claimed: is_replay() commits that claim before this
+    handler runs, so if the handler then fails for a reason that isn't a
+    permanent validation error, the claim must be released so GitHub's retry
+    of the same delivery is processed rather than silently dropped as a
+    duplicate."""
+
+    router, _, _ = make_router()
+    account = Account(
+        github_installation_id=6004,
+        org_login="test-org-4",
+        plan_tier="free",
+    )
+    db.add(account)
+    await db.commit()
+
+    delivery_id = "transient-failure-delivery"
+    request = make_request(
+        {
+            "X-GitHub-Event": "installation_repositories",
+            "X-GitHub-Delivery": delivery_id,
+        },
+        {
+            "action": "added",
+            "installation": {"id": 6004},
+            "repositories_added": [{"name": "repo-five"}],
+        },
+    )
+
+    with patch.object(
+        WebhookRouter,
+        "_handle_installation_repositories",
+        new=AsyncMock(side_effect=RuntimeError("simulated transient DB failure")),
+    ), pytest.raises(RuntimeError):
+        await router.handle(request, db)
+
+    # The delivery claim committed by is_replay() must have been released,
+    # so a retry of the same X-GitHub-Delivery is not treated as a dup.
+    assert (
+        await db.scalar(
+            select(WebhookDelivery).where(WebhookDelivery.id == delivery_id)
+        )
+    ) is None
+
+    # Simulate GitHub's retry of the same delivery: this time it succeeds.
+    retry_request = make_request(
+        {
+            "X-GitHub-Event": "installation_repositories",
+            "X-GitHub-Delivery": delivery_id,
+        },
+        {
+            "action": "added",
+            "installation": {"id": 6004},
+            "repositories_added": [{"name": "repo-five"}],
+        },
+    )
+    result = await router.handle(retry_request, db)
+    assert result == {"ok": True, "action": "added"}
+
+    repo = await db.scalar(
+        select(AccountRepo).where(
+            AccountRepo.account_id == account.id,
+            AccountRepo.repo_name == "repo-five",
+        )
+    )
+    assert repo is not None
+
+
+@pytest.mark.asyncio
+async def test_installation_repositories_permanent_validation_failure_keeps_delivery_claimed(
+    db,
+):
+    """A permanent validation failure (malformed payload) must NOT release
+    the delivery claim: retrying the exact same malformed payload would just
+    fail again, so it should continue to be treated as already-handled."""
+
+    router, _, _ = make_router()
+    delivery_id = "permanent-failure-delivery"
+    request = make_request(
+        {
+            "X-GitHub-Event": "installation_repositories",
+            "X-GitHub-Delivery": delivery_id,
+        },
+        {
+            "action": "added",
+            "installation": {"id": "not-an-int"},
+            "repositories_added": [{"name": "repo-six"}],
+        },
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await router.handle(request, db)
+    assert exc_info.value.status_code == 400
+
+    # Permanent (4xx, non-409) failures are not released.
+    assert (
+        await db.scalar(
+            select(WebhookDelivery).where(WebhookDelivery.id == delivery_id)
+        )
+    ) is not None
 
 
 @pytest.mark.asyncio

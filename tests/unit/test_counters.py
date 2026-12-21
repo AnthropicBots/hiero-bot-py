@@ -1209,6 +1209,106 @@ async def test_reconciliation_does_not_clobber_a_concurrent_workers_cursor(db):
 
 
 @pytest.mark.asyncio
+async def test_concurrent_workers_fetching_the_same_page_do_not_duplicate_activity(db):
+    """Two workers that both read the same starting cursor and both fetch
+    and process the same GitHub page before either writes: the CAS only
+    protects the stored cursor, not the fetch, so this exercises that the
+    idempotent activity-day key is what actually keeps the result correct
+    (exactly one activity day recorded), while exactly one worker's cursor
+    advance wins and the other backs off cleanly."""
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+    account = Account(
+        github_installation_id=17,
+        github_account_id=23,
+        org_login="Org",
+        account_type="Organization",
+        installed_at=datetime.now(UTC) - timedelta(days=30),
+    )
+    db.add(account)
+    await db.flush()
+    repo = AccountRepo(
+        account_id=account.id,
+        repo_name="Repo",
+        created_at=datetime.now(UTC) - timedelta(days=7),
+        # Both workers observe this same in-progress cursor state.
+        activity_reconcile_source="events",
+        activity_reconcile_page=1,
+    )
+    db.add(repo)
+    await db.commit()
+    repo_id = repo.id
+
+    occurred_at = datetime.now(UTC) - timedelta(hours=1)
+
+    class GitHubSamePage:
+        async def get(self, path, installation_id, *, params=None):
+            assert path == "/repos/Org/Repo/events"
+            # Fewer than a full page: both workers independently see the
+            # same single event and both move on to the branch scan next.
+            return [{
+                "type": "IssuesEvent",
+                "created_at": occurred_at.isoformat(),
+                "actor": {"login": "alice", "id": 501, "type": "User"},
+            }]
+
+        async def post(self, path, installation_id, *, json):
+            assert path == "/graphql"
+            return _branch_page(None, None)
+
+    common_args = {
+        "repo_id": repo_id,
+        "owner": "Org",
+        "repo": "Repo",
+        "installation_id": 17,
+        "since": datetime.now(UTC) - timedelta(days=7),
+        "source": "events",
+        "page": 1,
+        "reconcile_since": None,
+        "branch": None,
+        "branch_cursor": None,
+        "branch_page": 1,
+        "branch_index": 0,
+    }
+
+    # Worker A: fetches page 1, records the activity, advances the cursor.
+    async with sessions() as db_a:
+        await contribution_backfill._reconcile_repo_activity(
+            GitHubSamePage(), db_a, **common_args
+        )
+
+    # Worker B: reads the identical starting snapshot (as if it had fetched
+    # concurrently with A, before A had written anything) and processes the
+    # same page independently.
+    async with sessions() as db_b:
+        await contribution_backfill._reconcile_repo_activity(
+            GitHubSamePage(), db_b, **common_args
+        )
+
+    async with sessions() as check:
+        rows = (
+            await check.execute(select(ContributorActivityDay.user_id))
+        ).all()
+        cursor = (
+            await check.execute(
+                select(
+                    AccountRepo.activity_reconcile_source,
+                    AccountRepo.activity_reconcile_page,
+                ).where(AccountRepo.id == repo_id)
+            )
+        ).one()
+
+    # Both workers fetched and inserted the same activity day; the unique
+    # key keeps that to a single row rather than two.
+    assert [row[0] for row in rows] == [501]
+    # Worker A ran its whole loop to completion (no branches to scan, so it
+    # reaches the terminal "nothing left to reconcile" cursor state) and its
+    # advances all applied. Worker B's matching-but-stale CAS attempt, once
+    # it caught up to a point A had already advanced past, was rejected
+    # rather than silently reapplied on top.
+    assert cursor == (None, 0)
+
+
+@pytest.mark.asyncio
 async def test_commit_reconciliation_never_falls_back_to_committer(db):
     """A commit with no GitHub-linked author must not be credited to the
     (possibly different) GitHub-linked committer, e.g. whoever merged or

@@ -368,12 +368,26 @@ async def _reconcile_repo_activity(
     # (`reconcile_recent_activity` batches the initial SELECT for every
     # tracked repo). Two overlapping runs of the reconciliation job (e.g. a
     # slow run still in flight when the schedule fires again, or two
-    # processes/deployments) can therefore read the same starting cursor and
-    # race to advance it. Every write below is guarded with a WHERE clause
-    # that repeats the exact cursor values this call last observed, so a
+    # processes/deployments) can therefore read the same starting cursor.
+    # Every write below is guarded with a WHERE clause that repeats the
+    # exact cursor values this call last observed (compare-and-swap), so a
     # concurrent writer that already advanced the row causes our UPDATE to
     # match zero rows; we detect that and stop rather than silently
     # overwriting (or being overwritten by) the other worker's progress.
+    #
+    # This is NOT an exclusive work lease: the CAS only guards the *stored
+    # cursor*, and is only checked right before each write, which happens
+    # after the GitHub page for that step has already been fetched. Two
+    # workers that read the same starting cursor can both fetch and process
+    # the same page before either writes; the first writer's CAS succeeds,
+    # the second's fails and backs off. This does not corrupt state —
+    # record_activity_day()'s unique (owner, repo, user_id, date) key makes
+    # duplicate inserts idempotent, so the second worker's duplicate
+    # GitHub-API fetch and insert are wasted work, not a correctness bug.
+    # If avoiding that duplicate work (e.g. to reduce GitHub API usage under
+    # concurrent schedulers) becomes a goal, that requires a separate,
+    # durable claim/lease taken *before* fetching, which this does not
+    # provide.
     orig_cursor = (source, page, branch, branch_cursor, branch_page, branch_index)
 
     async def _cas_update(prev: tuple, values: dict) -> bool:
@@ -602,8 +616,14 @@ async def _reconcile_repo_activity(
                     if occurred_at is None or occurred_at < since:
                         continue
 
-                    # Attribution policy: credit the commit's GitHub-linked
-                    # *author* only. GitHub sets this field to null when it
+                    # Attribution policy (shared with the push-webhook path
+                    # in app.github.webhooks.WebhookRouter.handle, which
+                    # applies the same "linked identity only" rule but can
+                    # additionally resolve a username candidate that only
+                    # the push payload exposes — see the note there for why
+                    # the two paths can't be made to behave identically):
+                    # credit the commit's GitHub-linked *author* only.
+                    # GitHub sets this field to null when it
                     # cannot associate the git author identity (name/email)
                     # with an account, even though the raw author/committer
                     # identity is present on `commit["commit"]`. We

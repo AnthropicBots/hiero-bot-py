@@ -281,6 +281,27 @@ class WebhookRouter:
                             delivery_id,
                         )
                 raise
+            except Exception:
+                # HTTPException (validation failures: malformed payload,
+                # bad installation ID, etc.) is handled above and is NOT
+                # released here — retrying the same malformed delivery
+                # would just fail the same way. Anything else reaching
+                # this point is a transient failure (a DB/connection error
+                # inside the account/repo transaction, say): the
+                # transaction itself has already rolled back, but the
+                # delivery claim that is_replay() committed before this
+                # handler ran is still marked processed. Release it too,
+                # matching the activity-day and pull_request(_review)
+                # handlers below, so GitHub's retry of this delivery is
+                # not mistaken for a duplicate.
+                try:
+                    await release_delivery(db, delivery_id)
+                except Exception:
+                    log.exception(
+                        "Failed to release webhook delivery %s after retryable error",
+                        delivery_id,
+                    )
+                raise
 
         repo_data = payload.get("repository")
         installation_data = payload.get("installation")
@@ -307,6 +328,29 @@ class WebhookRouter:
                     ):
                         continue
 
+                    # Shared attribution policy (see the matching note on
+                    # the "commits" branch of
+                    # app.workflows.contribution_backfill._reconcile_repo_activity,
+                    # which recovers the same push activity when a webhook
+                    # delivery was missed): credit a commit only to a
+                    # GitHub-linked identity, never to a different human
+                    # (e.g. whoever pushed/merged/rebased it) merely to
+                    # fill an attribution gap.
+                    #
+                    # This path and that one are NOT able to behave
+                    # identically, because the two GitHub APIs expose
+                    # different raw material for the same commit: the push
+                    # webhook payload's commit.author includes a
+                    # best-effort `username`/`login` guess GitHub derived
+                    # from the git author's email, even when it has not
+                    # resolved a full linked account — so here we take that
+                    # extra step and look the account up by username. The
+                    # commits-list API used for branch-commit reconciliation
+                    # does not expose any such username candidate per
+                    # commit, only a pre-resolved (possibly null) top-level
+                    # author/committer account object, so there is nothing
+                    # to look up there — see that function for why it
+                    # intentionally does not guess further.
                     actor_id = contributor_id(activity_actor)
                     if actor_id is None and event == "push":
                         login = activity_actor.get("username") or activity_actor.get(
