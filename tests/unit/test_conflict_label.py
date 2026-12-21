@@ -57,6 +57,7 @@ async def test_dirty_pr_applies_configured_conflict_label(mock_gh):
         "action": "synchronize",
         "pull_request": {
             "number": 12,
+            "state": "open",
             "draft": False,
             "mergeable": False,
             "mergeable_state": "dirty",
@@ -80,6 +81,7 @@ async def test_resolved_pr_removes_existing_conflict_label(mock_gh):
         "action": "synchronize",
         "pull_request": {
             "number": 15,
+            "state": "open",
             "draft": False,
             "mergeable": True,
             "mergeable_state": "clean",
@@ -103,6 +105,7 @@ async def test_no_redundant_api_calls_when_label_already_matches_state(mock_gh):
         {
             "pull_request": {
                 "number": 16,
+                "state": "open",
                 "draft": False,
                 "mergeable": False,
                 "mergeable_state": "dirty",
@@ -116,6 +119,7 @@ async def test_no_redundant_api_calls_when_label_already_matches_state(mock_gh):
         {
             "pull_request": {
                 "number": 17,
+                "state": "open",
                 "draft": False,
                 "mergeable": True,
                 "mergeable_state": "clean",
@@ -135,8 +139,22 @@ async def test_null_mergeable_refetches_and_applies_label_after_resolution(mock_
     wf = ConflictLabelWorkflow(mock_gh, retry_delays=(0.0, 0.0))
     mock_gh.get_pull_request = AsyncMock(
         side_effect=[
-            {"number": 20, "draft": False, "mergeable": None, "mergeable_state": "unknown", "labels": []},
-            {"number": 20, "draft": False, "mergeable": False, "mergeable_state": "dirty", "labels": []},
+            {
+                "number": 20,
+                "state": "open",
+                "draft": False,
+                "mergeable": None,
+                "mergeable_state": "unknown",
+                "labels": [],
+            },
+            {
+                "number": 20,
+                "state": "open",
+                "draft": False,
+                "mergeable": False,
+                "mergeable_state": "dirty",
+                "labels": [],
+            },
         ]
     )
 
@@ -145,6 +163,7 @@ async def test_null_mergeable_refetches_and_applies_label_after_resolution(mock_
         {
             "pull_request": {
                 "number": 20,
+                "state": "open",
                 "draft": False,
                 "mergeable": None,
                 "mergeable_state": "unknown",
@@ -167,6 +186,7 @@ async def test_still_unknown_mergeable_after_retries_does_not_mutate_labels(mock
     mock_gh.get_pull_request = AsyncMock(
         return_value={
             "number": 21,
+            "state": "open",
             "draft": False,
             "mergeable": None,
             "mergeable_state": "unknown",
@@ -179,6 +199,7 @@ async def test_still_unknown_mergeable_after_retries_does_not_mutate_labels(mock
         {
             "pull_request": {
                 "number": 21,
+                "state": "open",
                 "draft": False,
                 "mergeable": None,
                 "mergeable_state": "unknown",
@@ -209,6 +230,7 @@ async def test_missing_repo_label_skips_without_creating(mock_gh):
         {
             "pull_request": {
                 "number": 22,
+                "state": "open",
                 "draft": False,
                 "mergeable": False,
                 "mergeable_state": "dirty",
@@ -252,6 +274,7 @@ async def test_draft_pr_and_disabled_config_are_skipped(mock_gh):
         {
             "pull_request": {
                 "number": 24,
+                "state": "open",
                 "draft": True,
                 "mergeable": False,
                 "mergeable_state": "dirty",
@@ -265,6 +288,7 @@ async def test_draft_pr_and_disabled_config_are_skipped(mock_gh):
         {
             "pull_request": {
                 "number": 25,
+                "state": "open",
                 "draft": False,
                 "mergeable": False,
                 "mergeable_state": "dirty",
@@ -283,26 +307,49 @@ async def test_base_branch_push_reevaluates_open_non_draft_prs(mock_gh):
     wf = ConflictLabelWorkflow(mock_gh, retry_delays=(0.0,))
     mock_gh.list_open_pull_requests = AsyncMock(
         return_value=[
-            {"number": 30, "draft": False, "labels": []},
-            {"number": 31, "draft": True, "labels": []},
-            {"number": 32, "draft": False, "labels": [{"name": "conflict"}]},
+            {"number": 30, "state": "open", "draft": False, "labels": []},
+            {"number": 31, "state": "open", "draft": True, "labels": []},
+            {
+                "number": 32,
+                "state": "open",
+                "draft": False,
+                "labels": [{"name": "conflict"}],
+            },
         ]
     )
     mock_gh.get_pull_request = AsyncMock(
         side_effect=[
-            {"number": 30, "draft": False, "mergeable": False, "mergeable_state": "dirty", "labels": []},
-            {"number": 32, "draft": False, "mergeable": True, "mergeable_state": "clean", "labels": [{"name": "conflict"}]},
+            {
+                "number": 30,
+                "state": "open",
+                "draft": False,
+                "mergeable": False,
+                "mergeable_state": "dirty",
+                "labels": [],
+            },
+            {
+                "number": 32,
+                "state": "open",
+                "draft": False,
+                "mergeable": True,
+                "mergeable_state": "clean",
+                "labels": [{"name": "conflict"}],
+            },
         ]
     )
 
     await wf.handle_push(ctx, {"ref": "refs/heads/main", "deleted": False})
 
-    mock_gh.list_open_pull_requests.assert_awaited_once_with("hiero", "bot", 42, base="main")
+    mock_gh.list_open_pull_requests.assert_awaited_once_with(
+        "hiero", "bot", 42, base="main"
+    )
     assert mock_gh.get_pull_request.await_count == 2
     mock_gh.add_label.assert_awaited_once_with(
         "hiero", "bot", 30, "conflict", 42, create_if_missing=False
     )
-    mock_gh.remove_label.assert_awaited_once_with("hiero", "bot", 32, "conflict", 42)
+    mock_gh.remove_label.assert_awaited_once_with(
+        "hiero", "bot", 32, "conflict", 42
+    )
 
 
 @pytest.mark.asyncio
@@ -334,7 +381,14 @@ async def test_webhook_router_dispatches_pr_and_push_to_conflict_workflow(mock_g
 
         await router._dispatch(
             "pull_request",
-            {"action": "synchronize", "pull_request": {"number": 9, "draft": False}},
+            {
+                "action": "synchronize",
+                "pull_request": {
+                    "number": 9,
+                    "state": "open",
+                    "draft": False,
+                },
+            },
             ctx,
         )
         await router._dispatch("push", {"ref": "refs/heads/main"}, ctx)

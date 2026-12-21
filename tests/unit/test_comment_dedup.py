@@ -62,8 +62,6 @@ def _health_comments(thread: Thread) -> list[dict]:
 
 
 # ── helpers ──────────────────────────────────────────────────
-
-
 def test_is_bot_comment_requires_bot_author():
     assert is_bot_comment({"user": {"type": "Bot"}})
     assert not is_bot_comment({"user": {"type": "User"}})
@@ -76,19 +74,17 @@ def test_find_bot_comment_ignores_human_lookalike():
 
 
 # ── health comment ───────────────────────────────────────────
-
-
 @pytest.mark.asyncio
 async def test_health_comment_is_edited_not_stacked(mock_gh, ctx):
     thread = Thread(mock_gh)
     wf = PRHealthWorkflow(mock_gh)
 
-    for _ in range(3):  # three pushes to a PR that stays 'needs work'
+    for _ in range(3):  # three pushes with an unchanged score
         await wf.score_pr(ctx, {"pull_request": _pr("fix stuff")})
 
     assert len(_health_comments(thread)) == 1
     assert mock_gh.post_comment.await_count == 1
-    assert mock_gh.update_comment.await_count == 2
+    assert mock_gh.update_comment.await_count == 0
 
 
 @pytest.mark.asyncio
@@ -136,8 +132,6 @@ async def test_health_comment_falls_back_to_post_if_edit_fails(mock_gh, ctx):
 
 
 # ── quality report ───────────────────────────────────────────
-
-
 def _quality_ctx(ctx):
     cfg = ctx["config"].workflows.pull_request
     cfg.ai_review.enabled = False

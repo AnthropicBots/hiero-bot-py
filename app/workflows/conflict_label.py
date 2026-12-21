@@ -8,6 +8,7 @@ from typing import Any
 
 from app.github.client import GitHubClient
 from app.utils.logger import get_logger
+from app.workflows.pr_actionable import is_actionable_pr
 
 log = get_logger("workflow.conflict_label")
 
@@ -16,8 +17,8 @@ DEFAULT_RETRY_DELAYS: tuple[float, ...] = (1.5, 3.0)
 
 
 def _is_ineligible(pr: dict[str, Any]) -> bool:
-    """Return True when a PR is draft or closed and must not have labels mutated."""
-    return bool(pr.get("draft")) or str(pr.get("state") or "").strip().lower() == "closed"
+    """Return True when a PR is not currently actionable."""
+    return not is_actionable_pr(pr)
 
 
 def _classify_conflict(pr: dict[str, Any]) -> bool | None:
