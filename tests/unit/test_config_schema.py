@@ -57,15 +57,19 @@ def test_legacy_progression_config_remains_valid():
         }
     )
 
-    progression = cfg.workflows.progression
+    roles = cfg.workflows.progression.roles
 
-    assert progression.requirements_for_triager.min_merged_prs == 3
-    assert progression.requirements_for_triager.min_reviews_given == 2
-    assert progression.requirements_for_triager.min_months_active == 1
-    assert progression.requirements_for_triager.min_active_days == 0
+    assert roles.triager.min_merged_prs == 3
+    assert roles.triager.min_reviews == 2
+    assert roles.triager.min_active_days == 0
 
-    assert progression.requirements_for_committer.min_months_active == 6
-    assert progression.requirements_for_maintainer.min_months_active == 12
+    assert roles.admin.min_merged_prs == 15
+    assert roles.admin.min_reviews == 10
+    assert roles.admin.min_active_days == 0
+
+    assert roles.maintainer.min_merged_prs == 50
+    assert roles.maintainer.min_reviews == 30
+    assert roles.maintainer.min_active_days == 0
 
 
 def test_legacy_progression_key_is_not_reported_as_unknown():
@@ -77,6 +81,16 @@ def test_legacy_progression_key_is_not_reported_as_unknown():
                         "min_merged_prs": 3,
                         "min_reviews_given": 2,
                         "min_months_active": 1,
+                    },
+                    "requirements_for_committer": {
+                        "min_merged_prs": 15,
+                        "min_reviews_given": 10,
+                        "min_months_active": 6,
+                    },
+                    "requirements_for_maintainer": {
+                        "min_merged_prs": 50,
+                        "min_reviews_given": 30,
+                        "min_months_active": 12,
                     },
                 },
             },
@@ -111,16 +125,24 @@ def test_unknown_nested_key_inside_legacy_progression_config_is_reported():
     ]
 
 
-@pytest.mark.parametrize("milestones", [
-    [{"at": 0, "message": "First"}],
-    [{"at": 5, "message": "One"}, {"at": 5, "message": "Two"}],
-    [{"at": 5, "message": " "}],
-    [{"at": 5, "message": "{unknown}"}],
-    [{"at": 5, "message": "{author!r}"}],
-])
+@pytest.mark.parametrize(
+    "milestones",
+    [
+        [{"at": 0, "message": "First"}],
+        [{"at": 5, "message": "One"}, {"at": 5, "message": "Two"}],
+        [{"at": 5, "message": " "}],
+        [{"at": 5, "message": "{unknown}"}],
+        [{"at": 5, "message": "{author!r}"}],
+    ],
+)
 def test_invalid_configured_merge_milestones(milestones):
     with pytest.raises(ValidationError):
-        RepoConfig.model_validate({"repo": "hiero/sdk-js", "workflows": {"progression": {"milestones": milestones}}})
+        RepoConfig.model_validate(
+            {
+                "repo": "hiero/sdk-js",
+                "workflows": {"progression": {"milestones": milestones}},
+            }
+        )
 
 
 def test_max_concurrent_assignments_validation():
@@ -282,9 +304,7 @@ def test_ai_review_max_comments_capped():
         RepoConfig.model_validate(
             {
                 "repo": "hiero/x",
-                "workflows": {
-                    "pull_request": {"ai_review": {"max_comments": 999}}
-                },
+                "workflows": {"pull_request": {"ai_review": {"max_comments": 999}}},
             }
         )
 
@@ -295,9 +315,7 @@ def test_invalid_ai_focus_area():
             {
                 "repo": "hiero/x",
                 "workflows": {
-                    "pull_request": {
-                        "ai_review": {"focus_areas": ["invalid"]}
-                    }
+                    "pull_request": {"ai_review": {"focus_areas": ["invalid"]}}
                 },
             }
         )
@@ -324,11 +342,7 @@ def test_mentor_strategy_validated():
         RepoConfig.model_validate(
             {
                 "repo": "hiero/x",
-                "workflows": {
-                    "onboarding": {
-                        "mentor_assignment_strategy": "magic"
-                    }
-                },
+                "workflows": {"onboarding": {"mentor_assignment_strategy": "magic"}},
             }
         )
 
@@ -422,13 +436,18 @@ def test_legacy_score_weights_and_thresholds_still_load():
     )
     assert cfg.comment_below == 53
     assert cfg.healthy_at_or_above == 81
-    assert {name: signal.weight for name, signal in cfg.signals if signal.enabled} == {"tests": 0.5}
+    assert {name: signal.weight for name, signal in cfg.signals if signal.enabled} == {
+        "tests": 0.5
+    }
 
 
 def test_default_signal_weights():
     cfg = _health_config()
     assert {name: signal.weight for name, signal in cfg.signals} == {
-        "tests": 0.30, "ci_passing": 0.30, "dco": 0.20, "linked_issue": 0.20,
+        "tests": 0.30,
+        "ci_passing": 0.30,
+        "dco": 0.20,
+        "linked_issue": 0.20,
     }
 
 
@@ -461,19 +480,34 @@ def test_invalid_current_signal_weight_is_rejected(weight):
 @pytest.mark.parametrize("pattern", ["[", "a" * 201])
 def test_unusable_branch_pattern_is_rejected(pattern):
     with pytest.raises(ValidationError):
-        RepoConfig.model_validate({
-            "repo": "hiero/sdk-js",
-            "workflows": {"pull_request": {"quality_gates": {"allowed_branch_pattern": pattern}}},
-        })
+        RepoConfig.model_validate(
+            {
+                "repo": "hiero/sdk-js",
+                "workflows": {
+                    "pull_request": {
+                        "quality_gates": {"allowed_branch_pattern": pattern}
+                    }
+                },
+            }
+        )
 
 
 def test_valid_branch_pattern_is_accepted():
-    cfg = RepoConfig.model_validate({
-        "repo": "hiero/sdk-js",
-        "workflows": {"pull_request": {"quality_gates": {"allowed_branch_pattern": "^(feat|fix)/"}}},
-    })
+    cfg = RepoConfig.model_validate(
+        {
+            "repo": "hiero/sdk-js",
+            "workflows": {
+                "pull_request": {
+                    "quality_gates": {"allowed_branch_pattern": "^(feat|fix)/"}
+                }
+            },
+        }
+    )
 
-    assert cfg.workflows.pull_request.quality_gates.allowed_branch_pattern == "^(feat|fix)/"
+    assert (
+        cfg.workflows.pull_request.quality_gates.allowed_branch_pattern
+        == "^(feat|fix)/"
+    )
 
 
 def test_find_unknown_keys_reports_typos_at_every_level():
@@ -483,7 +517,9 @@ def test_find_unknown_keys_reports_typos_at_every_level():
         "workflows": {
             "pull_request": {"quality_gate": {"require_dco": False}},
             "issue_management": {
-                "label_escalation_rules": [{"label": "x", "notify_team": "t", "oops": 1}]
+                "label_escalation_rules": [
+                    {"label": "x", "notify_team": "t", "oops": 1}
+                ]
             },
         },
     }
@@ -584,9 +620,7 @@ def test_every_schema_field_has_a_runtime_reader():
                         continue
 
                     targets = (
-                        node.targets
-                        if isinstance(node, ast.Assign)
-                        else [node.target]
+                        node.targets if isinstance(node, ast.Assign) else [node.target]
                     )
 
                     for target in targets:
@@ -641,134 +675,300 @@ def test_every_schema_field_has_a_runtime_reader():
 
     indirect_reader_contracts = {
         "workflows.progression.celebrate_milestones": [
-            ("app/workflows/milestone_notices.py", None, "deliver_milestone", "cfg.celebrate_milestones"),
+            (
+                "app/workflows/milestone_notices.py",
+                None,
+                "deliver_milestone",
+                "cfg.celebrate_milestones",
+            ),
         ],
         "workflows.progression.milestone_thresholds": [
-            ("app/workflows/milestone_notices.py", None, "_expand_crossings", "cfg.milestone_thresholds"),
-            ("app/workflows/milestone_notices.py", None, "_qualify", "cfg.milestone_thresholds"),
+            (
+                "app/workflows/milestone_notices.py",
+                None,
+                "_expand_crossings",
+                "cfg.milestone_thresholds",
+            ),
+            (
+                "app/workflows/milestone_notices.py",
+                None,
+                "_qualify",
+                "cfg.milestone_thresholds",
+            ),
         ],
         "workflows.progression.milestones": [
-            ("app/workflows/milestone_notices.py", None, "_expand_crossings", "cfg.milestones"),
+            (
+                "app/workflows/milestone_notices.py",
+                None,
+                "_expand_crossings",
+                "cfg.milestones",
+            ),
         ],
         "workflows.progression.milestones.at": [
-            ("app/workflows/milestone_notices.py", None, "_expand_crossings", "milestone.at"),
+            (
+                "app/workflows/milestone_notices.py",
+                None,
+                "_expand_crossings",
+                "milestone.at",
+            ),
         ],
         "workflows.progression.milestones.message": [
-            ("app/workflows/milestone_notices.py", None, "_expand_crossings", "milestone.message"),
+            (
+                "app/workflows/milestone_notices.py",
+                None,
+                "_expand_crossings",
+                "milestone.message",
+            ),
         ],
         "labels.stale": [
             ("app/config/schema.py", "RepoConfig", "stale_label", "self.labels.stale"),
         ],
         "labels.difficulty_intermediate": [
-            ("app/config/schema.py", "RepoConfig", "intermediate_label", "self.labels.difficulty_intermediate"),
+            (
+                "app/config/schema.py",
+                "RepoConfig",
+                "intermediate_label",
+                "self.labels.difficulty_intermediate",
+            ),
         ],
         "labels.mentor_team": [
-            ("app/config/schema.py", "RepoConfig", "mentor_team", "self.labels.mentor_team"),
+            (
+                "app/config/schema.py",
+                "RepoConfig",
+                "mentor_team",
+                "self.labels.mentor_team",
+            ),
         ],
         "difficulty_labels.intermediate": [
-            ("app/config/schema.py", "RepoConfig", "intermediate_label", "self.difficulty_labels.intermediate"),
+            (
+                "app/config/schema.py",
+                "RepoConfig",
+                "intermediate_label",
+                "self.difficulty_labels.intermediate",
+            ),
         ],
         "teams.mentors": [
             ("app/config/schema.py", "RepoConfig", "mentor_team", "self.teams.mentors"),
         ],
         "workflows.issue_management.close_stale_after_days": [
-            ("app/workflows/issuemanagement.py", "IssueManagementWorkflow", "_decide", "cfg.close_stale_after_days"),
+            (
+                "app/workflows/issuemanagement.py",
+                "IssueManagementWorkflow",
+                "_decide",
+                "cfg.close_stale_after_days",
+            ),
         ],
         "workflows.issue_management.exempt_labels": [
-            ("app/workflows/issuemanagement.py", "IssueManagementWorkflow", "_decide", "cfg.exempt_labels"),
+            (
+                "app/workflows/issuemanagement.py",
+                "IssueManagementWorkflow",
+                "_decide",
+                "cfg.exempt_labels",
+            ),
         ],
         "workflows.issue_management.stale_label": [
-            ("app/workflows/issuemanagement.py", "IssueManagementWorkflow", "_decide", 'ctx["config"].stale_label' ),
+            (
+                "app/workflows/issuemanagement.py",
+                "IssueManagementWorkflow",
+                "_decide",
+                'ctx["config"].stale_label',
+            ),
         ],
         "workflows.issue_management.label_escalation_rules.label": [
-            ("app/workflows/issuemanagement.py", "IssueManagementWorkflow", "handle_label_escalation", "r.label"),
+            (
+                "app/workflows/issuemanagement.py",
+                "IssueManagementWorkflow",
+                "handle_label_escalation",
+                "r.label",
+            ),
         ],
         "workflows.issue_management.label_escalation_rules.notify_team": [
-            ("app/workflows/issuemanagement.py", "IssueManagementWorkflow", "handle_label_escalation", "rule.notify_team"),
+            (
+                "app/workflows/issuemanagement.py",
+                "IssueManagementWorkflow",
+                "handle_label_escalation",
+                "rule.notify_team",
+            ),
         ],
         "workflows.onboarding.cla_document_url": [
-            ("app/workflows/onboarding.py", "OnboardingWorkflow", "_cla_notice", "cfg.cla_document_url"),
+            (
+                "app/workflows/onboarding.py",
+                "OnboardingWorkflow",
+                "_cla_notice",
+                "cfg.cla_document_url",
+            ),
         ],
         "workflows.onboarding.onboarding_checklist": [
-            ("app/workflows/onboarding.py", "OnboardingWorkflow", "_build_welcome", "cfg.onboarding_checklist"),
+            (
+                "app/workflows/onboarding.py",
+                "OnboardingWorkflow",
+                "_build_welcome",
+                "cfg.onboarding_checklist",
+            ),
         ],
         "workflows.onboarding.welcome_message": [
-            ("app/workflows/onboarding.py", "OnboardingWorkflow", "_build_welcome", "cfg.welcome_message"),
+            (
+                "app/workflows/onboarding.py",
+                "OnboardingWorkflow",
+                "_build_welcome",
+                "cfg.welcome_message",
+            ),
         ],
-        "workflows.progression.requirements_for_triager": [
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "cfg.requirements_for_triager"),
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "cfg.requirements_for_triager"),
+        "workflows.progression.roles.triager.min_merged_prs": [
+            (
+                "app/workflows/progression.py",
+                "ProgressionWorkflow",
+                "_check_eligibility",
+                "reqs.min_merged_prs",
+            ),
+            (
+                "app/workflows/progression.py",
+                "ProgressionWorkflow",
+                "_build_full_report",
+                "reqs.min_merged_prs",
+            ),
         ],
-        "workflows.progression.requirements_for_committer": [
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "cfg.requirements_for_committer"),
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "cfg.requirements_for_committer"),
+        "workflows.progression.roles.triager.min_reviews": [
+            (
+                "app/workflows/progression.py",
+                "ProgressionWorkflow",
+                "_check_eligibility",
+                "reqs.min_reviews",
+            ),
+            (
+                "app/workflows/progression.py",
+                "ProgressionWorkflow",
+                "_build_full_report",
+                "reqs.min_reviews",
+            ),
         ],
-        "workflows.progression.requirements_for_maintainer": [
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "cfg.requirements_for_maintainer"),
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "cfg.requirements_for_maintainer"),
+        "workflows.progression.roles.triager.min_active_days": [
+            (
+                "app/workflows/progression.py",
+                "ProgressionWorkflow",
+                "_check_eligibility",
+                "reqs.min_active_days",
+            ),
+            (
+                "app/workflows/progression.py",
+                "ProgressionWorkflow",
+                "_build_full_report",
+                "reqs.min_active_days",
+            ),
         ],
-        "workflows.progression.requirements_for_triager.min_merged_prs": [
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_merged_prs"),
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_merged_prs"),
+        "workflows.progression.roles.admin.min_merged_prs": [
+            (
+                "app/workflows/progression.py",
+                "ProgressionWorkflow",
+                "_check_eligibility",
+                "reqs.min_merged_prs",
+            ),
+            (
+                "app/workflows/progression.py",
+                "ProgressionWorkflow",
+                "_build_full_report",
+                "reqs.min_merged_prs",
+            ),
         ],
-        "workflows.progression.requirements_for_triager.min_reviews_given": [
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_reviews_given"),
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_reviews_given"),
+        "workflows.progression.roles.admin.min_reviews": [
+            (
+                "app/workflows/progression.py",
+                "ProgressionWorkflow",
+                "_check_eligibility",
+                "reqs.min_reviews",
+            ),
+            (
+                "app/workflows/progression.py",
+                "ProgressionWorkflow",
+                "_build_full_report",
+                "reqs.min_reviews",
+            ),
         ],
-        "workflows.progression.requirements_for_triager.min_active_days": [
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_active_days"),
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_active_days"),
+        "workflows.progression.roles.admin.min_active_days": [
+            (
+                "app/workflows/progression.py",
+                "ProgressionWorkflow",
+                "_check_eligibility",
+                "reqs.min_active_days",
+            ),
+            (
+                "app/workflows/progression.py",
+                "ProgressionWorkflow",
+                "_build_full_report",
+                "reqs.min_active_days",
+            ),
         ],
-        "workflows.progression.requirements_for_committer.min_merged_prs": [
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_merged_prs"),
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_merged_prs"),
+        "workflows.progression.roles.maintainer.min_merged_prs": [
+            (
+                "app/workflows/progression.py",
+                "ProgressionWorkflow",
+                "_check_eligibility",
+                "reqs.min_merged_prs",
+            ),
+            (
+                "app/workflows/progression.py",
+                "ProgressionWorkflow",
+                "_build_full_report",
+                "reqs.min_merged_prs",
+            ),
         ],
-        "workflows.progression.requirements_for_committer.min_reviews_given": [
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_reviews_given"),
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_reviews_given"),
+        "workflows.progression.roles.maintainer.min_reviews": [
+            (
+                "app/workflows/progression.py",
+                "ProgressionWorkflow",
+                "_check_eligibility",
+                "reqs.min_reviews",
+            ),
+            (
+                "app/workflows/progression.py",
+                "ProgressionWorkflow",
+                "_build_full_report",
+                "reqs.min_reviews",
+            ),
         ],
-        "workflows.progression.requirements_for_committer.min_active_days": [
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_active_days"),
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_active_days"),
-        ],
-        "workflows.progression.requirements_for_maintainer.min_merged_prs": [
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_merged_prs"),
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_merged_prs"),
-        ],
-        "workflows.progression.requirements_for_maintainer.min_reviews_given": [
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_reviews_given"),
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_reviews_given"),
-        ],
-        "workflows.progression.requirements_for_maintainer.min_active_days": [
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_active_days"),
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_active_days"),
-        ],
-        "workflows.progression.requirements_for_triager.min_months_active": [
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_months_active"),
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_months_active"),
-        ],
-        "workflows.progression.requirements_for_committer.min_months_active": [
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_months_active"),
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_months_active"),
-        ],
-        "workflows.progression.requirements_for_maintainer.min_months_active": [
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_check_eligibility", "reqs.min_months_active"),
-            ("app/workflows/progression.py", "ProgressionWorkflow", "_build_full_report", "reqs.min_months_active"),
+        "workflows.progression.roles.maintainer.min_active_days": [
+            (
+                "app/workflows/progression.py",
+                "ProgressionWorkflow",
+                "_check_eligibility",
+                "reqs.min_active_days",
+            ),
+            (
+                "app/workflows/progression.py",
+                "ProgressionWorkflow",
+                "_build_full_report",
+                "reqs.min_active_days",
+            ),
         ],
         "workflows.pull_request.ai_review.focus_areas": [
             ("app/ai/reviewer.py", "AIReviewer", "_build_prompt", "cfg.focus_areas"),
         ],
         "workflows.pull_request.ai_review.max_retries": [
-            ("app/ai/reviewer.py", "AIReviewer", "_complete_with_retries", 'getattr(cfg, "max_retries", 2)'),
+            (
+                "app/ai/reviewer.py",
+                "AIReviewer",
+                "_complete_with_retries",
+                'getattr(cfg, "max_retries", 2)',
+            ),
         ],
         "workflows.pull_request.ai_review.model": [
             ("app/ai/reviewer.py", "AIReviewer", "review", "cfg.model"),
         ],
         "workflows.pull_request.ai_review.provider": [
-            ("app/ai/reviewer.py", "AIReviewer", "_get_backend", 'getattr(cfg, "provider", "auto")'),
+            (
+                "app/ai/reviewer.py",
+                "AIReviewer",
+                "_get_backend",
+                'getattr(cfg, "provider", "auto")',
+            ),
         ],
         "workflows.pull_request.ai_review.timeout_seconds": [
-            ("app/ai/reviewer.py", "AIReviewer", "review", 'getattr(cfg, "timeout_seconds", 60)'),
+            (
+                "app/ai/reviewer.py",
+                "AIReviewer",
+                "review",
+                'getattr(cfg, "timeout_seconds", 60)',
+            ),
         ],
     }
 
@@ -782,18 +982,32 @@ def test_every_schema_field_has_a_runtime_reader():
 
     # These configuration keys reserve names for workflows that do not yet apply them.
     schema_only_fields = {
-        "repo", "labels.size_s", "labels.size_m", "labels.size_l", "labels.size_xl",
-        "labels.difficulty_beginner", "labels.difficulty_advanced",
+        "repo",
+        "labels.size_s",
+        "labels.size_m",
+        "labels.size_l",
+        "labels.size_xl",
+        "labels.difficulty_beginner",
+        "labels.difficulty_advanced",
         # Generic alternatives without posting paths, and the separate milestone workflow.
-        "messages.assign_denied", "messages.unassigned", "messages.issue_closed_stale",
+        "messages.assign_denied",
+        "messages.unassigned",
+        "messages.issue_closed_stale",
         "messages.milestone",
     }
     source_trees = {}
 
     def find_method(tree, class_name, method_name):
         if class_name is None:
-            return next((node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                         and node.name == method_name), None)
+            return next(
+                (
+                    node
+                    for node in tree.body
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and node.name == method_name
+                ),
+                None,
+            )
 
         for node in ast.walk(tree):
             if not isinstance(node, ast.ClassDef) or node.name != class_name:
@@ -811,56 +1025,43 @@ def test_every_schema_field_has_a_runtime_reader():
     def has_expression(function, expression):
         expected = ast.dump(ast.parse(expression, mode="eval").body)
 
-        return any(
-            ast.dump(node) == expected
+        return any(ast.dump(node) == expected for node in ast.walk(function))
+
+    def has_role_requirements(function, role, method_name):
+        expected_lookup = ast.dump(
+            ast.parse(
+                "getattr(cfg.roles, role)",
+                mode="eval",
+            ).body
+        )
+
+        has_dynamic_lookup = any(
+            isinstance(node, ast.Call) and ast.dump(node) == expected_lookup
             for node in ast.walk(function)
         )
 
-    def has_role_requirements(function, role, method_name):
-        requirements_attribute = f"requirements_for_{role.replace('-', '_')}"
+        if not has_dynamic_lookup:
+            return False
 
-        for node in ast.walk(function):
-            if method_name == "_check_eligibility":
-                if not isinstance(node, ast.Tuple):
-                    continue
+        if method_name == "_check_eligibility":
+            return any(
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "reversed"
+                and len(node.args) == 1
+                and ast.dump(node.args[0])
+                == ast.dump(ast.parse("ROLE_ORDER", mode="eval").body)
+                for node in ast.walk(function)
+            )
 
-                elements = node.elts
-                if (
-                    len(elements) == 2
-                    and isinstance(elements[0], ast.Constant)
-                    and elements[0].value == role
-                    and ast.dump(elements[1])
-                    == ast.dump(
-                        ast.parse(
-                            f"cfg.{requirements_attribute}",
-                            mode="eval",
-                        ).body
-                    )
-                ):
-                    return True
-
-            elif method_name == "_build_full_report":
-                if not isinstance(node, ast.Call):
-                    continue
-
-                if not isinstance(node.func, ast.Name) or node.func.id != "row":
-                    continue
-
-                if len(node.args) < 2:
-                    continue
-
-                if (
-                    isinstance(node.args[0], ast.Constant)
-                    and node.args[0].value == role
-                    and ast.dump(node.args[1])
-                    == ast.dump(
-                        ast.parse(
-                            f"cfg.{requirements_attribute}",
-                            mode="eval",
-                        ).body
-                    )
-                ):
-                    return True
+        if method_name == "_build_full_report":
+            return any(
+                isinstance(node, ast.GeneratorExp)
+                and node.generators
+                and isinstance(node.generators[0].iter, ast.Name)
+                and node.generators[0].iter.id == "ROLE_ORDER"
+                for node in ast.walk(function)
+            )
 
         return False
 
@@ -887,11 +1088,10 @@ def test_every_schema_field_has_a_runtime_reader():
                 f"{class_name}.{method_name} for {field_path!r}"
             )
 
-
     progression_tree = source_trees.get("app/workflows/progression.py")
     assert progression_tree is not None
 
-    for role in ("triager", "committer", "maintainer"):
+    for role in ("triager", "admin", "maintainer"):
         for method_name in ("_check_eligibility", "_build_full_report"):
             function = find_method(
                 progression_tree,
@@ -901,16 +1101,16 @@ def test_every_schema_field_has_a_runtime_reader():
 
             assert function is not None
             assert has_role_requirements(function, role, method_name), (
-                f"{method_name} does not associate {role!r} with "
-                f"cfg.requirements_for_{role.replace('-', '_')}"
+                f"{method_name} does not associate {role!r} with cfg.roles.{role}"
             )
+
+    for path in tuple(indirect_reader_contracts):
+        parts = path.split(".")
+        runtime_paths.update(".".join(parts[:index]) for index in range(1, len(parts)))
 
     for path in tuple(runtime_paths):
         parts = path.split(".")
-        runtime_paths.update(
-            ".".join(parts[:index])
-            for index in range(1, len(parts))
-        )
+        runtime_paths.update(".".join(parts[:index]) for index in range(1, len(parts)))
 
     unused = sorted(
         schema_paths
@@ -921,13 +1121,13 @@ def test_every_schema_field_has_a_runtime_reader():
     )
 
     assert unused == [], (
-        "Schema fields without detected configuration readers: "
-        f"{unused}"
+        f"Schema fields without detected configuration readers: {unused}"
     )
 
 
 @pytest.mark.parametrize(
-    "field", ["stale_issue_days", "close_stale_after_days", "auto_unassign_inactive_days"]
+    "field",
+    ["stale_issue_days", "close_stale_after_days", "auto_unassign_inactive_days"],
 )
 @pytest.mark.parametrize("value", [0, -1, "soon", None, 1.5])
 def test_lifecycle_thresholds_reject_unusable_values(field, value):
@@ -957,7 +1157,11 @@ def test_lifecycle_thresholds_accept_boundary_values(value):
 def test_config_without_lifecycle_settings_keeps_the_documented_defaults():
     cfg = RepoConfig.model_validate({"repo": "hiero/x", "workflows": {}})
     im = cfg.workflows.issue_management
-    assert (im.enabled, im.stale_issue_days, im.close_stale_after_days) == (False, 60, 7)
+    assert (im.enabled, im.stale_issue_days, im.close_stale_after_days) == (
+        False,
+        60,
+        7,
+    )
     assert im.auto_unassign_inactive_days == 14
     assert im.count_bot_comments_as_activity is False
 
@@ -971,21 +1175,27 @@ def test_configured_labels_take_precedence_over_legacy_settings():
     }
     legacy = RepoConfig.model_validate(old)
     assert (legacy.mentor_team, legacy.intermediate_label, legacy.stale_label) == (
-        "old-mentors", "old-level", "old-stale",
+        "old-mentors",
+        "old-level",
+        "old-stale",
     )
 
-    config = RepoConfig.model_validate({
-        **old,
-        "branding": {"name": "Example"},
-        "labels": {
-            "mentor_team": "new-mentors",
-            "difficulty_intermediate": "new-level",
-            "stale": "stale",
-            "quality_passed": "checks-ready",
-        },
-    })
+    config = RepoConfig.model_validate(
+        {
+            **old,
+            "branding": {"name": "Example"},
+            "labels": {
+                "mentor_team": "new-mentors",
+                "difficulty_intermediate": "new-level",
+                "stale": "stale",
+                "quality_passed": "checks-ready",
+            },
+        }
+    )
     assert config.branding.name == "Example"
     assert config.labels.quality_passed == "checks-ready"
     assert (config.mentor_team, config.intermediate_label, config.stale_label) == (
-        "new-mentors", "new-level", "stale",
+        "new-mentors",
+        "new-level",
+        "stale",
     )

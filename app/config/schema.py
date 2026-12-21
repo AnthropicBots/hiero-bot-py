@@ -29,12 +29,36 @@ ReviewerAssignmentStrategy = Literal["round-robin", "random"]
 ReviewerNotifyComment = Literal["off", "mention"]
 Verdict = Literal["approve", "request_changes", "comment"]
 
+
 # Role Requirements
 class RoleRequirements(BaseModel):
     min_merged_prs: int = Field(ge=0)
-    min_reviews_given: int = Field(ge=0)
+    min_reviews: int = Field(ge=0)
     min_active_days: int = Field(default=0, ge=0)
-    min_months_active: int | None = Field(default=None, ge=0)
+
+
+class RoleThresholds(BaseModel):
+    triager: RoleRequirements = Field(
+        default_factory=lambda: RoleRequirements(
+            min_merged_prs=50,
+            min_reviews=25,
+            min_active_days=30,
+        )
+    )
+    admin: RoleRequirements = Field(
+        default_factory=lambda: RoleRequirements(
+            min_merged_prs=70,
+            min_reviews=50,
+            min_active_days=60,
+        )
+    )
+    maintainer: RoleRequirements = Field(
+        default_factory=lambda: RoleRequirements(
+            min_merged_prs=100,
+            min_reviews=50,
+            min_active_days=90,
+        )
+    )
 
 
 # Onboarding
@@ -90,7 +114,9 @@ class AIReviewConfig(BaseModel):
 # Quality Gates
 class QualityGatesConfig(BaseModel):
     require_tests: bool = True
-    test_file_patterns: list[str] = Field(default_factory=lambda: list(TEST_FILE_PATTERNS))
+    test_file_patterns: list[str] = Field(
+        default_factory=lambda: list(TEST_FILE_PATTERNS)
+    )
     require_dco: bool = True
     require_gpg_signature: bool = False
     max_files_changed: int | None = Field(default=None, gt=0)
@@ -134,8 +160,12 @@ class MergeMilestone(BaseModel):
         if not value.strip():
             raise ValueError("Milestone messages cannot be blank")
         for _, field, spec, conversion in Formatter().parse(value):
-            if field is not None and (field not in {"author", "merged_prs"} or spec or conversion):
-                raise ValueError("Use only the {author} and {merged_prs} milestone placeholders")
+            if field is not None and (
+                field not in {"author", "merged_prs"} or spec or conversion
+            ):
+                raise ValueError(
+                    "Use only the {author} and {merged_prs} milestone placeholders"
+                )
         return value
 
 
@@ -144,27 +174,7 @@ class ProgressionConfig(BaseModel):
     recommend_issues_after_merge: bool = True
     recommendation_count: int = Field(default=3, ge=1, le=10)
 
-    requirements_for_triager: RoleRequirements = Field(
-        default_factory=lambda: RoleRequirements(
-            min_merged_prs=10,
-            min_reviews_given=20,
-            min_active_days=30,
-        )
-    )
-    requirements_for_committer: RoleRequirements = Field(
-        default_factory=lambda: RoleRequirements(
-            min_merged_prs=20,
-            min_reviews_given=30,
-            min_active_days=60,
-        )
-    )
-    requirements_for_maintainer: RoleRequirements = Field(
-        default_factory=lambda: RoleRequirements(
-            min_merged_prs=100,
-            min_reviews_given=150,
-            min_active_days=90,
-        )
-    )
+    roles: RoleThresholds = Field(default_factory=RoleThresholds)
 
     celebrate_milestones: bool = True
     milestone_thresholds: list[Annotated[int, Field(gt=0)]] = Field(
@@ -178,7 +188,9 @@ class ProgressionConfig(BaseModel):
         cls,
         milestones: list[MergeMilestone] | None,
     ) -> list[MergeMilestone] | None:
-        if milestones is not None and len({entry.at for entry in milestones}) != len(milestones):
+        if milestones is not None and len({entry.at for entry in milestones}) != len(
+            milestones
+        ):
             raise ValueError("Merge milestone thresholds must be unique")
         return milestones
 
@@ -189,24 +201,60 @@ class ProgressionConfig(BaseModel):
             return value
 
         data = dict(value)
-        legacy = data.pop("requirements_for_junior_committer", None)
+        legacy_roles = {
+            "requirements_for_junior_committer": "triager",
+            "requirements_for_triager": "triager",
+            "requirements_for_committer": "admin",
+            "requirements_for_maintainer": "maintainer",
+        }
 
-        if legacy is not None and "requirements_for_triager" not in data:
-            data["requirements_for_triager"] = legacy
-        elif legacy is not None:
-            log.warning(
-                "Ignoring deprecated requirements_for_junior_committer "
-                "because requirements_for_triager is configured"
-            )
+        roles = dict(data.get("roles") or {})
+
+        for legacy_field, role in legacy_roles.items():
+            legacy = data.pop(legacy_field, None)
+
+            if legacy is None:
+                continue
+
+            if role in roles:
+                log.warning(
+                    "Ignoring deprecated %s because roles.%s is configured",
+                    legacy_field,
+                    role,
+                )
+                continue
+
+            if not isinstance(legacy, dict):
+                continue
+
+            requirements = dict(legacy)
+
+            if "min_reviews_given" in requirements:
+                requirements.setdefault(
+                    "min_reviews",
+                    requirements.pop("min_reviews_given"),
+                )
+                requirements.pop("min_reviews_given", None)
+
+            # The former tenure metric is no longer part of eligibility.
+            requirements.pop("min_months_active", None)
+
+            roles[role] = requirements
+
+        if roles:
+            data["roles"] = roles
 
         return data
 
 
-_LEGACY_FIELD_ALIASES: dict[type[BaseModel], dict[str, str]] = {
-    ProgressionConfig: {
-        "requirements_for_junior_committer": "requirements_for_triager",
-    },
+_LEGACY_PROGRESSION_ROLE_FIELDS = {
+    "requirements_for_junior_committer": "triager",
+    "requirements_for_triager": "triager",
+    "requirements_for_committer": "admin",
+    "requirements_for_maintainer": "maintainer",
 }
+
+_LEGACY_FIELD_ALIASES: dict[type[BaseModel], dict[str, str]] = {}
 
 
 # Issue Management
@@ -257,7 +305,9 @@ class HealthSignalsConfig(BaseModel):
     tests: HealthTestsConfig = Field(default_factory=HealthTestsConfig)
     ci_passing: HealthCISignalConfig = Field(default_factory=HealthCISignalConfig)
     dco: HealthQualitySignalConfig = Field(default_factory=HealthQualitySignalConfig)
-    linked_issue: HealthQualitySignalConfig = Field(default_factory=HealthQualitySignalConfig)
+    linked_issue: HealthQualitySignalConfig = Field(
+        default_factory=HealthQualitySignalConfig
+    )
 
 
 _LEGACY_HEALTH_SIGNALS = {
@@ -272,25 +322,35 @@ class PRHealthConfig(BaseModel):
     enabled: bool = True
     signals: HealthSignalsConfig = Field(default_factory=HealthSignalsConfig)
     comment_below: int = Field(
-        default=60, ge=0, le=100,
+        default=60,
+        ge=0,
+        le=100,
         validation_alias=AliasChoices("comment_below", "comment_threshold"),
     )
     healthy_at_or_above: int = Field(
-        default=75, ge=0, le=100,
+        default=75,
+        ge=0,
+        le=100,
         validation_alias=AliasChoices("healthy_at_or_above", "label_healthy_above"),
     )
 
     @model_validator(mode="before")
     @classmethod
     def _convert_legacy_weights(cls, data: object) -> object:
-        if not isinstance(data, dict) or "score_weights" not in data or "signals" in data:
+        if (
+            not isinstance(data, dict)
+            or "score_weights" not in data
+            or "signals" in data
+        ):
             return data
 
         weights = TypeAdapter(dict[str, float]).validate_python(data["score_weights"])
 
         dropped = sorted(set(weights) - _LEGACY_HEALTH_SIGNALS.keys())
         if dropped:
-            log.warning("Ignoring retired or unknown pr_health.score_weights keys: %s", dropped)
+            log.warning(
+                "Ignoring retired or unknown pr_health.score_weights keys: %s", dropped
+            )
         signals: dict[str, dict] = {}
         for old, new in _LEGACY_HEALTH_SIGNALS.items():
             if old in weights:
@@ -299,7 +359,9 @@ class PRHealthConfig(BaseModel):
                 signals[new] = {"weight": 0, "enabled": False}
         parsed = HealthSignalsConfig.model_validate(signals)
         if not any(getattr(parsed, name).weight > 0 for name in signals):
-            raise ValueError("score_weights needs at least one supported signal with a positive weight")
+            raise ValueError(
+                "score_weights needs at least one supported signal with a positive weight"
+            )
         return {**data, "signals": parsed}
 
 
@@ -366,10 +428,16 @@ class DifficultyLabels(BaseModel):
 # Root Workflow Configuration
 class MessagesConfig(BaseModel):
     welcome: str = Field(default_factory=lambda: default_template("welcome"))
-    assign_confirmed: str = Field(default_factory=lambda: default_template("assign_confirmed"))
-    assign_denied: str = Field(default_factory=lambda: default_template("assign_denied"))
+    assign_confirmed: str = Field(
+        default_factory=lambda: default_template("assign_confirmed")
+    )
+    assign_denied: str = Field(
+        default_factory=lambda: default_template("assign_denied")
+    )
     unassigned: str = Field(default_factory=lambda: default_template("unassigned"))
-    quality_report: str = Field(default_factory=lambda: default_template("quality_report"))
+    quality_report: str = Field(
+        default_factory=lambda: default_template("quality_report")
+    )
     quality_linked_issue_failed: str = Field(
         default_factory=lambda: default_template("quality_linked_issue_failed")
     )
@@ -408,7 +476,9 @@ class MessagesConfig(BaseModel):
     issue_unassigned_inactive: str = Field(
         default_factory=lambda: default_template("issue_unassigned_inactive")
     )
-    issue_escalated: str = Field(default_factory=lambda: default_template("issue_escalated"))
+    issue_escalated: str = Field(
+        default_factory=lambda: default_template("issue_escalated")
+    )
     milestone: str = Field(default_factory=lambda: default_template("milestone"))
     eligibility_notice: str = Field(
         default_factory=lambda: default_template("eligibility_notice")
@@ -420,9 +490,7 @@ class MessagesConfig(BaseModel):
     assign_already_assigned: str = Field(
         default_factory=lambda: default_template("assign_already_assigned")
     )
-    assign_taken: str = Field(
-        default_factory=lambda: default_template("assign_taken")
-    )
+    assign_taken: str = Field(default_factory=lambda: default_template("assign_taken"))
     mentor_assigned: str = Field(
         default_factory=lambda: default_template("mentor_assigned")
     )
@@ -463,12 +531,15 @@ class MessagesConfig(BaseModel):
         default_factory=lambda: default_template("assign_cla_required")
     )
 
+
 # Root Workflow Configuration
 class WorkflowsConfig(BaseModel):
     onboarding: OnboardingConfig = Field(default_factory=OnboardingConfig)
     pull_request: PullRequestConfig = Field(default_factory=PullRequestConfig)
     progression: ProgressionConfig = Field(default_factory=ProgressionConfig)
-    issue_management: IssueManagementConfig = Field(default_factory=IssueManagementConfig)
+    issue_management: IssueManagementConfig = Field(
+        default_factory=IssueManagementConfig
+    )
     pr_health: PRHealthConfig = Field(default_factory=PRHealthConfig)
     pr_size: PrSizeConfig = Field(default_factory=PrSizeConfig)
     reviewer_assignment: ReviewerAssignmentConfig = Field(
@@ -539,7 +610,24 @@ def find_unknown_keys(
         # The PR health validator handles legacy weight keys and their warnings.
         if model is PRHealthConfig and key == "score_weights":
             continue
+
         path = f"{prefix}{key}"
+
+        # Legacy progression requirements were top-level fields containing
+        # RoleRequirements. Validate their nested keys without treating the
+        # removed tenure field as an unknown key.
+        if model is ProgressionConfig and key in _LEGACY_PROGRESSION_ROLE_FIELDS:
+            if isinstance(value, dict):
+                allowed_legacy_fields = {
+                    *RoleRequirements.model_fields,
+                    "min_reviews_given",
+                    "min_months_active",
+                }
+                for nested_key in value:
+                    if nested_key not in allowed_legacy_fields:
+                        unknown.append(f"{path}.{nested_key}")
+            continue
+
         field_name = aliases.get(key, key)
         field = model.model_fields.get(field_name)
 
@@ -555,8 +643,6 @@ def find_unknown_keys(
             unknown.extend(find_unknown_keys(value, nested[0], f"{path}."))
         elif isinstance(value, list):
             for index, item in enumerate(value):
-                unknown.extend(
-                    find_unknown_keys(item, nested[0], f"{path}[{index}].")
-                )
+                unknown.extend(find_unknown_keys(item, nested[0], f"{path}[{index}]."))
 
     return unknown

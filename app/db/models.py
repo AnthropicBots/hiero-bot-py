@@ -66,13 +66,13 @@ class AuditLog(Base):
         String(64), default="hiero-bot", server_default="hiero-bot"
     )
     target_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    target_login: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    target_login: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, index=True
+    )
     reason: Mapped[str] = mapped_column(Text)
     metadata_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
-    __table_args__ = (
-        Index("ix_audit_owner_repo", "owner", "repo"),
-    )
+    __table_args__ = (Index("ix_audit_owner_repo", "owner", "repo"),)
 
 
 class PRHealthScore(Base):
@@ -142,7 +142,9 @@ class ContributorSnapshot(Base):
     __tablename__ = "contributor_snapshots"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    recorded_at: Mapped[datetime] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
+    recorded_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=lambda: datetime.now(UTC)
+    )
     owner: Mapped[str] = mapped_column(String(128), index=True)
     repo: Mapped[str] = mapped_column(String(128), index=True)
     login: Mapped[str] = mapped_column(String(128), index=True)
@@ -165,16 +167,18 @@ class StaleActionLog(Base):
     __tablename__ = "stale_action_logs"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    occurred_at: Mapped[datetime] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
+    occurred_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=lambda: datetime.now(UTC)
+    )
     owner: Mapped[str] = mapped_column(String(128))
     repo: Mapped[str] = mapped_column(String(128))
     issue_number: Mapped[int] = mapped_column(Integer)
-    action: Mapped[str] = mapped_column(String(32))   # marked_stale | closed | unassigned
+    action: Mapped[str] = mapped_column(
+        String(32)
+    )  # marked_stale | closed | unassigned
     days_inactive: Mapped[int] = mapped_column(Integer)
 
-    __table_args__ = (
-        Index("ix_stale_owner_repo", "owner", "repo"),
-    )
+    __table_args__ = (Index("ix_stale_owner_repo", "owner", "repo"),)
 
 
 class LifecycleAction(Base):
@@ -205,7 +209,9 @@ class LifecycleAction(Base):
     )
     # Current owner and lease; taken over only once released or expired.
     claimed_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    lease_expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        UTCDateTime, nullable=True
+    )
     # Set when the change is confirmed; until then the row is only an intent.
     applied_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     notice_delivered_at: Mapped[datetime | None] = mapped_column(
@@ -272,7 +278,9 @@ class ReviewerRecommendation(Base):
     __tablename__ = "reviewer_recommendations"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=lambda: datetime.now(UTC)
+    )
     owner: Mapped[str] = mapped_column(String(128))
     repo: Mapped[str] = mapped_column(String(128))
     pr_number: Mapped[int] = mapped_column(Integer)
@@ -312,8 +320,12 @@ class Account(Base):
     __tablename__ = "accounts"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    github_installation_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True)
-    github_account_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
+    github_installation_id: Mapped[int] = mapped_column(
+        BigInteger, unique=True, index=True
+    )
+    github_account_id: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True, index=True
+    )
     org_login: Mapped[str] = mapped_column(String(128), index=True)
     account_type: Mapped[str] = mapped_column(
         String(32),
@@ -323,8 +335,12 @@ class Account(Base):
     plan_tier: Mapped[str] = mapped_column(
         String(32), default="free", server_default="free"
     )
-    stripe_customer_id: Mapped[str | None] = mapped_column(String(255), nullable=True, unique=True, index=True)
-    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
+    stripe_customer_id: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, unique=True, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=lambda: datetime.now(UTC)
+    )
     installed_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=lambda: datetime.now(UTC)
     )
@@ -339,7 +355,9 @@ class User(Base):
     github_login: Mapped[str] = mapped_column(String(128), index=True)
     github_email: Mapped[str | None] = mapped_column(String(256), nullable=True)
     avatar_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=lambda: datetime.now(UTC)
+    )
     last_login_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
 
 
@@ -347,32 +365,48 @@ class UserOAuthToken(Base):
     __tablename__ = "user_oauth_tokens"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True
+    )
     encrypted_access_token: Mapped[str] = mapped_column(Text)
     scope: Mapped[str] = mapped_column(String(256), default="read:org")
-    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
-    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=lambda: datetime.now(UTC)
+    )
 
 
 class Session(Base):
     __tablename__ = "sessions"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
-    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=lambda: datetime.now(UTC)
+    )
 
 
 class AccountUser(Base):
     __tablename__ = "account_users"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    account_id: Mapped[int] = mapped_column(Integer, ForeignKey("accounts.id", ondelete="CASCADE"), index=True)
-    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    account_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("accounts.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
     authorized: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default=true()
     )
-    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=lambda: datetime.now(UTC)
+    )
 
     __table_args__ = (
         UniqueConstraint("account_id", "user_id", name="uq_account_user"),
@@ -383,9 +417,13 @@ class AccountRepo(Base):
     __tablename__ = "account_repos"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    account_id: Mapped[int] = mapped_column(Integer, ForeignKey("accounts.id", ondelete="CASCADE"), index=True)
+    account_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("accounts.id", ondelete="CASCADE"), index=True
+    )
     repo_name: Mapped[str] = mapped_column(String(128), index=True)
-    contribution_backfill_page: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    contribution_backfill_page: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1"
+    )
     activity_backfill_page: Mapped[int] = mapped_column(
         Integer, default=1, server_default="1"
     )
@@ -398,9 +436,7 @@ class AccountRepo(Base):
     activity_reconcile_since: Mapped[datetime | None] = mapped_column(
         UTCDateTime, nullable=True
     )
-    activity_reconcile_branch: Mapped[str | None] = mapped_column(
-        Text, nullable=True
-    )
+    activity_reconcile_branch: Mapped[str | None] = mapped_column(Text, nullable=True)
     activity_reconcile_branch_cursor: Mapped[str | None] = mapped_column(
         Text, nullable=True
     )
@@ -410,8 +446,12 @@ class AccountRepo(Base):
     activity_reconcile_branch_index: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0"
     )
-    milestone_baseline_at: Mapped[datetime | None] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
-    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
+    milestone_baseline_at: Mapped[datetime | None] = mapped_column(
+        UTCDateTime, default=lambda: datetime.now(UTC)
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=lambda: datetime.now(UTC)
+    )
 
     __table_args__ = (
         UniqueConstraint("account_id", "repo_name", name="uq_account_repo"),
@@ -427,7 +467,10 @@ class CountedMerge(Base):
     author_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     merged_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     webhook_seen: Mapped[bool] = mapped_column(
-        Boolean, default=False, server_default=false(), nullable=False,
+        Boolean,
+        default=False,
+        server_default=false(),
+        nullable=False,
     )
 
     __table_args__ = (Index("ix_counted_merge_author", "owner", "repo", "author_id"),)
@@ -441,10 +484,15 @@ class CountedReview(Base):
     pr_number: Mapped[int] = mapped_column(Integer, primary_key=True)
     reviewer_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     webhook_seen: Mapped[bool] = mapped_column(
-        Boolean, default=False, server_default=false(), nullable=False,
+        Boolean,
+        default=False,
+        server_default=false(),
+        nullable=False,
     )
 
-    __table_args__ = (Index("ix_counted_review_reviewer", "owner", "repo", "reviewer_id"),)
+    __table_args__ = (
+        Index("ix_counted_review_reviewer", "owner", "repo", "reviewer_id"),
+    )
 
 
 class ContributorActivityDay(Base):
@@ -454,6 +502,27 @@ class ContributorActivityDay(Base):
     repo: Mapped[str] = mapped_column(String(128), primary_key=True)
     user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     activity_date: Mapped[date] = mapped_column(Date, primary_key=True)
+
+
+class ContributorProgression(Base):
+    """Persist eligibility progression state for each repository contributor."""
+
+    __tablename__ = "contributor_progressions"
+
+    owner: Mapped[str] = mapped_column(String(128), primary_key=True)
+    repo: Mapped[str] = mapped_column(String(128), primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+
+    highest_announced_role: Mapped[str | None] = mapped_column(
+        String(32),
+        nullable=True,
+    )
+    max_active_days_threshold: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default=text("0"),
+        nullable=False,
+    )
 
 
 class PendingMilestoneNotice(Base):

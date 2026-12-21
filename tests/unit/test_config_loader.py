@@ -330,9 +330,7 @@ async def test_concurrent_loads_share_one_github_request():
     client.get_file_content = AsyncMock(side_effect=fetch)
     loader = ConfigLoader(client)
 
-    pending = asyncio.gather(
-        *[loader.load("hiero", "sdk-js", 42) for _ in range(10)]
-    )
+    pending = asyncio.gather(*[loader.load("hiero", "sdk-js", 42) for _ in range(10)])
     await started.wait()
     await asyncio.sleep(0)
     release.set()
@@ -352,6 +350,7 @@ async def test_concurrent_loads_share_one_github_request():
 async def test_concurrent_missing_configs_share_one_request():
     started = asyncio.Event()
     release = asyncio.Event()
+
     async def fetch(*args):
         return await _hold_fetch(started, release, None)
 
@@ -359,9 +358,7 @@ async def test_concurrent_missing_configs_share_one_request():
     client.get_file_content = AsyncMock(side_effect=fetch)
     loader = ConfigLoader(client)
 
-    pending = asyncio.gather(
-        *[loader.load("hiero", "sdk-js", 42) for _ in range(10)]
-    )
+    pending = asyncio.gather(*[loader.load("hiero", "sdk-js", 42) for _ in range(10)])
     await started.wait()
     await asyncio.sleep(0)
     release.set()
@@ -662,7 +659,6 @@ async def test_concurrent_invalid_configs_share_one_request_and_retry():
     assert client.get_file_content.await_count == 2
 
 
-
 @pytest.mark.asyncio
 async def test_invalidate_during_invalid_fetch_does_not_cache_stale_failure():
     releases = [asyncio.Event(), asyncio.Event()]
@@ -772,11 +768,14 @@ async def test_unknown_keys_are_reported_but_do_not_invalidate_the_config(monkey
 
 
 @pytest.mark.asyncio
-async def test_legacy_pr_health_config_loads_and_reports_only_unknown_fields(monkeypatch):
+async def test_legacy_pr_health_config_loads_and_reports_only_unknown_fields(
+    monkeypatch,
+):
     log = Mock()
     monkeypatch.setattr(loader_module, "log", log)
 
-    loader, _ = make_loader(encode("""
+    loader, _ = make_loader(
+        encode("""
 repo: hiero/sdk-js
 workflows:
   pr_health:
@@ -786,7 +785,8 @@ workflows:
     comment_threshold: 41
     label_healthy_above: 82
     comment_thresold: 40
-"""))
+""")
+    )
     config = await loader.load("hiero", "sdk-js", 1)
 
     assert config is not None
@@ -817,15 +817,21 @@ workflows:
       min_merged_prs: 3
       min_reviews_given: 2
       min_months_active: 1
+    requirements_for_committer:
+      min_merged_prs: 15
+      min_reviews_given: 10
+      min_months_active: 6
 """
 
     loader, _ = make_loader(encode(legacy_yaml))
     config = await loader.load("hiero", "sdk-js", 1)
 
     assert config is not None
-    assert config.workflows.progression.requirements_for_triager.min_merged_prs == 3
+    assert config.workflows.progression.roles.triager.min_merged_prs == 3
+    assert config.workflows.progression.roles.admin.min_merged_prs == 15
 
     warned = " ".join(
         str(arg) for call in log.warning.call_args_list for arg in call.args
     )
     assert "requirements_for_junior_committer" not in warned
+    assert "requirements_for_committer" not in warned
