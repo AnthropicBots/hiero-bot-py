@@ -170,7 +170,7 @@ def test_unknown_key_and_missing_required_default_var_raise():
 
 def test_placeholder_contract_and_core_managed_markers():
     assert allowed_placeholders("pr_health") == frozenset(
-        {"score", "grade", "signals_table", "healthy"}
+        {"score", "grade", "signals_table", "healthy", "comment_threshold", "emoji"}
     )
     body = render(
         "pr_health",
@@ -362,3 +362,20 @@ def test_render_falls_back_when_output_exceeds_limit(hiero_caplog):
 
     assert rendered.startswith("🔔 @maintainers")
     assert "Invalid override template" in hiero_caplog.text
+
+
+@pytest.mark.parametrize(("key", "placeholders"), [
+    ("health_cleared", {"score", "comment_threshold", "healthy"}),
+    ("health_no_signals", set()),
+    ("quality_linked_issue_failed", set()),
+    ("quality_tests_failed", set()),
+    ("quality_dco_failed", set()),
+    ("quality_gpg_failed", set()),
+    ("quality_max_files_failed", {"changed_files", "max_files_changed"}),
+    ("quality_branch_failed", {"branch", "allowed_branch_pattern"}),
+    ("quality_changelog_failed", set()),
+])
+def test_workflow_template_contracts(key, placeholders):
+    assert allowed_placeholders(key) == placeholders
+    context = {name: "example" for name in placeholders}
+    assert render(key, overrides={key: "{{ unknown }}"}, **context) == render(key, **context)

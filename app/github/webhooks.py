@@ -21,6 +21,7 @@ from app.config.loader import ConfigInvalid, ConfigLoader
 from app.db.models import Account, AccountRepo
 from app.github.client import GitHubClient
 from app.github.replay_guard import is_replay, release_delivery
+from app.messaging.renderer import render
 from app.utils.logger import get_logger
 from app.utils.settings import settings
 from app.workflows.conflict_label import ConflictLabelWorkflow
@@ -165,9 +166,8 @@ async def _activity_tracking_since(
     return max(_utc_datetime(installed_at), _utc_datetime(repo_created_at))
 
 
-HELP_INTRO = "## 🤖 Hiero Bot Help"
 
-def build_help_message(ctx: dict, intro_template: str = HELP_INTRO) -> str:
+def build_help_message(ctx: dict, intro_template: str | None = None) -> str:
     """
     Dynamically generate the command list for /help:
     - Include only commands that are enabled in config.
@@ -203,13 +203,18 @@ def build_help_message(ctx: dict, intro_template: str = HELP_INTRO) -> str:
 
     rows = "\n".join(f"| `{cmd}` | {desc} |" for cmd, desc in commands)
 
-    return f"""{intro_template}
+    overrides = (
+        {"help_intro": intro_template} if intro_template is not None
+        else getattr(cfg, "messages", None)
+    )
+    intro = render("help_intro", overrides=overrides)
+    return f"""{intro}
 
 | Command | Description |
 |---------|-------------|
 {rows}
 
-_Powered by [hiero-maintainer-bot](https://github.com/AnthropicBots)_"""
+_Powered by [Maintainer Bot](https://github.com/AnthropicBots)_"""
 
 
 def _parse_label_names(raw: str) -> list[str]:
@@ -812,7 +817,9 @@ class WebhookRouter:
                     ctx["owner"],
                     ctx["repo"],
                     issue_number,
-                    f"✅ @{commenter} removed from this issue.",
+                    render(
+                        "unassign_confirmed", overrides=ctx["config"].messages, login=commenter,
+                    ),
                     ctx["installation_id"],
                 )
 
@@ -829,13 +836,7 @@ class WebhookRouter:
 
         elif command == "/help":
             if issue_number:
-                config = ctx.get("config")
-                intro_template = (
-                    config.messages.help_intro
-                    if config and hasattr(config, "messages")
-                    else HELP_INTRO
-                )
-                help_text = build_help_message(ctx, intro_template)
+                help_text = build_help_message(ctx)
                 await gh.post_comment(
                     ctx["owner"],
                     ctx["repo"],

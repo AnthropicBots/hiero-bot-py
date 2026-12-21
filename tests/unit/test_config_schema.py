@@ -547,6 +547,18 @@ def test_every_schema_field_has_a_runtime_reader():
 
         tree = ast.parse(path.read_text(encoding="utf-8"))
 
+        # The renderer looks up messages dynamically from literal template keys.
+        for call in ast.walk(tree):
+            if (
+                isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Name)
+                and call.func.id == "render"
+                and call.args
+                and isinstance(call.args[0], ast.Constant)
+                and any(kw.arg == "overrides" for kw in call.keywords)
+            ):
+                runtime_paths.add(f"messages.{call.args[0].value}")
+
         scopes = [
             node
             for node in ast.walk(tree)
@@ -772,38 +784,9 @@ def test_every_schema_field_has_a_runtime_reader():
     schema_only_fields = {
         "repo", "labels.size_s", "labels.size_m", "labels.size_l", "labels.size_xl",
         "labels.difficulty_beginner", "labels.difficulty_advanced",
-        # Reserved by #234 (`messages:` config block) until workflows migrate onto MessageRenderer.
-        "messages",
-        "messages.welcome",
-        "messages.assign_confirmed",
-        "messages.assign_denied",
-        "messages.unassigned",
-        "messages.quality_report",
-        "messages.reviewer_recommended",
-        "messages.pr_health",
-        "messages.issue_stale",
-        "messages.issue_closed_stale",
-        "messages.issue_unassigned_inactive",
-        "messages.issue_escalated",
+        # Generic alternatives without posting paths, and the separate milestone workflow.
+        "messages.assign_denied", "messages.unassigned", "messages.issue_closed_stale",
         "messages.milestone",
-        "messages.eligibility_notice",
-        "messages.progression_report",
-        "messages.help_intro",
-        "messages.assign_already_assigned",
-        "messages.assign_taken",
-        "messages.mentor_assigned",
-        "messages.eligibility_unavailable",
-        "messages.suggested_issues",
-        "messages.ai_review_failed",
-        "messages.ai_review_result",
-        "messages.reviewer_assignment_notice",
-        "messages.issue_closed_inactive",
-        "messages.unassign_confirmed",
-        "messages.assign_count_unavailable",
-        "messages.assign_limit_reached",
-        "messages.assign_account_too_new",
-        "messages.assign_insufficient_public_repos",
-        "messages.assign_cla_required",
     }
     source_trees = {}
 

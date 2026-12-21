@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config.schema import PRHealthConfig
 from app.db.models import PRHealthScore
 from app.github.client import GitHubClient
+from app.messaging.renderer import render
 from app.utils import audit
 from app.utils.comments import find_bot_comment
 from app.utils.logger import get_logger
@@ -163,7 +164,8 @@ class PRHealthWorkflow:
 
         comments = await self._gh.list_issue_comments(owner, repo, pr_number, inst)
         comment = find_bot_comment(comments, marker=HEALTH_MARKER)
-        body = f"{HEALTH_MARKER}\n## PR Health Score: N/A\n\nNo health signals apply to this PR."
+        visible = render("health_no_signals", overrides=ctx["config"].messages)
+        body = f"{HEALTH_MARKER}\n{visible}"
         if comment and comment.get("body") != body:
             try:
                 await self._gh.update_comment(owner, repo, comment["id"], body, inst)
@@ -185,21 +187,21 @@ class PRHealthWorkflow:
         comments = await self._gh.list_issue_comments(owner, repo, pr_number, inst)
         existing = find_bot_comment(comments, marker=HEALTH_MARKER)
 
+        messages = ctx["config"].messages
+        healthy = score >= cfg.healthy_at_or_above
         if due:
-            body = f"{HEALTH_MARKER}\n" + self._build_health_comment(
-                score, signals, cfg.comment_below
+            visible = self._build_health_comment(
+                score, signals, cfg.comment_below, healthy, messages
             )
         elif existing:
-            # The PR reached the comment threshold: replace the stale warning.
-            body = (
-                f"{HEALTH_MARKER}\n## 💚 PR Health Score: {score:.0f}/100\n\n"
-                f"This PR has reached or exceeded the "
-                f"**{cfg.comment_below}/100** comment threshold. "
-                "Thanks for the improvements!"
+            visible = render(
+                "health_cleared", overrides=messages, score=round(score),
+                comment_threshold=cfg.comment_below, healthy=healthy,
             )
         else:
             return
 
+        body = f"{HEALTH_MARKER}\n{visible}"
         if existing:
             if existing.get("body") == body:
                 return
@@ -301,6 +303,7 @@ class PRHealthWorkflow:
     @staticmethod
     def _build_health_comment(
         score: float, signals: dict[str, bool | None], comment_threshold: int,
+        healthy: bool, overrides,
     ) -> str:
         emoji = "🔴" if score < 50 else "🟡"
         rows = []
@@ -311,16 +314,12 @@ class PRHealthWorkflow:
                 status = "✅" if value else "❌"
             rows.append(f"| {status} | {SIGNAL_LABELS[name]} |")
 
-        table = "\n".join(rows)
-        return f"""## {emoji} PR Health Score: {score:.0f}/100
-
-This PR's health score is below the **{comment_threshold}/100** comment threshold.
-
-| Status | Signal |
-|--------|--------|
-{table}
-
-Improving these signals will help reviewers engage faster and raise your score. 💪"""
+        table = "| Status | Signal |\n|--------|--------|\n" + "\n".join(rows)
+        return render(
+            "pr_health", overrides=overrides, score=round(score), emoji=emoji,
+            grade="healthy" if healthy else "needs_work", healthy=healthy,
+            comment_threshold=comment_threshold, signals_table=table,
+        )
 
     # ── Dashboard query ────────────────────────────────────────
 

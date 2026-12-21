@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config.schema import IssueManagementConfig
 from app.db.models import LifecycleAction, PendingIssueCloseNotice, StaleActionLog
 from app.github.client import MAX_PAGES, GitHubClient
+from app.messaging.renderer import append_marker, render
 from app.utils import audit
 from app.utils.logger import get_logger
 from app.utils.settings import settings
@@ -25,6 +26,7 @@ log = get_logger("workflow.issuemanagement")
 # actions, so without it the inactivity countdown would restart after each one.
 # The marker must be the very end of the comment: user text echoed into a comment
 # (an issue title) can never end it.
+_ESCALATION_MARKER = "<!-- hiero-bot:escalation -->"
 _MARKER_RE = re.compile(
     r"<!--\s*hiero-bot:lifecycle:(?P<action>stale|unassigned|closed)\s+"
     r"last_activity=(?P<last_activity>\S+?)\s*-->\s*\Z"
@@ -488,6 +490,11 @@ class IssueManagementWorkflow:
 
         body = comment.get("body") or ""
 
+        # Escalation templates may put an issue title containing a legacy
+        # lifecycle phrase on the first line.
+        if body.rstrip().endswith(_ESCALATION_MARKER):
+            return None, None
+
         match = _MARKER_RE.search(body)
         if match:
             try:
@@ -654,12 +661,16 @@ class IssueManagementWorkflow:
 
         owner, repo, inst = ctx["owner"], ctx["repo"], ctx["installation_id"]
         mention = f"@{owner}/{rule.notify_team}"
-        title = issue.get("title", "")
+        # Overrides can place the contributor-controlled title at the end,
+        # where an embedded HTML comment could be read as a lifecycle marker.
+        title = (issue.get("title") or "").replace("<!--", "&lt;!--")
 
+        body = render(
+            "issue_escalated", overrides=ctx["config"].messages,
+            team_mention=mention, issue_number=issue_number, label=label_name, title=title,
+        )
         await self._gh.post_comment(
-            owner, repo, issue_number,
-            f"🔔 {mention} — issue labeled `{label_name}` requires your attention.\n\n> **{title}**",
-            inst,
+            owner, repo, issue_number, append_marker(body, _ESCALATION_MARKER), inst,
         )
         await audit.record(
             ctx["db"], action="issue.labeled", owner=owner, repo=repo,
@@ -1065,18 +1076,11 @@ class IssueManagementWorkflow:
         await ctx["db"].commit()
 
     @staticmethod
-    def _notice_body(record: LifecycleAction) -> str:
+    def _notice_body(record: LifecycleAction, overrides=None) -> str:
         if record.action == "unassigned":
-            text = (
-                f"⏰ {record.detail} — auto-unassigned due to inactivity. "
-                f"Re-assign yourself with `/assign` if you're still working on this!"
-            )
+            text = render("issue_unassigned_inactive", overrides=overrides, assignees=record.detail)
         else:
-            text = (
-                f"⚠️ This issue has been marked **stale** due to inactivity.\n\n"
-                f"If it's still relevant please comment to keep it open. "
-                f"Remove the `{record.detail}` label to exempt it permanently."
-            )
+            text = render("issue_stale", overrides=overrides, stale_label=record.detail)
         return (
             text
             + f"\n\n{_notice_marker(record.id)}"
@@ -1113,7 +1117,7 @@ class IssueManagementWorkflow:
                     for comment in existing
                 ):
                     await self._post_lifecycle_comment(
-                        owner, repo, number, self._notice_body(record), inst
+                        owner, repo, number, self._notice_body(record, ctx["config"].messages), inst
                     )
                 delivered = True
             except Exception as exc:
@@ -1435,9 +1439,7 @@ class IssueManagementWorkflow:
                 repo,
                 number,
                 (
-                    "🔒 This issue has been **automatically closed** due to "
-                    "continued inactivity.\n\n"
-                    "Feel free to re-open if still relevant."
+                    render("issue_closed_inactive", overrides=ctx["config"].messages)
                     + f"\n\n{notice_marker}"
                     + _marker("closed", pending.last_activity)
                 ),

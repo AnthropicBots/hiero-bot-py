@@ -64,6 +64,17 @@ async def test_assigns_available_reviewer(mock_gh, ctx):
 
 
 @pytest.mark.asyncio
+async def test_custom_reviewer_notification_preserves_mentions(mock_gh, ctx):
+    cfg = ctx["config"].workflows.reviewer_assignment
+    cfg.enabled = True
+    cfg.notify_comment = "mention"
+    ctx["config"].messages.reviewer_assignment_notice = "Review requested from {{ reviewers }}"
+    mock_gh.get_file_content.return_value = reviewers_file([{"login": "bob", "available": True}])
+    await ReviewerAssignmentWorkflow(mock_gh).handle_pr_opened(ctx, make_payload())
+    assert mock_gh.post_comment.call_args.args[3] == "Review requested from @bob"
+
+
+@pytest.mark.asyncio
 async def test_skips_unavailable_reviewers(mock_gh, ctx):
     ctx["config"].workflows.reviewer_assignment.enabled = True
 

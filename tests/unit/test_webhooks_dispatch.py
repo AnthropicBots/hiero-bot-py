@@ -1711,6 +1711,9 @@ async def test_slash_help_uses_configured_intro(ctx):
     gh.post_comment.assert_awaited_once()
     help_body = gh.post_comment.call_args.args[3]
     assert help_body.startswith("## Custom repository help")
+    for command in ("/assign", "/unassign", "/check-eligibility", "/label <name>", "/help"):
+        assert command in help_body
+    assert "hiero" not in help_body.lower()
 
 
 @pytest.mark.asyncio

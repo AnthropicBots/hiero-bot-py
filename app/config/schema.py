@@ -335,7 +335,7 @@ class ReviewerAssignmentConfig(BaseModel):
 
 # Teams and Labels
 class BrandingConfig(BaseModel):
-    name: str = "Hiero"
+    name: str = "this project"
 
 
 class LabelsConfig(BaseModel):
@@ -370,6 +370,33 @@ class MessagesConfig(BaseModel):
     assign_denied: str = Field(default_factory=lambda: default_template("assign_denied"))
     unassigned: str = Field(default_factory=lambda: default_template("unassigned"))
     quality_report: str = Field(default_factory=lambda: default_template("quality_report"))
+    quality_linked_issue_failed: str = Field(
+        default_factory=lambda: default_template("quality_linked_issue_failed")
+    )
+    quality_tests_failed: str = Field(
+        default_factory=lambda: default_template("quality_tests_failed")
+    )
+    quality_dco_failed: str = Field(
+        default_factory=lambda: default_template("quality_dco_failed")
+    )
+    quality_gpg_failed: str = Field(
+        default_factory=lambda: default_template("quality_gpg_failed")
+    )
+    quality_max_files_failed: str = Field(
+        default_factory=lambda: default_template("quality_max_files_failed")
+    )
+    quality_branch_failed: str = Field(
+        default_factory=lambda: default_template("quality_branch_failed")
+    )
+    quality_changelog_failed: str = Field(
+        default_factory=lambda: default_template("quality_changelog_failed")
+    )
+    health_cleared: str = Field(
+        default_factory=lambda: default_template("health_cleared")
+    )
+    health_no_signals: str = Field(
+        default_factory=lambda: default_template("health_no_signals")
+    )
     reviewer_recommended: str = Field(
         default_factory=lambda: default_template("reviewer_recommended")
     )

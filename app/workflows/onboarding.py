@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 
 from app.db.models import AuditLog
 from app.github.client import GitHubClient
+from app.messaging.renderer import render, truncate_text
 from app.utils import audit
 from app.utils.logger import get_logger
 
@@ -168,17 +169,6 @@ class OnboardingWorkflow:
         owner, repo, inst = ctx["owner"], ctx["repo"], ctx["installation_id"]
         db = ctx["db"]
 
-        # Retry-safety: a GitHub redelivery of this *same* issue-opened
-        # event can arrive after an earlier attempt already posted the
-        # welcome comment and committed its audit record, but then failed
-        # before mentor assignment completed (the delivery claim is
-        # released on any dispatch-handler failure — see _dispatch() in
-        # app.github.webhooks — which makes such a redelivery possible).
-        # Scoping this check to the exact issue_number, not just the
-        # login, is what distinguishes "this exact event already partially
-        # ran" from "this login was welcomed on some earlier, unrelated
-        # issue" (the latter is _already_welcomed()'s job, used below for
-        # first-time detection, and must not short-circuit this check).
         retrying_completed_welcome = await self._welcome_recorded_for_issue(
             ctx, login, issue_number
         )
@@ -195,7 +185,12 @@ class OnboardingWorkflow:
                     )
                     return
 
-            msg = self._build_welcome(login, cfg, ctx["config"].branding.name)
+            msg = self._build_welcome(
+                login,
+                cfg,
+                ctx["config"].branding.name,
+                ctx["config"].messages,
+            )
             await self._gh.post_comment(owner, repo, issue_number, msg, inst)
 
             await audit.record(
@@ -243,9 +238,14 @@ class OnboardingWorkflow:
 
             if assignees:
                 if login in assignees:
-                    msg = f"@{login} You're already assigned! 🎉"
+                    msg = render(
+                        "assign_already_assigned", overrides=ctx["config"].messages, login=login,
+                    )
                 else:
-                    msg = f"@{login} This issue is already assigned to @{assignees[0]}. Try another one!"
+                    msg = render(
+                        "assign_taken", overrides=ctx["config"].messages,
+                        login=login, assignee=assignees[0],
+                    )
                 await self._gh.post_comment(owner, repo, issue_number, msg, inst)
                 return
 
@@ -277,7 +277,10 @@ class OnboardingWorkflow:
                 owner,
                 repo,
                 issue_number,
-                f"✅ @{login} has been assigned! Good luck — ask questions any time.",
+                render(
+                    "assign_confirmed", overrides=ctx["config"].messages,
+                    login=login, issue_number=issue_number,
+                ),
                 inst,
             )
             await audit.record(
@@ -422,6 +425,7 @@ class OnboardingWorkflow:
 
     async def _check_eligibility(self, ctx: dict, login: str) -> tuple[bool, str]:
         cfg = ctx["config"].workflows.onboarding
+        messages = ctx["config"].messages
         if cfg.max_concurrent_assignments is not None:
             owner = ctx["owner"]
             repo = ctx["repo"]
@@ -442,22 +446,11 @@ class OnboardingWorkflow:
                     repo,
                     exc,
                 )
-                return (
-                    False,
-                    (
-                        f"⚠️ @{login} We couldn't verify your current issue "
-                        "assignments. Please try again later."
-                    ),
-                )
+                return False, render("assign_count_unavailable", overrides=messages, login=login)
 
             if current >= cfg.max_concurrent_assignments:
-                return (
-                    False,
-                    (
-                        f"⚠️ @{login} You already have {current} open issue(s) "
-                        f"assigned in this repository. Please finish one before "
-                        "taking another issue."
-                    ),
+                return False, render(
+                    "assign_limit_reached", overrides=messages, login=login, current=current,
                 )
 
         # Account-quality checks fail open: a GitHub hiccup should not stop a
@@ -468,22 +461,21 @@ class OnboardingWorkflow:
             age_days = (datetime.now(UTC) - created).days
 
             if age_days < cfg.minimum_account_age_days:
-                return False, (
-                    f"⚠️ @{login} Your account must be at least "
-                    f"**{cfg.minimum_account_age_days} days old** to self-assign "
-                    f"(current: {age_days} days)."
+                return False, render(
+                    "assign_account_too_new", overrides=messages, login=login,
+                    minimum_age_days=cfg.minimum_account_age_days, age_days=age_days,
                 )
             if (user.get("public_repos") or 0) < cfg.minimum_public_contributions:
-                return False, (
-                    f"⚠️ @{login} Your account needs at least "
-                    f"**{cfg.minimum_public_contributions} public repos** to qualify."
+                return False, render(
+                    "assign_insufficient_public_repos", overrides=messages, login=login,
+                    minimum_public_repos=cfg.minimum_public_contributions,
                 )
         except Exception as exc:
             log.warning("Account checks skipped for @%s: %s", login, exc)
 
         # The CLA gate fails closed — "required" has to mean required.
         if cfg.require_signed_cla and not await self._has_signed_cla(ctx, login):
-            return False, self._cla_notice(login, cfg)
+            return False, self._cla_notice(login, cfg, messages)
 
         return True, ""
 
@@ -538,15 +530,10 @@ class OnboardingWorkflow:
         return logins
 
     @staticmethod
-    def _cla_notice(login: str, cfg) -> str:
-        link = (
-            f"\n\nSign it here: {cfg.cla_document_url}" if cfg.cla_document_url else ""
-        )
-        return (
-            f"⚠️ @{login} This repository requires a signed Contributor License "
-            f"Agreement before you can be assigned an issue.{link}\n\n"
-            f"Once your signature appears in `{cfg.cla_signatures_file}`, comment "
-            f"`/assign` again."
+    def _cla_notice(login: str, cfg, overrides=None) -> str:
+        return render(
+            "assign_cla_required", overrides=overrides, login=login,
+            cla_document_url=cfg.cla_document_url, cla_signatures_file=cfg.cla_signatures_file,
         )
 
     # ── Mentors ───────────────────────────────────────────────
@@ -590,7 +577,10 @@ class OnboardingWorkflow:
                 ctx["owner"],
                 ctx["repo"],
                 issue_number,
-                f"👋 @{mentor} has been assigned as mentor to support @{contributor}.",
+                render(
+                    "mentor_assigned", overrides=ctx["config"].messages,
+                    mentor=mentor, contributor=contributor,
+                ),
                 inst,
             )
             await audit.record(
@@ -638,22 +628,11 @@ class OnboardingWorkflow:
         return min(logins, key=lambda login: (counts.get(login.lower(), 0), login.lower()))
 
     @staticmethod
-    def _build_welcome(login: str, cfg, brand_name: str = "Hiero") -> str:
-        checklist = ""
-        if cfg.onboarding_checklist:
-            items = "\n".join(f"- [ ] {item}" for item in cfg.onboarding_checklist)
-            checklist = f"\n\n**Getting Started Checklist:**\n{items}"
-
-        custom = f"\n\n{cfg.welcome_message}" if cfg.welcome_message else ""
-
-        return f"""## 👋 Welcome to {brand_name}, @{login}!
-
-Thanks for your first contribution — we're thrilled to have you here.{custom}{checklist}
-
-**Quick tips:**
-- 📖 Read [CONTRIBUTING.md](CONTRIBUTING.md) before you start
-- 💬 Use `/assign` on any open issue to pick it up
-- ❓ Use `/help` to see all available bot commands
-- 🙋 Ask questions freely — no question is too basic!
-
-We look forward to working with you! 🚀"""
+    def _build_welcome(login: str, cfg, brand_name: str = "this project", overrides=None) -> str:
+        checklist = "\n".join(f"- [ ] {item}" for item in cfg.onboarding_checklist)
+        welcome = cfg.welcome_message
+        return render(
+            "welcome", overrides=overrides, login=login, project_name=truncate_text(brand_name),
+            welcome_message=truncate_text(welcome) if welcome is not None else None,
+            checklist=truncate_text(checklist),
+        )
