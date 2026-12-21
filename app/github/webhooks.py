@@ -7,11 +7,11 @@ import difflib
 import hashlib
 import hmac
 import time  # #5
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from fastapi import HTTPException, Request
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,6 +28,7 @@ from app.workflows.counters import (
     contributor_id,
     lock_contribution_repository,
     merge_rank,
+    record_activity_day,
     record_contribution_event,
     review_count,
 )
@@ -49,6 +50,120 @@ from app.workflows.pullrequest import PullRequestWorkflow
 from app.workflows.reviewerassignment import ReviewerAssignmentWorkflow
 
 log = get_logger("github.webhooks")
+ACTIVITY_EVENTS = frozenset({
+    "issues",
+    "issue_comment",
+    "pull_request",
+    "pull_request_review",
+    "pull_request_review_comment",
+    "push",
+    "commit_comment",
+})
+
+
+def _activity_timestamp(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _activity_entries(
+    event: str, payload: dict[str, Any]
+) -> list[tuple[dict, str | None]]:
+    action = payload.get("action")
+    if (event == "issues" and action == "deleted") or (
+        event in {
+            "issue_comment",
+            "pull_request_review_comment",
+            "commit_comment",
+        }
+        and action == "deleted"
+    ) or (event == "pull_request_review" and action == "dismissed"):
+        return []
+
+    if event == "push":
+        return [
+            (commit.get("author") or {}, commit.get("timestamp"))
+            for commit in payload.get("commits") or []
+        ]
+
+    sender = payload.get("sender") or {}
+    if event == "issues":
+        return [(sender, (payload.get("issue") or {}).get("updated_at"))]
+    if event == "pull_request":
+        pull_request = payload.get("pull_request") or {}
+        timestamp = (
+            pull_request.get("merged_at")
+            if payload.get("action") == "closed"
+            and pull_request.get("merged") is True
+            else pull_request.get("updated_at") or pull_request.get("created_at")
+        )
+        return [(sender, timestamp)]
+
+    object_key = {
+        "issue_comment": "comment",
+        "pull_request_review_comment": "comment",
+        "commit_comment": "comment",
+        "pull_request_review": "review",
+    }.get(event)
+    if object_key:
+        activity = payload.get(object_key) or {}
+        if event == "pull_request_review" and payload.get("action") == "submitted":
+            timestamp = activity.get("submitted_at") or activity.get("created_at")
+        elif payload.get("action") == "edited":
+            # Deliberately no `or activity.get("created_at")` fallback here:
+            # created_at describes when the comment/review was originally
+            # posted, not when this edit happened, and crediting the editor
+            # on the original creation day (possibly a prior UTC day, or
+            # before this repo's tracking window even started) would be
+            # wrong, not just imprecise. GitHub populates updated_at on
+            # every comment/review object even when it has never been
+            # edited (equal to created_at at creation time), so a missing
+            # updated_at here means an unexpected/incomplete payload. The
+            # caller already treats a None timestamp as "skip this entry"
+            # (see the `occurred_at is None` check in handle()), so
+            # rejecting rather than guessing is the safe default.
+            timestamp = activity.get("updated_at")
+        else:
+            timestamp = activity.get("created_at") or activity.get("updated_at")
+        return [(sender or activity.get("user") or {}, timestamp)]
+    return []
+
+
+def _utc_datetime(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+async def _activity_tracking_since(
+    db: AsyncSession,
+    installation_id: int,
+    owner: str,
+    repo: str,
+) -> datetime | None:
+    tracking = (
+        await db.execute(
+            select(Account.installed_at, AccountRepo.created_at)
+            .join(AccountRepo, AccountRepo.account_id == Account.id)
+            .where(
+                Account.github_installation_id == installation_id,
+                func.lower(Account.org_login) == owner.lower(),
+                func.lower(AccountRepo.repo_name) == repo.lower(),
+            )
+        )
+    ).first()
+    if tracking is None:
+        return None
+    installed_at, repo_created_at = tracking
+    return max(_utc_datetime(installed_at), _utc_datetime(repo_created_at))
+
 
 HELP_INTRO = "## 🤖 Hiero Bot Help"
 
@@ -139,11 +254,13 @@ class WebhookRouter:
 
         # #5 — skew check, defense-in-depth alongside signature and replay checks
         date_header = request.headers.get("Date")
+        delivery_sent_at: datetime | None = None
         if date_header:
             try:
                 from email.utils import parsedate_to_datetime
 
-                sent_at = parsedate_to_datetime(date_header).timestamp()
+                parsed_date = parsedate_to_datetime(date_header)
+                sent_at = parsed_date.timestamp()
                 skew = abs(time.time() - sent_at)
                 if skew > settings.webhook_max_skew_seconds:
                     log.warning(
@@ -154,6 +271,7 @@ class WebhookRouter:
                     raise HTTPException(
                         status_code=401, detail="Delivery timestamp out of range"
                     )
+                delivery_sent_at = _activity_timestamp(parsed_date.isoformat())
             except (TypeError, ValueError):
                 pass  # unparseable Date header — skip, don't fail the request
 
@@ -169,7 +287,9 @@ class WebhookRouter:
             return await self._handle_installation(payload, db)
         elif event == "installation_repositories":
             try:
-                return await self._handle_installation_repositories(payload, db)
+                return await self._handle_installation_repositories(
+                    payload, db, delivery_sent_at
+                )
             except HTTPException as exc:
                 if exc.status_code == 409:
                     try:
@@ -180,6 +300,27 @@ class WebhookRouter:
                             delivery_id,
                         )
                 raise
+            except Exception:
+                # HTTPException (validation failures: malformed payload,
+                # bad installation ID, etc.) is handled above and is NOT
+                # released here — retrying the same malformed delivery
+                # would just fail the same way. Anything else reaching
+                # this point is a transient failure (a DB/connection error
+                # inside the account/repo transaction, say): the
+                # transaction itself has already rolled back, but the
+                # delivery claim that is_replay() committed before this
+                # handler ran is still marked processed. Release it too,
+                # matching the activity-day and pull_request(_review)
+                # handlers below, so GitHub's retry of this delivery is
+                # not mistaken for a duplicate.
+                try:
+                    await release_delivery(db, delivery_id)
+                except Exception:
+                    log.exception(
+                        "Failed to release webhook delivery %s after retryable error",
+                        delivery_id,
+                    )
+                raise
 
         repo_data = payload.get("repository")
         installation_data = payload.get("installation")
@@ -189,6 +330,88 @@ class WebhookRouter:
         owner = repo_data["owner"]["login"]
         repo = repo_data["name"]
         installation_id = installation_data["id"]
+
+        if event in ACTIVITY_EVENTS:
+            try:
+                activity_since = await _activity_tracking_since(
+                    db, installation_id, owner, repo
+                )
+                activity_days: dict[tuple[int, date], datetime] = {}
+                user_cache: dict[str, dict] = {}
+                for activity_actor, timestamp in _activity_entries(event, payload):
+                    occurred_at = _activity_timestamp(timestamp)
+                    if (
+                        occurred_at is None
+                        or activity_since is None
+                        or occurred_at < activity_since
+                    ):
+                        continue
+
+                    # Attribution policy note (see the matching note on the
+                    # "commits" branch of
+                    # app.workflows.contribution_backfill._reconcile_repo_activity,
+                    # which recovers push activity when a webhook delivery
+                    # was missed): both paths share the same underlying
+                    # rule — credit a commit only to a GitHub-linked
+                    # identity, never to a different human (e.g. whoever
+                    # pushed/merged/rebased it) merely to fill an
+                    # attribution gap — but they are NOT equivalent in what
+                    # they can recover, and this is an intentional,
+                    # documented recovery limitation rather than parity
+                    # between the two paths:
+                    #
+                    # This (push webhook) path additionally resolves a
+                    # best-effort `username`/`login` guess that GitHub
+                    # includes on the push payload's commit.author even
+                    # when it has not resolved a full linked account, by
+                    # looking that username up via the API. The
+                    # commits-list API used for branch-commit reconciliation
+                    # does not expose any such username candidate per
+                    # commit — only a pre-resolved (possibly null)
+                    # top-level author/committer account object — so there
+                    # is nothing for that path to look up.
+                    #
+                    # Consequence: a commit whose push webhook is delivered
+                    # can be credited here via the username lookup, while
+                    # the *same* commit, if that webhook is missed and it
+                    # is instead recovered later by reconciliation, may go
+                    # uncredited because reconciliation has no username to
+                    # resolve. This is a best-effort recovery gap, not a
+                    # wrong-attribution bug: reconciliation never guesses a
+                    # different identity, it simply has strictly less
+                    # information available to it than a live webhook
+                    # delivery did.
+                    actor_id = contributor_id(activity_actor)
+                    if actor_id is None and event == "push":
+                        login = activity_actor.get("username") or activity_actor.get(
+                            "login"
+                        )
+                        if isinstance(login, str) and login:
+                            if login not in user_cache:
+                                user_cache[login] = await self._gh.get_user(
+                                    login, installation_id
+                                )
+                            actor_id = contributor_id(user_cache[login])
+
+                    if actor_id is not None:
+                        activity_days[(actor_id, occurred_at.date())] = occurred_at
+
+                for (actor_id, _), occurred_at in activity_days.items():
+                    await record_activity_day(
+                        db, owner, repo, actor_id, occurred_at
+                    )
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                if delivery_id:
+                    try:
+                        await release_delivery(db, delivery_id)
+                    except Exception:
+                        log.exception(
+                            "Failed to release webhook delivery %s after activity error",
+                            delivery_id,
+                        )
+                raise
 
         new_contribution = False
         backfill_page = None
@@ -204,7 +427,15 @@ class WebhookRouter:
                 user_id = contributor_id(actor)
                 if user_id is not None:
                     backfill_page = await lock_contribution_repository(db, installation_id, repo)
-                new_contribution = await record_contribution_event(db, owner, repo, event, payload)
+                new_contribution = await record_contribution_event(
+                    db,
+                    owner,
+                    repo,
+                    event,
+                    payload,
+                    activity_since=activity_since,
+                    record_activity=activity_since is not None,
+                )
                 login = actor.get("login")
                 if new_contribution and backfill_page is not None and user_id is not None and login:
                     kind = "review" if event == "pull_request_review" else "merge"
@@ -256,17 +487,44 @@ class WebhookRouter:
             # Avoid repeating an ERROR for every webhook delivery that
             # encounters the cached invalid configuration.
             return {"ok": True, "skipped": "invalid config"}
+        except Exception:
+            # Unlike ConfigInvalid (a permanent, already-logged condition),
+            # anything else here — a transient I/O error loading config,
+            # say — deserves a chance to succeed on retry. The activity-day
+            # block above may already have committed and released its own
+            # concerns; this release is for the *rest* of this event's
+            # processing, which has not run yet.
+            if delivery_id:
+                try:
+                    await release_delivery(db, delivery_id)
+                except Exception:
+                    log.exception(
+                        "Failed to release webhook delivery %s after config load error",
+                        delivery_id,
+                    )
+            raise
 
         if config is None:
             log.debug("No config for %s/%s — skipping", owner, repo)
             return {"ok": True, "skipped": "no config"}
 
         # Look up the Account so downstream handlers can check plan_tier.
-        account = await db.scalar(
-            select(Account).where(
-                Account.github_installation_id == installation_id
+        try:
+            account = await db.scalar(
+                select(Account).where(
+                    Account.github_installation_id == installation_id
+                )
             )
-        )
+        except Exception:
+            if delivery_id:
+                try:
+                    await release_delivery(db, delivery_id)
+                except Exception:
+                    log.exception(
+                        "Failed to release webhook delivery %s after account lookup error",
+                        delivery_id,
+                    )
+            raise
 
         ctx = {
             "owner": owner,
@@ -276,6 +534,7 @@ class WebhookRouter:
             "db": db,
             "account": account,
             "new_contribution": new_contribution,
+            "delivery_id": delivery_id,
         }
 
         await self._dispatch(event, payload, ctx)
@@ -315,6 +574,40 @@ class WebhookRouter:
                 owner,
                 repo,
             )
+            # This intentionally still returns normally (see the comment
+            # on handle()'s _dispatch() call): a bug in one workflow must
+            # not turn into a 500 that GitHub retries forever, since a
+            # deterministic bug would fail identically on every retry and
+            # repeated 5xx responses risk GitHub disabling the webhook.
+            # However, the delivery claim committed by is_replay() before
+            # this handler ran would otherwise stay marked processed
+            # forever even though the actual workflow (onboarding, issue
+            # label handling, slash commands, push-based conflict
+            # labeling, CI event handling, ...) never completed — with no
+            # way to recover short of a human noticing the logged
+            # exception and manually re-triggering a GitHub redelivery,
+            # which would itself be silently dropped as a duplicate while
+            # the claim is held. Release it so that a manual redelivery
+            # (or any future automatic retry policy) is not blocked by our
+            # own idempotency guard.
+            #
+            # This assumes the handlers above tolerate at-least-once
+            # delivery of the same event; that has not been separately
+            # audited here, and is a pre-existing property of this code,
+            # not something introduced by this change — swallowing the
+            # exception without releasing the claim, as before, simply
+            # discarded the retry opportunity entirely rather than
+            # guaranteeing idempotence.
+            delivery_id = ctx.get("delivery_id")
+            db = ctx.get("db")
+            if delivery_id and db is not None:
+                try:
+                    await release_delivery(db, delivery_id)
+                except Exception:
+                    log.exception(
+                        "Failed to release webhook delivery %s after handler error",
+                        delivery_id,
+                    )
 
     #  Event handlers
 
@@ -348,12 +641,20 @@ class WebhookRouter:
         account = ctx.get("account")
         premium = account is not None and is_premium(account)
 
+        # Each step is isolated: one failing (e.g. GitHub rejecting a reviewer
+        # request with 422) must not silently skip the steps after it. Any
+        # step names collected into `failed_steps` are raised as a single
+        # exception once every step has had a chance to run, so _dispatch()'s
+        # existing failure handling (log + release the delivery claim for
+        # retry) still applies, without abandoning the step-isolation
+        # guarantee above.
+        failed_steps: list[str] = []
+
         if action in ("opened", "ready_for_review", "synchronize", "reopened"):
-            # Keep quality-gate behavior separate from the health, size, and
-            # conflict workflows governed by the actionable-PR predicate.
-            await self._run_step(
+            if not await self._run_step(
                 "quality gates", wf_pr.handle_pr_opened(ctx, payload, action), ctx
-            )
+            ):
+                failed_steps.append("quality gates")
 
             if not is_actionable_pr(pr):
                 return
@@ -361,11 +662,10 @@ class WebhookRouter:
             # Reviewer assignment is a Premium feature (AI-powered rota).
             if action in ("opened", "ready_for_review"):
                 if premium:
-                    await self._run_step(
-                        "reviewer assignment",
-                        wf_reviewer.handle_pr_opened(ctx, payload),
-                        ctx,
-                    )
+                    if not await self._run_step(
+                        "reviewer assignment", wf_reviewer.handle_pr_opened(ctx, payload), ctx
+                    ):
+                        failed_steps.append("reviewer assignment")
                 else:
                     log.debug(
                         "Skipping reviewer assignment for %s/%s — account is not premium",
@@ -374,23 +674,47 @@ class WebhookRouter:
                     )
 
             # PR health scoring is available to all accounts (free feature).
-            await self._run_step(
-                "health scoring",
-                self._schedule_health_score(ctx, payload),
-                ctx,
-            )
-            await self._run_step(
-                "PR size labeling",
-                PRSizeWorkflow(self._gh).label_pr(ctx, pr.get("number")),
-                ctx,
-            )
-            await self._run_step(
+            if not await self._run_step(
+                "health scoring", self._schedule_health_score(ctx, payload), ctx
+            ):
+                failed_steps.append("health scoring")
+            if not pr.get("draft") and not await self._run_step(
+                "PR size labeling", PRSizeWorkflow(self._gh).label_pr(ctx, pr.get("number")), ctx
+            ):
+                failed_steps.append("PR size labeling")
+
+            if not pr.get("draft") and not await self._run_step(
                 "conflict labeling",
                 ConflictLabelWorkflow(self._gh).handle_pr_event(ctx, payload, action),
                 ctx,
-            )
+            ):
+                failed_steps.append("conflict labeling")
+
+        elif action == "edited" and not pr.get("draft") and "body" in (payload.get("changes") or {}):
+            if not await self._run_step(
+                "health scoring", self._schedule_health_score(ctx, payload), ctx
+            ):
+                failed_steps.append("health scoring")
+
         elif action == "closed" and pr.get("merged"):
             await wf_prog.handle_merged_pr(ctx, payload)
+
+        if failed_steps:
+            # Re-raising here (rather than inside _run_step) is what lets
+            # _dispatch()'s existing except-Exception block see the failure
+            # and release the webhook delivery claim, without losing the
+            # per-step isolation above: every step was already attempted.
+            #
+            # Of the five steps above, quality gates, health scoring, PR-size
+            # labeling, and conflict labeling all re-sync current PR state
+            # (editing an existing bot comment / re-applying the same label)
+            # rather than appending, so re-running them on retry is already
+            # safe. Reviewer assignment was the one exception — see the
+            # idempotency guard added to ReviewerAssignmentWorkflow.handle_pr_opened.
+            raise RuntimeError(
+                f"PR step(s) failed for {ctx.get('owner')}/{ctx.get('repo')}#"
+                f"{pr.get('number')}: {', '.join(failed_steps)}"
+            )
 
     async def _schedule_health_score(self, ctx: dict, payload: dict) -> None:
         pr = payload["pull_request"]
@@ -439,7 +763,13 @@ class WebhookRouter:
             )
 
     @staticmethod
-    async def _run_step(name: str, step, ctx: dict) -> None:
+    async def _run_step(name: str, step, ctx: dict) -> bool:
+        """Run one PR substep in isolation. Returns False (and logs) on any
+        exception instead of raising, so a failure here never skips the
+        remaining steps for this delivery; the caller collects failed step
+        names and raises once, after every step has been attempted, so
+        _dispatch() can still see the failure and release the delivery claim
+        for retry (see _handle_pull_request)."""
         try:
             await step
         except Exception:
@@ -449,6 +779,8 @@ class WebhookRouter:
                 ctx.get("owner"),
                 ctx.get("repo"),
             )
+            return False
+        return True
 
     #  Slash commands
 
@@ -666,6 +998,7 @@ class WebhookRouter:
         installation_id: int,
         account_info: dict,
         error_detail: str,
+        installed_at: datetime | None,
     ) -> Account:
         github_account_id = account_info.get("id")
         org_login = account_info.get("login")
@@ -694,6 +1027,7 @@ class WebhookRouter:
                 org_login=org_login,
                 account_type=account_type,
                 plan_tier="free",
+                installed_at=installed_at or datetime.now(UTC),
                 suspended_at=None,
             )
             .on_conflict_do_update(
@@ -703,6 +1037,11 @@ class WebhookRouter:
                     "org_login": org_login,
                     "account_type": account_type,
                     "suspended_at": None,
+                    **(
+                        {"installed_at": installed_at}
+                        if installed_at is not None
+                        else {}
+                    ),
                 },
             )
         )
@@ -791,11 +1130,14 @@ class WebhookRouter:
                 repo_names.add(normalized_name)
 
             async with self._installation_transaction(db):
+                installed_at = _activity_timestamp(inst.get("created_at"))
+                repo_tracking_since = installed_at or datetime.now(UTC)
                 acc = await self._upsert_installation_account(
                     db,
                     inst_id,
                     account_info,
                     "Invalid installation payload: account information is invalid",
+                    installed_at,
                 )
                 org_login = acc.org_login
 
@@ -806,6 +1148,7 @@ class WebhookRouter:
                         {
                             "account_id": acc.id,
                             "repo_name": repo_name,
+                            "created_at": repo_tracking_since,
                         }
                         for repo_name in sorted(repo_names)
                     ]
@@ -813,11 +1156,12 @@ class WebhookRouter:
                     repo_stmt = (
                         self._installation_insert(AccountRepo, dialect)
                         .values(repo_values)
-                        .on_conflict_do_nothing(
+                        .on_conflict_do_update(
                             index_elements=[
                                 AccountRepo.account_id,
                                 AccountRepo.repo_name,
-                            ]
+                            ],
+                            set_={"created_at": repo_tracking_since},
                         )
                     )
 
@@ -832,14 +1176,14 @@ class WebhookRouter:
 
         elif action in ("deleted", "suspend"):
             async with self._installation_transaction(db):
-                target_acc = await db.scalar(
+                existing_account = await db.scalar(
                     select(Account).where(
                         Account.github_installation_id == inst_id
                     )
                 )
 
-                if target_acc:
-                    target_acc.suspended_at = datetime.now(UTC)
+                if existing_account:
+                    existing_account.suspended_at = datetime.now(UTC)
 
         return {"ok": True, "action": action}
 
@@ -847,6 +1191,7 @@ class WebhookRouter:
         self,
         payload: dict,
         db: AsyncSession,
+        delivery_sent_at: datetime | None = None,
     ) -> dict:
         action = payload.get("action", "")
         installation = payload.get("installation")
@@ -937,6 +1282,8 @@ class WebhookRouter:
                     inst_id,
                     account_info,
                     "Invalid repository event: installation account information is invalid",
+                    _activity_timestamp(installation.get("created_at"))
+                    or datetime.now(UTC),
                 )
 
                 log.info(
@@ -944,14 +1291,45 @@ class WebhookRouter:
                     inst_id,
                     acc.org_login,
                 )
+            else:
+                installed_at = _activity_timestamp(
+                    installation.get("created_at")
+                )
+                if installed_at is not None:
+                    acc.installed_at = installed_at
 
             if action == "added" and repo_names:
                 dialect = db.get_bind().dialect.name
+
+                # GitHub's installation_repositories payload carries no
+                # per-repository timestamp, so there is no exact moment at
+                # which the repository was actually added to the
+                # installation. The best available signal is when GitHub
+                # sent this webhook (the Date header), which is captured
+                # close to the real event and is not pushed later by
+                # whatever delayed this delivery's processing. Fall back to
+                # "now" only when that header is missing or unparsable, and
+                # treat it as an explicit, logged fallback rather than
+                # silently relying on the AccountRepo.created_at column
+                # default (which would use DB-write time and can be
+                # arbitrarily later than when GitHub actually granted
+                # access).
+                repo_tracking_since = delivery_sent_at
+                if repo_tracking_since is None:
+                    repo_tracking_since = datetime.now(UTC)
+                    log.warning(
+                        "No usable webhook Date header for installation %s "
+                        "repository addition; using processing time %s as "
+                        "the repository tracking boundary",
+                        inst_id,
+                        repo_tracking_since.isoformat(),
+                    )
 
                 repo_values = [
                     {
                         "account_id": acc.id,
                         "repo_name": repo_name,
+                        "created_at": repo_tracking_since,
                     }
                     for repo_name in sorted(repo_names)
                 ]

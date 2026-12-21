@@ -1,6 +1,6 @@
 """Persist distinct human contributions inside the caller's transaction."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import cast
 
 from sqlalchemy import Table, and_, func, or_, select
@@ -27,6 +27,12 @@ def contributor_id(user: dict) -> int | None:
     if looks_like_bot(user.get("login") or "", user.get("type") or ""):
         return None
     return user_id
+
+
+def _utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 async def record_activity_day(
@@ -106,6 +112,8 @@ async def record_merge(
     merged_at: datetime,
     *,
     from_webhook: bool = False,
+    activity_since: datetime | None = None,
+    record_activity: bool = True,
 ) -> bool:
     recorded = await _record(
         db,
@@ -117,7 +125,10 @@ async def record_merge(
         author_id=author_id,
         merged_at=merged_at,
     )
-    await record_activity_day(db, owner, repo, author_id, merged_at)
+    if record_activity and (
+        activity_since is None or _utc(merged_at) >= _utc(activity_since)
+    ):
+        await record_activity_day(db, owner, repo, author_id, merged_at)
     return recorded
 
 
@@ -130,6 +141,8 @@ async def record_review(
     submitted_at: datetime,
     *,
     from_webhook: bool = False,
+    activity_since: datetime | None = None,
+    record_activity: bool = True,
 ) -> bool:
     recorded = await _record(
         db,
@@ -140,12 +153,22 @@ async def record_review(
         pr_number=number,
         reviewer_id=reviewer_id,
     )
-    await record_activity_day(db, owner, repo, reviewer_id, submitted_at)
+    if record_activity and (
+        activity_since is None or _utc(submitted_at) >= _utc(activity_since)
+    ):
+        await record_activity_day(db, owner, repo, reviewer_id, submitted_at)
     return recorded
 
 
 async def record_contribution_event(
-    db: AsyncSession, owner: str, repo: str, event: str, payload: dict,
+    db: AsyncSession,
+    owner: str,
+    repo: str,
+    event: str,
+    payload: dict,
+    *,
+    activity_since: datetime | None = None,
+    record_activity: bool = True,
 ) -> bool:
     pr = payload.get("pull_request") or {}
     number = pr.get("number")
@@ -165,6 +188,8 @@ async def record_contribution_event(
                 author_id,
                 datetime.fromisoformat(merged_at),
                 from_webhook=True,
+                activity_since=activity_since,
+                record_activity=record_activity,
             )
     elif (event, action) == ("pull_request_review", "submitted"):
         review = payload.get("review") or {}
@@ -179,6 +204,8 @@ async def record_contribution_event(
                 reviewer_id,
                 datetime.fromisoformat(submitted_at),
                 from_webhook=True,
+                activity_since=activity_since,
+                record_activity=record_activity,
             )
     return False
 
@@ -241,6 +268,31 @@ async def activity_days_count(
             ContributorActivityDay.owner == owner.lower(),
             ContributorActivityDay.repo == repo.lower(),
             ContributorActivityDay.user_id == user_id,
+        )
+    )
+    return count or 0
+
+
+async def activity_days_count_in_window(
+    db: AsyncSession,
+    owner: str,
+    repo: str,
+    user_id: int,
+    window_days: int,
+    *,
+    as_of: date | None = None,
+) -> int:
+    if window_days < 1:
+        raise ValueError("window_days must be at least 1")
+
+    end = as_of if as_of is not None else datetime.now(UTC).date()
+    start = end - timedelta(days=window_days - 1)
+    count = await db.scalar(
+        select(func.count()).select_from(ContributorActivityDay).where(
+            ContributorActivityDay.owner == owner.lower(),
+            ContributorActivityDay.repo == repo.lower(),
+            ContributorActivityDay.user_id == user_id,
+            ContributorActivityDay.activity_date.between(start, end),
         )
     )
     return count or 0

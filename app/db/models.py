@@ -325,6 +325,9 @@ class Account(Base):
     )
     stripe_customer_id: Mapped[str | None] = mapped_column(String(255), nullable=True, unique=True, index=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
+    installed_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=lambda: datetime.now(UTC)
+    )
     suspended_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
 
 
@@ -385,6 +388,27 @@ class AccountRepo(Base):
     contribution_backfill_page: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     activity_backfill_page: Mapped[int] = mapped_column(
         Integer, default=1, server_default="1"
+    )
+    activity_reconcile_source: Mapped[str | None] = mapped_column(
+        String(16), nullable=True
+    )
+    activity_reconcile_page: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0"
+    )
+    activity_reconcile_since: Mapped[datetime | None] = mapped_column(
+        UTCDateTime, nullable=True
+    )
+    activity_reconcile_branch: Mapped[str | None] = mapped_column(
+        Text, nullable=True
+    )
+    activity_reconcile_branch_cursor: Mapped[str | None] = mapped_column(
+        Text, nullable=True
+    )
+    activity_reconcile_branch_page: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1"
+    )
+    activity_reconcile_branch_index: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0"
     )
     milestone_baseline_at: Mapped[datetime | None] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))

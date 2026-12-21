@@ -15,7 +15,10 @@ from app.db.database import AsyncSessionLocal
 from app.db.models import WebhookDelivery
 from app.github.client import GitHubClient
 from app.utils.logger import get_logger
-from app.workflows.contribution_backfill import backfill_contribution_counts
+from app.workflows.contribution_backfill import (
+    backfill_contribution_counts,
+    reconcile_recent_activity,
+)
 from app.workflows.issuemanagement import IssueManagementWorkflow
 from app.workflows.milestone_notices import retry_milestone_notices
 from app.workflows.pr_health_ci import run_pending_health_checks
@@ -101,6 +104,17 @@ class BotScheduler:
             args=[self._gh, AsyncSessionLocal],
             id="contribution_backfill",
             name="Resume installed repository contribution backfills",
+            replace_existing=True,
+            coalesce=True,
+            max_instances=1,
+        )
+        self._scheduler.add_job(
+            reconcile_recent_activity,
+            "interval",
+            hours=1,
+            args=[self._gh, AsyncSessionLocal],
+            id="active_days_reconcile",
+            name="Reconcile recent contributor activity",
             replace_existing=True,
             coalesce=True,
             max_instances=1,

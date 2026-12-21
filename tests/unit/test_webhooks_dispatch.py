@@ -5,7 +5,7 @@
 # handlers, and several installation-event edge cases had no tests at all.
 
 import types
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -18,19 +18,25 @@ from app.config.schema import RepoConfig
 from app.db.models import (
     Account,
     AccountRepo,
+    ContributorActivityDay,
     CountedMerge,
     MilestoneAward,
     PendingMilestoneNotice,
+    WebhookDelivery,
 )
 from app.github.webhooks import WebhookRouter
 from app.utils.settings import settings
+from app.workflows import contribution_backfill
 from app.workflows.counters import contribution_counts, record_merge
 from app.workflows.milestone_notices import retry_milestone_notices
 
 
 def make_request(headers: dict, json_body: dict, body: bytes = b""):
     request = MagicMock()
-    request.headers = headers
+    request.headers = {
+        **headers,
+        "X-GitHub-Delivery": headers.get("X-GitHub-Delivery", str(uuid4())),
+    }
     request.body = AsyncMock(return_value=body)
     request.json = AsyncMock(return_value=json_body)
     return request
@@ -77,6 +83,33 @@ def mock_github_merges(gh, *merges):
             },
         },
     }})
+
+
+async def add_activity_tracking(
+    db,
+    *,
+    installation_id: int = 7,
+    owner: str = "Hiero",
+    repo: str = "SDK",
+    since: datetime = datetime(2026, 12, 1, tzinfo=UTC),
+) -> None:
+    account = Account(
+        github_installation_id=installation_id,
+        github_account_id=installation_id,
+        org_login=owner,
+        account_type="Organization",
+        installed_at=since,
+    )
+    db.add(account)
+    await db.flush()
+    db.add(
+        AccountRepo(
+            account_id=account.id,
+            repo_name=repo,
+            created_at=since,
+        )
+    )
+    await db.flush()
 
 
 # ── Timestamp skew (defense-in-depth #2) ────────────────────────────────
@@ -156,6 +189,430 @@ async def test_review_webhook_counts_once_without_requiring_repository_config(db
 
     loader.load.assert_not_awaited()
     assert await contribution_counts(db, "hiero", "sdk", 101) == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_activity_webhook_records_human_without_config_and_skips_bot(db):
+    router, _, loader = make_router(config=None)
+    await add_activity_tracking(db)
+    body = {
+        "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+        "installation": {"id": 7},
+        "sender": {"login": "Alice", "id": 101, "type": "User"},
+        "comment": {
+            "user": {"login": "Alice", "id": 101, "type": "User"},
+            "created_at": "2026-12-15T12:00:00Z",
+        },
+    }
+    request = make_request({"X-GitHub-Event": "issue_comment"}, body)
+
+    assert await router.handle(request, db) == {
+        "ok": True,
+        "skipped": "no config",
+    }
+
+    body["sender"] = {"login": "renovate[bot]", "id": 103, "type": "Bot"}
+    request = make_request({"X-GitHub-Event": "push"}, body)
+    assert await router.handle(request, db) == {
+        "ok": True,
+        "skipped": "no config",
+    }
+
+    activity_rows = (
+        await db.execute(select(ContributorActivityDay.user_id))
+    ).scalars().all()
+    assert activity_rows == [101]
+    assert loader.load.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_delayed_activity_webhook_uses_event_day_not_delivery_day(db):
+    router, _, _ = make_router(config=None)
+    await add_activity_tracking(db)
+    body = {
+        "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+        "installation": {"id": 7},
+        "sender": {"login": "Alice", "id": 101, "type": "User"},
+        "comment": {
+            "user": {"login": "Alice", "id": 101, "type": "User"},
+            "created_at": "2026-12-15T23:59:59Z",
+        },
+    }
+
+    await router.handle(
+        make_request({"X-GitHub-Event": "issue_comment"}, body), db
+    )
+
+    activity_date = await db.scalar(
+        select(ContributorActivityDay.activity_date).where(
+            ContributorActivityDay.user_id == 101
+        )
+    )
+    assert activity_date == date(2026, 12, 15)
+
+
+@pytest.mark.asyncio
+async def test_activity_webhook_edits_and_non_merge_pr_actions_use_event_actor_and_time(db):
+    router, _, _ = make_router(config=None)
+    await add_activity_tracking(db)
+    common = {
+        "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+        "installation": {"id": 7},
+    }
+    payloads = [
+        (
+            "issue_comment",
+            {
+                "action": "edited",
+                "sender": {"login": "editor", "id": 201, "type": "User"},
+                "comment": {
+                    "user": {"login": "original-author", "id": 101, "type": "User"},
+                    "created_at": "2026-12-14T23:59:59Z",
+                    "updated_at": "2026-12-15T00:01:00Z",
+                },
+            },
+        ),
+        (
+            "pull_request",
+            {
+                "action": "synchronize",
+                "sender": {"login": "maintainer", "id": 202, "type": "User"},
+                "pull_request": {
+                    "merged": True,
+                    "merged_at": "2026-12-14T23:59:59Z",
+                    "updated_at": "2026-12-16T00:01:00Z",
+                },
+            },
+        ),
+    ]
+
+    for event, body in payloads:
+        await router.handle(
+            make_request({"X-GitHub-Event": event}, {**common, **body}), db
+        )
+
+    rows = (
+        await db.execute(
+            select(
+                ContributorActivityDay.user_id,
+                ContributorActivityDay.activity_date,
+            ).order_by(ContributorActivityDay.user_id)
+        )
+    ).all()
+    assert rows == [
+        (201, date(2026, 12, 15)),
+        (202, date(2026, 12, 16)),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_edited_comment_without_updated_at_is_not_credited_via_created_at(db):
+    """An 'edited' comment/review event with no updated_at is an unexpected,
+    incomplete payload (GitHub always sets updated_at, even equal to
+    created_at for a never-edited comment). _activity_entries() must not
+    fall back to created_at in that case: created_at is the *original*
+    post time, so crediting it would attribute the edit to the wrong day
+    (or before this repo's tracking window even started) instead of simply
+    skipping an entry it cannot date correctly."""
+    router, _, _ = make_router(config=None)
+    await add_activity_tracking(db)
+    body = {
+        "action": "edited",
+        "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+        "installation": {"id": 7},
+        "sender": {"login": "editor", "id": 301, "type": "User"},
+        "comment": {
+            "user": {"login": "original-author", "id": 101, "type": "User"},
+            "created_at": "2026-12-01T00:00:00Z",
+            # updated_at deliberately omitted.
+        },
+    }
+
+    await router.handle(
+        make_request({"X-GitHub-Event": "issue_comment"}, body), db
+    )
+
+    assert await db.scalar(select(ContributorActivityDay.user_id)) is None
+
+
+@pytest.mark.asyncio
+async def test_webhooks_record_all_activity_types_and_push_commit_authors(db):
+    router, gh, _ = make_router(config=None)
+    await add_activity_tracking(db)
+    gh.get_user = AsyncMock(
+        side_effect=lambda login, installation_id: {
+            "login": login,
+            "id": {
+                "commit-author": 106,
+                "second-author": 108,
+            }[login],
+            "type": "User",
+        }
+    )
+    timestamp = "2026-12-15T23:59:59Z"
+    common = {
+        "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+        "installation": {"id": 7},
+    }
+    payloads = {
+        "issues": {
+            "sender": {"login": "user-101", "id": 101, "type": "User"},
+            "issue": {"updated_at": timestamp},
+        },
+        "issue_comment": {
+            "sender": {"login": "user-102", "id": 102, "type": "User"},
+            "comment": {
+                "user": {"login": "user-102", "id": 102, "type": "User"},
+                "created_at": timestamp,
+            },
+        },
+        "pull_request": {
+            "action": "opened",
+            "sender": {"login": "user-103", "id": 103, "type": "User"},
+            "pull_request": {"created_at": timestamp, "updated_at": timestamp},
+        },
+        "pull_request_review": {
+            "action": "submitted",
+            "sender": {"login": "user-104", "id": 104, "type": "User"},
+            "pull_request": {"number": 44},
+            "review": {
+                "user": {"login": "user-104", "id": 104, "type": "User"},
+                "submitted_at": timestamp,
+            },
+        },
+        "pull_request_review_comment": {
+            "sender": {"login": "user-105", "id": 105, "type": "User"},
+            "comment": {
+                "user": {"login": "user-105", "id": 105, "type": "User"},
+                "created_at": timestamp,
+            },
+        },
+        "push": {
+            "sender": {"login": "pusher", "id": 999, "type": "User"},
+            "commits": [
+                {
+                    "author": {"name": "Commit Author", "username": "commit-author"},
+                    "timestamp": "2026-12-15T23:59:59Z",
+                },
+                {
+                    "author": {"name": "Commit Author", "username": "commit-author"},
+                    "timestamp": "2026-12-16T00:01:00Z",
+                },
+                {
+                    "author": {"name": "Second Author", "username": "second-author"},
+                    "timestamp": "2026-12-16T00:01:00Z",
+                },
+            ],
+        },
+        "commit_comment": {
+            "sender": {"login": "user-107", "id": 107, "type": "User"},
+            "comment": {
+                "user": {"login": "user-107", "id": 107, "type": "User"},
+                "created_at": timestamp,
+            },
+        },
+    }
+
+    for event, body in payloads.items():
+        await router.handle(
+            make_request(
+                {"X-GitHub-Event": event},
+                {**common, **body},
+            ),
+            db,
+        )
+
+    activity_rows = (
+        await db.execute(
+            select(
+                ContributorActivityDay.user_id,
+                ContributorActivityDay.activity_date,
+            ).order_by(
+                ContributorActivityDay.user_id,
+                ContributorActivityDay.activity_date,
+            )
+        )
+    ).all()
+    assert activity_rows == [
+        (101, date(2026, 12, 15)),
+        (102, date(2026, 12, 15)),
+        (103, date(2026, 12, 15)),
+        (104, date(2026, 12, 15)),
+        (105, date(2026, 12, 15)),
+        (106, date(2026, 12, 15)),
+        (106, date(2026, 12, 16)),
+        (107, date(2026, 12, 15)),
+        (108, date(2026, 12, 16)),
+    ]
+    assert gh.get_user.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_push_webhook_recovers_commit_that_reconciliation_cannot(db):
+    """Documents the intentional recovery discrepancy between the two
+    commit-attribution paths for the identical underlying commit: the push
+    webhook payload carries a `username` candidate on commit.author even
+    when GitHub has not linked a full account, so it can resolve and credit
+    the commit via a username lookup. Branch-commit reconciliation, used to
+    recover activity when that webhook was missed, only ever receives a
+    pre-resolved (here: null) `author` field from the commits-list API with
+    no username to look up, so the identical commit goes uncredited there."""
+
+    # -- Half 1: the push webhook path credits the commit via get_user() --
+    router, gh, _ = make_router(config=None)
+    await add_activity_tracking(db, owner="Org", repo="Repo", installation_id=17)
+    gh.get_user = AsyncMock(
+        return_value={"login": "commit-author", "id": 601, "type": "User"}
+    )
+    occurred_at = datetime.now(UTC) - timedelta(hours=1)
+    push_body = {
+        "repository": {"owner": {"login": "Org"}, "name": "Repo"},
+        "installation": {"id": 17},
+        "commits": [
+            {
+                # No linked GitHub id, same as reconciliation would see,
+                # but the push payload additionally offers a username.
+                "author": {"name": "Commit Author", "username": "commit-author"},
+                "timestamp": occurred_at.isoformat(),
+            },
+        ],
+    }
+    await router.handle(
+        make_request({"X-GitHub-Event": "push"}, push_body), db
+    )
+
+    push_rows = (
+        await db.execute(select(ContributorActivityDay.user_id))
+    ).scalars().all()
+    assert push_rows == [601]
+    gh.get_user.assert_awaited_once_with("commit-author", 17)
+
+    # -- Half 2: reconciliation cannot recover the same commit shape --
+    # A *different* repo under the same installation is used so this
+    # half's result can't be confused with half 1's row: the commits-list
+    # API payload reconciliation receives for an equivalent
+    # unmatched-identity commit has no username field at all (unlike the
+    # push payload above), so there is nothing to look up and the commit
+    # goes uncredited.
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+    account = await db.scalar(
+        select(Account).where(Account.github_installation_id == 17)
+    )
+    db.add(
+        AccountRepo(
+            account_id=account.id,
+            repo_name="Repo2",
+            created_at=datetime(2026, 12, 1, tzinfo=UTC),
+        )
+    )
+    await db.commit()
+
+    class GitHubCommitsOnly:
+        async def get(self, path, installation_id, *, params=None):
+            if path == "/repos/Org/Repo2/events":
+                return []
+            assert path == "/repos/Org/Repo2/commits"
+            return [
+                {
+                    # The commits-list API's top-level author: null,
+                    # because GitHub could not link an account — and,
+                    # unlike the push payload, there is no username field
+                    # here at all for us to resolve.
+                    "author": None,
+                    "commit": {
+                        "author": {"date": occurred_at.isoformat()},
+                    },
+                }
+            ]
+
+        async def post(self, path, installation_id, *, json):
+            return {
+                "data": {
+                    "repository": {
+                        "refs": {
+                            "nodes": [],
+                            "pageInfo": {"endCursor": None, "hasNextPage": False},
+                        }
+                    }
+                }
+            }
+
+    await contribution_backfill.reconcile_recent_activity(
+        GitHubCommitsOnly(), sessions
+    )
+
+    reconciled_rows = (
+        await db.execute(
+            select(ContributorActivityDay.user_id, ContributorActivityDay.repo)
+            .where(ContributorActivityDay.repo == "Repo2")
+        )
+    ).all()
+    # The identical commit, recovered through reconciliation instead of a
+    # delivered webhook, is NOT credited: no username was available to
+    # resolve, unlike half 1 above.
+    assert reconciled_rows == []
+
+
+@pytest.mark.asyncio
+async def test_activity_webhooks_ignore_deletions_dismissals_and_preinstallation_events(
+    db,
+):
+    router, _, _ = make_router(config=None)
+    installed_at = datetime(2026, 12, 16, tzinfo=UTC)
+    await add_activity_tracking(db, since=installed_at)
+    common = {
+        "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+        "installation": {"id": 7},
+        "sender": {"login": "actor", "id": 301, "type": "User"},
+    }
+    deleted_events = [
+        (
+            "issues",
+            {
+                "action": "deleted",
+                "issue": {"updated_at": "2026-12-17T12:00:00Z"},
+            },
+        ),
+        (
+            "issue_comment",
+            {
+                "action": "deleted",
+                "comment": {"created_at": "2026-12-17T12:00:00Z"},
+            },
+        ),
+        (
+            "pull_request_review",
+            {
+                "action": "dismissed",
+                "review": {"submitted_at": "2026-12-17T12:00:00Z"},
+            },
+        ),
+    ]
+
+    for event, body in deleted_events:
+        await router.handle(
+            make_request(
+                {"X-GitHub-Event": event},
+                {**common, **body},
+            ),
+            db,
+        )
+
+    await router.handle(
+        make_request(
+            {"X-GitHub-Event": "issue_comment"},
+            {
+                **common,
+                "action": "created",
+                "comment": {
+                    "created_at": "2026-12-15T23:59:59Z",
+                },
+            },
+        ),
+        db,
+    )
+
+    assert await db.scalar(select(ContributorActivityDay.user_id)) is None
 
 
 @pytest.mark.asyncio
@@ -940,6 +1397,78 @@ async def test_dispatch_pull_request_synchronize_skips_reviewer_assignment(ctx):
 
 
 @pytest.mark.asyncio
+async def test_failed_pr_substep_still_runs_remaining_steps_and_is_retried(ctx):
+    """A failing PR substep must not skip later steps in the same delivery.
+
+    The failure must surface to _dispatch() so the delivery can be retried.
+    On redelivery, the failed reviewer-assignment step is retried. Earlier
+    successful steps may run again and must remain safe to repeat.
+    """
+    ctx["config"].workflows.pr_health.signals.ci_passing.enabled = False
+    ctx["delivery_id"] = "pr-step-failure"
+    router, _gh, _ = make_router()
+
+    with (
+        patch("app.github.webhooks.PullRequestWorkflow") as mock_pr,
+        patch("app.github.webhooks.ReviewerAssignmentWorkflow") as mock_reviewer,
+        patch("app.github.webhooks.PRHealthWorkflow") as mock_health,
+    ):
+        mock_pr.return_value.handle_pr_opened = AsyncMock()
+        mock_reviewer.return_value.handle_pr_opened = AsyncMock(
+            side_effect=[RuntimeError("GitHub 422"), None]
+        )
+        mock_health.return_value.score_pr = AsyncMock()
+
+        # First delivery: reviewer assignment fails. _dispatch() swallows the
+        # resulting exception (same as any other handler failure) rather
+        # than raising out of handle() / _dispatch() to the caller.
+        await router._dispatch(
+            "pull_request",
+            {
+                "action": "opened",
+                "pull_request": {
+                    "state": "open",
+                    "number": 1,
+                    "draft": False,
+                    "head": {"sha": "a" * 40},
+                    "user": {"login": "alice"},
+                },
+            },
+            ctx,
+        )
+
+        # The steps before AND after the failing one still ran.
+        mock_pr.return_value.handle_pr_opened.assert_awaited_once()
+        mock_health.return_value.score_pr.assert_awaited_once()
+        mock_reviewer.return_value.handle_pr_opened.assert_awaited_once()
+
+        # Redelivery of the identical event (as would happen once the
+        # delivery claim is released and GitHub or an operator retries it).
+        await router._dispatch(
+            "pull_request",
+            {
+                "action": "opened",
+                "pull_request": {
+                    "state": "open",
+                    "number": 1,
+                    "draft": False,
+                    "head": {"sha": "a" * 40},
+                    "user": {"login": "alice"},
+                },
+            },
+            ctx,
+        )
+
+        # Reviewer assignment is retried and this time completes.
+        assert mock_reviewer.return_value.handle_pr_opened.await_count == 2
+        # The steps that already succeeded ran again too (they are
+        # naturally idempotent — see _handle_pull_request's comment) but
+        # did not themselves fail or need special-casing.
+        assert mock_pr.return_value.handle_pr_opened.await_count == 2
+        assert mock_health.return_value.score_pr.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_dispatch_pull_request_closed_merged_calls_progression(ctx):
     router, _gh, _ = make_router()
 
@@ -1010,6 +1539,56 @@ async def test_dispatch_swallows_handler_exceptions(ctx):
         )
         # Should not raise.
         await router._dispatch("issues", {"action": "opened"}, ctx)
+
+
+@pytest.mark.asyncio
+async def test_push_dispatch_failure_releases_delivery_for_retry(db):
+    """A non-PR, non-activity event (push here) whose downstream handler
+    fails must not leave its delivery claim held forever: _dispatch() still
+    swallows the exception (a buggy handler must not turn into a GitHub-
+    facing 500 on every retry), but it must release the claim so a manual
+    redelivery of the same X-GitHub-Delivery is actually reprocessed
+    instead of being silently treated as a duplicate."""
+
+    router, _gh, _ = make_router()
+    delivery_id = "push-handler-failure"
+    request = make_request(
+        {"X-GitHub-Event": "push", "X-GitHub-Delivery": delivery_id},
+        {
+            "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+            "installation": {"id": 7},
+            "commits": [],
+        },
+    )
+
+    with patch(
+        "app.github.webhooks.ConflictLabelWorkflow"
+    ) as mock_cls:
+        mock_cls.return_value.handle_push = AsyncMock(
+            side_effect=RuntimeError("boom")
+        )
+        # _dispatch() swallows this: handle() still reports success to
+        # GitHub rather than surfacing a 500 for a workflow bug.
+        assert await router.handle(request, db) == {"ok": True}
+
+    # But the delivery claim must be released, unlike before this fix.
+    assert (
+        await db.scalar(
+            select(WebhookDelivery).where(WebhookDelivery.id == delivery_id)
+        )
+    ) is None
+
+    # A manual redelivery of the same event now actually reprocesses it
+    # rather than being dropped as a duplicate.
+    retry_request = make_request(
+        {"X-GitHub-Event": "push", "X-GitHub-Delivery": delivery_id},
+        {
+            "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+            "installation": {"id": 7},
+            "commits": [],
+        },
+    )
+    assert await router.handle(retry_request, db) == {"ok": True}
 
 
 # ── Slash commands ───────────────────────────────────────────────────────
@@ -1356,6 +1935,245 @@ async def test_handle_installation_repositories_adds_repositories(db):
     ).scalars().all()
 
     assert {repo.repo_name for repo in repos} == {"repo-one", "repo-two"}
+
+
+@pytest.mark.asyncio
+async def test_config_load_failure_releases_delivery_for_retry(db):
+    """An unexpected (non-ConfigInvalid) failure loading config must release
+    the delivery claim and propagate, so GitHub's automatic retry on the
+    resulting error response is not silently dropped as a duplicate."""
+
+    router, _gh, loader = make_router()
+    loader.load = AsyncMock(side_effect=RuntimeError("config store unavailable"))
+    delivery_id = "config-load-failure"
+    request = make_request(
+        {"X-GitHub-Event": "push", "X-GitHub-Delivery": delivery_id},
+        {
+            "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+            "installation": {"id": 7},
+            "commits": [],
+        },
+    )
+
+    with pytest.raises(RuntimeError):
+        await router.handle(request, db)
+
+    assert (
+        await db.scalar(
+            select(WebhookDelivery).where(WebhookDelivery.id == delivery_id)
+        )
+    ) is None
+
+
+@pytest.mark.asyncio
+async def test_account_lookup_failure_releases_delivery_for_retry(db):
+    """An unexpected failure looking up the Account for plan-tier checks
+    must release the delivery claim and propagate, for the same reason as
+    the config-load case above."""
+
+    router, _gh, _ = make_router()
+    delivery_id = "account-lookup-failure"
+    request = make_request(
+        {"X-GitHub-Event": "push", "X-GitHub-Delivery": delivery_id},
+        {
+            "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+            "installation": {"id": 7},
+            "commits": [],
+        },
+    )
+
+    with patch.object(
+        type(db), "scalar", new=AsyncMock(side_effect=RuntimeError("db unavailable"))
+    ), pytest.raises(RuntimeError):
+        await router.handle(request, db)
+
+    assert (
+        await db.scalar(
+            select(WebhookDelivery).where(WebhookDelivery.id == delivery_id)
+        )
+    ) is None
+
+
+@pytest.mark.asyncio
+async def test_installation_repositories_transient_failure_releases_delivery_for_retry(
+    db,
+):
+    """A transient failure (DB error, connection drop, etc.) while processing
+    an installation_repositories delivery must not leave the delivery
+    permanently marked as claimed: is_replay() commits that claim before this
+    handler runs, so if the handler then fails for a reason that isn't a
+    permanent validation error, the claim must be released so GitHub's retry
+    of the same delivery is processed rather than silently dropped as a
+    duplicate."""
+
+    router, _, _ = make_router()
+    account = Account(
+        github_installation_id=6004,
+        org_login="test-org-4",
+        plan_tier="free",
+    )
+    db.add(account)
+    await db.commit()
+
+    delivery_id = "transient-failure-delivery"
+    request = make_request(
+        {
+            "X-GitHub-Event": "installation_repositories",
+            "X-GitHub-Delivery": delivery_id,
+        },
+        {
+            "action": "added",
+            "installation": {"id": 6004},
+            "repositories_added": [{"name": "repo-five"}],
+        },
+    )
+
+    with patch.object(
+        WebhookRouter,
+        "_handle_installation_repositories",
+        new=AsyncMock(side_effect=RuntimeError("simulated transient DB failure")),
+    ), pytest.raises(RuntimeError):
+        await router.handle(request, db)
+
+    # The delivery claim committed by is_replay() must have been released,
+    # so a retry of the same X-GitHub-Delivery is not treated as a dup.
+    assert (
+        await db.scalar(
+            select(WebhookDelivery).where(WebhookDelivery.id == delivery_id)
+        )
+    ) is None
+
+    # Simulate GitHub's retry of the same delivery: this time it succeeds.
+    retry_request = make_request(
+        {
+            "X-GitHub-Event": "installation_repositories",
+            "X-GitHub-Delivery": delivery_id,
+        },
+        {
+            "action": "added",
+            "installation": {"id": 6004},
+            "repositories_added": [{"name": "repo-five"}],
+        },
+    )
+    result = await router.handle(retry_request, db)
+    assert result == {"ok": True, "action": "added"}
+
+    repo = await db.scalar(
+        select(AccountRepo).where(
+            AccountRepo.account_id == account.id,
+            AccountRepo.repo_name == "repo-five",
+        )
+    )
+    assert repo is not None
+
+
+@pytest.mark.asyncio
+async def test_installation_repositories_permanent_validation_failure_keeps_delivery_claimed(
+    db,
+):
+    """A permanent validation failure (malformed payload) must NOT release
+    the delivery claim: retrying the exact same malformed payload would just
+    fail again, so it should continue to be treated as already-handled."""
+
+    router, _, _ = make_router()
+    delivery_id = "permanent-failure-delivery"
+    request = make_request(
+        {
+            "X-GitHub-Event": "installation_repositories",
+            "X-GitHub-Delivery": delivery_id,
+        },
+        {
+            "action": "added",
+            "installation": {"id": "not-an-int"},
+            "repositories_added": [{"name": "repo-six"}],
+        },
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await router.handle(request, db)
+    assert exc_info.value.status_code == 400
+
+    # Permanent (4xx, non-409) failures are not released.
+    assert (
+        await db.scalar(
+            select(WebhookDelivery).where(WebhookDelivery.id == delivery_id)
+        )
+    ) is not None
+
+
+@pytest.mark.asyncio
+async def test_handle_installation_repositories_added_uses_webhook_delivery_time(db):
+    """A newly added repo's tracking boundary must come from when GitHub says
+    it sent the webhook, not from whenever this process happens to flush the
+    INSERT — those can differ under retry/processing delay, and the gap
+    would silently exclude legitimate early activity."""
+
+    router, _, _ = make_router()
+    account = Account(
+        github_installation_id=6002,
+        org_login="test-org-2",
+        plan_tier="free",
+    )
+    db.add(account)
+    await db.commit()
+    await db.refresh(account)
+
+    delivery_sent_at = datetime(2026, 1, 1, tzinfo=UTC)
+
+    await router._handle_installation_repositories(
+        {
+            "action": "added",
+            "installation": {"id": 6002},
+            "repositories_added": [{"name": "repo-three"}],
+        },
+        db,
+        delivery_sent_at,
+    )
+
+    repo = await db.scalar(
+        select(AccountRepo).where(
+            AccountRepo.account_id == account.id,
+            AccountRepo.repo_name == "repo-three",
+        )
+    )
+    assert repo.created_at == delivery_sent_at
+
+
+@pytest.mark.asyncio
+async def test_handle_installation_repositories_added_falls_back_without_delivery_time(
+    db,
+):
+    """When no usable Date header is available, fall back to processing time
+    rather than failing — but this must be an explicit, visible fallback."""
+
+    router, _, _ = make_router()
+    account = Account(
+        github_installation_id=6003,
+        org_login="test-org-3",
+        plan_tier="free",
+    )
+    db.add(account)
+    await db.commit()
+    await db.refresh(account)
+
+    before = datetime.now(UTC)
+    await router._handle_installation_repositories(
+        {
+            "action": "added",
+            "installation": {"id": 6003},
+            "repositories_added": [{"name": "repo-four"}],
+        },
+        db,
+    )
+    after = datetime.now(UTC)
+
+    repo = await db.scalar(
+        select(AccountRepo).where(
+            AccountRepo.account_id == account.id,
+            AccountRepo.repo_name == "repo-four",
+        )
+    )
+    assert before <= repo.created_at <= after
 
 
 @pytest.mark.asyncio

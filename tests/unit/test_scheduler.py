@@ -179,15 +179,16 @@ def test_start_registers_scheduler_jobs():
     ):
         scheduler.start()
 
-    assert mock_add_job.call_count == 7
+    assert mock_add_job.call_count == 8
     mock_start.assert_called_once()
 
     stale_job = mock_add_job.call_args_list[0].kwargs
     cache_job = mock_add_job.call_args_list[1].kwargs
     session_gc_job = mock_add_job.call_args_list[2].kwargs
     contribution_backfill_job = mock_add_job.call_args_list[3].kwargs
-    milestone_notice_job = mock_add_job.call_args_list[4].kwargs
-    pr_health_ci_job = mock_add_job.call_args_list[5].kwargs
+    activity_reconcile_job = mock_add_job.call_args_list[4].kwargs
+    milestone_notice_job = mock_add_job.call_args_list[5].kwargs
+    pr_health_ci_job = mock_add_job.call_args_list[6].kwargs
 
     assert pr_health_ci_job["id"] == "pr_health_ci"
     assert pr_health_ci_job["seconds"] == 30
@@ -208,6 +209,10 @@ def test_start_registers_scheduler_jobs():
     assert contribution_backfill_job["id"] == "contribution_backfill"
     assert contribution_backfill_job["coalesce"] is True
     assert contribution_backfill_job["max_instances"] == 1
+    assert activity_reconcile_job["id"] == "active_days_reconcile"
+    assert activity_reconcile_job["hours"] == 1
+    assert activity_reconcile_job["coalesce"] is True
+    assert activity_reconcile_job["max_instances"] == 1
     assert milestone_notice_job["id"] == "milestone_notices"
     assert milestone_notice_job["coalesce"] is True
     assert milestone_notice_job["max_instances"] == 1
@@ -231,7 +236,7 @@ def test_start_registers_scheduler_jobs():
     assert stale_fields["minute"].expressions[0].first == 0
     assert str(stale_trigger.timezone) == "UTC"
 
-    delivery_gc_call = mock_add_job.call_args_list[6]
+    delivery_gc_call = mock_add_job.call_args_list[7]
     assert delivery_gc_call.kwargs["id"] == "webhook_delivery_gc"
     assert delivery_gc_call.kwargs["coalesce"] is True
     assert delivery_gc_call.kwargs["max_instances"] == 1

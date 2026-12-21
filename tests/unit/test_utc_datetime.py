@@ -7,6 +7,7 @@ from sqlalchemy import select
 from app.db.models import UTCDateTime, WebhookDelivery
 
 IST = timezone(timedelta(hours=5, minutes=30))
+NAIVE_DATETIME = datetime.fromisoformat("2026-09-20T00:00:00")
 
 
 def test_bind_converts_aware_datetime_to_naive_utc():
@@ -14,19 +15,19 @@ def test_bind_converts_aware_datetime_to_naive_utc():
 
     stored = UTCDateTime().process_bind_param(aware, None)
 
-    assert stored == datetime(2026, 9, 20, 0, 0)
+    assert stored == NAIVE_DATETIME
     assert stored.tzinfo is None
 
 
 def test_bind_leaves_naive_datetime_and_none_untouched():
-    naive = datetime(2026, 9, 20, 0, 0)
+    naive = NAIVE_DATETIME
 
     assert UTCDateTime().process_bind_param(naive, None) == naive
     assert UTCDateTime().process_bind_param(None, None) is None
 
 
 def test_result_attaches_utc_to_stored_naive_value():
-    stored = datetime(2026, 9, 20, 0, 0)
+    stored = NAIVE_DATETIME
 
     loaded = UTCDateTime().process_result_value(stored, None)
 
