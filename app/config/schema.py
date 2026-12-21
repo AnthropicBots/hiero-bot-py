@@ -169,6 +169,14 @@ class MergeMilestone(BaseModel):
         return value
 
 
+_LEGACY_PROGRESSION_ROLE_FIELDS = {
+    "requirements_for_junior_committer": "triager",
+    "requirements_for_triager": "triager",
+    "requirements_for_committer": "admin",
+    "requirements_for_maintainer": "maintainer",
+}
+
+
 class ProgressionConfig(BaseModel):
     enabled: bool = True
     recommend_issues_after_merge: bool = True
@@ -201,21 +209,24 @@ class ProgressionConfig(BaseModel):
             return value
 
         data = dict(value)
-        legacy_roles = {
-            "requirements_for_junior_committer": "triager",
-            "requirements_for_triager": "triager",
-            "requirements_for_committer": "admin",
-            "requirements_for_maintainer": "maintainer",
-        }
+        raw_roles = data.get("roles", {})
 
-        roles = dict(data.get("roles") or {})
+        if isinstance(raw_roles, RoleThresholds):
+            roles = raw_roles.model_dump()
+        elif isinstance(raw_roles, dict):
+            roles = dict(raw_roles)
+        else:
+            raise TypeError("roles must be a mapping when provided")
 
-        for legacy_field, role in legacy_roles.items():
-            legacy = data.pop(legacy_field, None)
+        legacy_values = {}
 
-            if legacy is None:
+        for legacy_field, role in _LEGACY_PROGRESSION_ROLE_FIELDS.items():
+            if legacy_field not in data:
                 continue
 
+            legacy = data.pop(legacy_field)
+
+            # Explicit modern configuration always takes precedence.
             if role in roles:
                 log.warning(
                     "Ignoring deprecated %s because roles.%s is configured",
@@ -224,11 +235,21 @@ class ProgressionConfig(BaseModel):
                 )
                 continue
 
+            if role in legacy_values:
+                previous_field = legacy_values[role][0]
+                raise ValueError(
+                    "Multiple legacy progression fields "
+                    f"({previous_field}, {legacy_field}) map to roles.{role}"
+                )
+
             if not isinstance(legacy, dict):
-                continue
+                raise TypeError(
+                    f"{legacy_field} must be a mapping when provided"
+                )
 
-            requirements = dict(legacy)
+            legacy_values[role] = (legacy_field, dict(legacy))
 
+        for role, (_, requirements) in legacy_values.items():
             if "min_reviews_given" in requirements:
                 requirements.setdefault(
                     "min_reviews",
@@ -246,13 +267,6 @@ class ProgressionConfig(BaseModel):
 
         return data
 
-
-_LEGACY_PROGRESSION_ROLE_FIELDS = {
-    "requirements_for_junior_committer": "triager",
-    "requirements_for_triager": "triager",
-    "requirements_for_committer": "admin",
-    "requirements_for_maintainer": "maintainer",
-}
 
 _LEGACY_FIELD_ALIASES: dict[type[BaseModel], dict[str, str]] = {}
 

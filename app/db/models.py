@@ -517,11 +517,69 @@ class ContributorProgression(Base):
         String(32),
         nullable=True,
     )
-    max_active_days_threshold: Mapped[int] = mapped_column(
+    max_active_days_seen: Mapped[int] = mapped_column(
         Integer,
         default=0,
         server_default=text("0"),
         nullable=False,
+    )
+
+
+class ProgressionNotification(Base):
+    """Durable outbox entry for contributor eligibility announcements."""
+
+    __tablename__ = "progression_notifications"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    owner: Mapped[str] = mapped_column(String(128), nullable=False)
+    repo: Mapped[str] = mapped_column(String(128), nullable=False)
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    installation_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    pr_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    role: Mapped[str] = mapped_column(String(32), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+
+    status: Mapped[str] = mapped_column(
+        String(16),
+        default="pending",
+        server_default="pending",
+        nullable=False,
+    )
+    attempts: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default=text("0"),
+        nullable=False,
+    )
+    next_attempt_at: Mapped[datetime] = mapped_column(
+        UTCDateTime,
+        default=lambda: datetime.now(UTC),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+        index=True,
+    )
+    lease_until: Mapped[datetime | None] = mapped_column(
+        UTCDateTime,
+        nullable=True,
+    )
+    delivered_at: Mapped[datetime | None] = mapped_column(
+        UTCDateTime,
+        nullable=True,
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "owner",
+            "repo",
+            "user_id",
+            "role",
+            name="uq_progression_notification_contributor_role",
+        ),
+        Index(
+            "ix_progression_notification_due",
+            "status",
+            "next_attempt_at",
+        ),
     )
 
 

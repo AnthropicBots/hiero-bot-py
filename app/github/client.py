@@ -625,10 +625,13 @@ class GitHubClient:
         repo: str,
         number: int,
         installation_id: int,
+        *,
+        require_complete: bool = False,
     ) -> list[dict]:
         return await self.paginate(
             f"/repos/{owner}/{repo}/issues/{number}/comments",
             installation_id,
+            require_complete=require_complete,
         )
 
     async def list_issue_timeline(

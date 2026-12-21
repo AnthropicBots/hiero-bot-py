@@ -11,6 +11,7 @@ from app.db.models import (
     AccountRepo,
     AuditLog,
     ContributorProgression,
+    ProgressionNotification,
 )
 from app.workflows.progression import (
     ROLE_ORDER,
@@ -40,6 +41,15 @@ def eligibility_notices(mock_gh):
     return [
         comment for comment in all_comments(mock_gh) if "may now be eligible" in comment
     ]
+
+
+async def queued_notifications(ctx):
+    result = await ctx["db"].execute(
+        select(ProgressionNotification).order_by(
+            ProgressionNotification.role,
+        )
+    )
+    return list(result.scalars().all())
 
 
 def eligibility_stats(
@@ -206,17 +216,18 @@ async def test_duplicate_contribution_webhook_skips_recommendations_but_checks_e
     with patch.object(wf, "_stored_stats", stored_stats):
         await wf.handle_merged_pr(ctx, merged_pr_payload())
 
-    # Duplicate contributions must still be evaluated for eligibility
-    # so previously failed eligibility notices can be retried.
     stored_stats.assert_awaited_once()
-
-    # Issue recommendations must only run for newly recorded contributions.
     mock_gh.list_issues.assert_not_awaited()
 
-    # The duplicate delivery can still produce an eligibility notice.
-    assert len(eligibility_notices(mock_gh)) == 1
+    notices = await queued_notifications(ctx)
 
-    state = (await ctx["db"].execute(select(ContributorProgression))).scalars().one()
+    assert len(notices) == 1
+    assert notices[0].role == "triager"
+    assert "triager" in notices[0].body
+
+    state = (
+        await ctx["db"].execute(select(ContributorProgression))
+    ).scalars().one()
 
     assert state.highest_announced_role == "triager"
 
@@ -286,11 +297,13 @@ async def test_eligible_role_announced_after_merge(mock_gh, ctx):
     ):
         await wf.handle_merged_pr(ctx, merged_pr_payload())
 
-    notices = eligibility_notices(mock_gh)
+    notices = await queued_notifications(ctx)
 
     assert len(notices) == 1
-    assert "triager" in notices[0]
+    assert notices[0].role == "triager"
+    assert "triager" in notices[0].body
 
+    mock_gh.post_comment.assert_not_awaited()
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -317,10 +330,10 @@ async def test_eligibility_notice_respects_account_tier(
     ):
         await wf.handle_merged_pr(ctx, merged_pr_payload())
 
-    notices = eligibility_notices(mock_gh)
+    notices = await queued_notifications(ctx)
 
     assert len(notices) == 1
-    assert ("/check-eligibility" in notices[0]) is command_available
+    assert ("/check-eligibility" in notices[0].body) is command_available
 
 
 @pytest.mark.asyncio
@@ -328,9 +341,7 @@ async def test_eligibility_notice_uses_custom_template_and_real_stats(
     mock_gh,
     ctx,
 ):
-    ctx[
-        "config"
-    ].messages.eligibility_notice = (
+    ctx["config"].messages.eligibility_notice = (
         "@{{ login }}: {{ role }}; merged={{ merged_prs }}; reviews={{ reviews }}"
     )
 
@@ -343,9 +354,10 @@ async def test_eligibility_notice_uses_custom_template_and_real_stats(
     ):
         await wf.handle_merged_pr(ctx, merged_pr_payload())
 
-    mock_gh.post_comment.assert_awaited_once()
+    notices = await queued_notifications(ctx)
 
-    assert all_comments(mock_gh)[0] == ("@alice: triager; merged=5; reviews=3")
+    assert len(notices) == 1
+    assert notices[0].body == "@alice: triager; merged=5; reviews=3"
 
 
 @pytest.mark.asyncio
@@ -365,9 +377,14 @@ async def test_second_qualifying_merge_does_not_repeat_notice(mock_gh, ctx):
         await wf.handle_merged_pr(ctx, merged_pr_payload(pr_number=5))
         await wf.handle_merged_pr(ctx, merged_pr_payload(pr_number=6))
 
-    assert len(eligibility_notices(mock_gh)) == 1
+    notices = await queued_notifications(ctx)
 
-    state = (await ctx["db"].execute(select(ContributorProgression))).scalars().one()
+    assert len(notices) == 1
+    assert notices[0].role == "triager"
+
+    state = (
+        await ctx["db"].execute(select(ContributorProgression))
+    ).scalars().one()
 
     assert state.highest_announced_role == "triager"
 
@@ -400,55 +417,57 @@ async def test_next_higher_role_is_announced_after_earlier_role(
         await wf.handle_merged_pr(ctx, merged_pr_payload(pr_number=5))
         await wf.handle_merged_pr(ctx, merged_pr_payload(pr_number=6))
 
-    notices = eligibility_notices(mock_gh)
+    notices = await queued_notifications(ctx)
 
     assert len(notices) == 2
-    assert "triager" in notices[0]
-    assert "admin" in notices[1]
+    assert {notice.role for notice in notices} == {"triager", "admin"}
 
-    state = (await ctx["db"].execute(select(ContributorProgression))).scalars().one()
+    bodies = {notice.role: notice.body for notice in notices}
+    assert "triager" in bodies["triager"]
+    assert "admin" in bodies["admin"]
+
+    state = (
+        await ctx["db"].execute(select(ContributorProgression))
+    ).scalars().one()
 
     assert state.highest_announced_role == "admin"
 
 
 @pytest.mark.asyncio
-async def test_announcement_state_is_not_advanced_when_comment_fails(
+async def test_announcement_state_advances_when_notification_is_queued(
     mock_gh,
     ctx,
 ):
-    mock_gh.post_comment = AsyncMock(side_effect=RuntimeError("GitHub unavailable"))
-
     wf = ProgressionWorkflow(mock_gh)
 
-    with (
-        patch.object(
-            wf,
-            "_stored_stats",
-            AsyncMock(return_value=eligibility_stats()),
-        ),
-        pytest.raises(RuntimeError, match="GitHub unavailable"),
+    with patch.object(
+        wf,
+        "_stored_stats",
+        AsyncMock(return_value=eligibility_stats()),
     ):
         await wf.handle_merged_pr(ctx, merged_pr_payload())
 
-    state = (await ctx["db"].execute(select(ContributorProgression))).scalars().one()
+    state = (
+        await ctx["db"].execute(select(ContributorProgression))
+    ).scalars().one()
 
-    assert state.highest_announced_role is None
+    notices = await queued_notifications(ctx)
+
+    assert state.highest_announced_role == "triager"
+    assert len(notices) == 1
+    assert notices[0].status == "pending"
+    mock_gh.post_comment.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_duplicate_merge_retries_failed_eligibility_notice_without_recommending_issues(
+async def test_duplicate_merge_does_not_duplicate_queued_eligibility_notice(
     mock_gh,
     ctx,
 ):
     ctx["new_contribution"] = False
-    mock_gh.post_comment = AsyncMock(
-        side_effect=[
-            RuntimeError("GitHub unavailable"),
-            None,
-        ]
-    )
 
     wf = ProgressionWorkflow(mock_gh)
+    recommend_issues = AsyncMock()
 
     with (
         patch.object(
@@ -459,32 +478,20 @@ async def test_duplicate_merge_retries_failed_eligibility_notice_without_recomme
         patch.object(
             wf,
             "_recommend_issues",
-            AsyncMock(),
-        ) as recommend_issues,
+            recommend_issues,
+        ),
     ):
-        with pytest.raises(RuntimeError, match="GitHub unavailable"):
-            await wf.handle_merged_pr(ctx, merged_pr_payload())
-
-        # Match the commit performed by release_delivery() after
-        # _dispatch() catches the workflow exception.
-        await ctx["db"].commit()
-
-        state = (
-            (await ctx["db"].execute(select(ContributorProgression))).scalars().one()
-        )
-
-        assert state.highest_announced_role is None
-
-        # The duplicate delivery must retry eligibility, not count
-        # the contribution or repeat issue recommendations.
+        await wf.handle_merged_pr(ctx, merged_pr_payload())
         await wf.handle_merged_pr(ctx, merged_pr_payload())
 
-    assert mock_gh.post_comment.await_count == 2
+    notices = await queued_notifications(ctx)
+
+    assert len(notices) == 1
+    assert notices[0].role == "triager"
+    assert notices[0].status == "pending"
+
     recommend_issues.assert_not_awaited()
-
-    state = (await ctx["db"].execute(select(ContributorProgression))).scalars().one()
-
-    assert state.highest_announced_role == "triager"
+    mock_gh.post_comment.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -758,18 +765,18 @@ def test_check_eligibility_does_not_use_github_permissions(mock_gh):
 
 
 # ---------------------------------------------------------------------------
-# Permanent active-day threshold tracking
+# Permanent active-day tracking
 # ---------------------------------------------------------------------------
 
 
-def test_active_day_threshold_is_recorded_when_reached():
+def test_active_day_tracking_records_observed_active_days():
     cfg = ProgressionConfig()
     state = ContributorProgression(
         owner="hiero",
         repo="sdk-js",
         user_id=101,
         highest_announced_role=None,
-        max_active_days_threshold=0,
+        max_active_days_seen=0,
     )
 
     effective = ProgressionWorkflow._effective_active_day_stats(
@@ -783,18 +790,18 @@ def test_active_day_threshold_is_recorded_when_reached():
         cfg,
     )
 
-    assert state.max_active_days_threshold == 30
+    assert state.max_active_days_seen == 30
     assert effective["active_days"] == 30
 
 
-def test_active_day_threshold_remains_satisfied_after_rolling_window_changes():
+def test_active_day_tracking_preserves_history_after_rolling_window_changes():
     cfg = ProgressionConfig()
     state = ContributorProgression(
         owner="hiero",
         repo="sdk-js",
         user_id=101,
         highest_announced_role=None,
-        max_active_days_threshold=0,
+        max_active_days_seen=0,
     )
 
     first_stats = {
@@ -823,12 +830,12 @@ def test_active_day_threshold_remains_satisfied_after_rolling_window_changes():
         cfg,
     )
 
-    assert state.max_active_days_threshold == 30
+    assert state.max_active_days_seen == 30
     assert effective["active_days"] == 30
     assert ProgressionWorkflow._check_eligibility(effective, cfg) == "triager"
 
 
-def test_active_day_tracking_stores_highest_configured_threshold_reached():
+def test_active_day_tracking_stores_observed_count_not_configured_threshold():
     cfg = progression_config()
 
     state = ContributorProgression(
@@ -836,7 +843,7 @@ def test_active_day_tracking_stores_highest_configured_threshold_reached():
         repo="sdk-js",
         user_id=101,
         highest_announced_role=None,
-        max_active_days_threshold=0,
+        max_active_days_seen=0,
     )
 
     effective = ProgressionWorkflow._effective_active_day_stats(
@@ -850,12 +857,11 @@ def test_active_day_tracking_stores_highest_configured_threshold_reached():
         cfg,
     )
 
-    # The highest configured threshold reached is admin's 30 days.
-    assert state.max_active_days_threshold == 30
+    assert state.max_active_days_seen == 35
     assert effective["active_days"] == 35
 
 
-def test_active_day_tracking_never_reduces_previous_threshold():
+def test_active_day_tracking_never_reduces_previous_maximum():
     cfg = ProgressionConfig()
 
     state = ContributorProgression(
@@ -863,7 +869,7 @@ def test_active_day_tracking_never_reduces_previous_threshold():
         repo="sdk-js",
         user_id=101,
         highest_announced_role=None,
-        max_active_days_threshold=60,
+        max_active_days_seen=60,
     )
 
     effective = ProgressionWorkflow._effective_active_day_stats(
@@ -877,8 +883,52 @@ def test_active_day_tracking_never_reduces_previous_threshold():
         cfg,
     )
 
-    assert state.max_active_days_threshold == 60
+    assert state.max_active_days_seen == 60
     assert effective["active_days"] == 60
+
+
+def test_active_day_tracking_rechecks_changed_role_thresholds():
+    cfg = ProgressionConfig(
+        roles=RoleThresholds(
+            triager=RoleRequirements(
+                min_merged_prs=50,
+                min_reviews=25,
+                min_active_days=50,
+            ),
+            admin=RoleRequirements(
+                min_merged_prs=70,
+                min_reviews=50,
+                min_active_days=75,
+            ),
+            maintainer=RoleRequirements(
+                min_merged_prs=100,
+                min_reviews=50,
+                min_active_days=100,
+            ),
+        )
+    )
+
+    state = ContributorProgression(
+        owner="hiero",
+        repo="sdk-js",
+        user_id=101,
+        highest_announced_role=None,
+        max_active_days_seen=60,
+    )
+
+    effective = ProgressionWorkflow._effective_active_day_stats(
+        {
+            "merged_prs": 70,
+            "reviews_given": 50,
+            "active_days": 10,
+            "activity_complete": True,
+        },
+        state,
+        cfg,
+    )
+
+    assert effective["active_days"] == 60
+    assert ProgressionWorkflow._check_eligibility(effective, cfg) == "triager"
 
 
 # ---------------------------------------------------------------------------
@@ -899,7 +949,7 @@ async def test_get_progression_state_creates_state(mock_gh, ctx):
     assert state.repo == "sdk-js"
     assert state.user_id == 101
     assert state.highest_announced_role is None
-    assert state.max_active_days_threshold == 0
+    assert state.max_active_days_seen == 0
 
 
 @pytest.mark.asyncio
@@ -912,7 +962,7 @@ async def test_get_progression_state_returns_existing_state(mock_gh, ctx):
     )
 
     first.highest_announced_role = "triager"
-    first.max_active_days_threshold = 30
+    first.max_active_days_seen = 30
     await ctx["db"].commit()
 
     second = await ProgressionWorkflow._get_progression_state(
@@ -923,7 +973,7 @@ async def test_get_progression_state_returns_existing_state(mock_gh, ctx):
     )
 
     assert second.highest_announced_role == "triager"
-    assert second.max_active_days_threshold == 30
+    assert second.max_active_days_seen == 30
 
 
 @pytest.mark.asyncio
@@ -1418,7 +1468,7 @@ async def test_stored_stats_uses_rolling_365_day_activity_window(
 
 
 @pytest.mark.asyncio
-async def test_concurrent_merges_post_a_single_eligibility_notice(
+async def test_concurrent_merges_queue_a_single_eligibility_notice(
     mock_gh,
     base_config,
     tmp_path,
@@ -1433,7 +1483,9 @@ async def test_concurrent_merges_post_a_single_eligibility_notice(
 
     from app.db.database import Base
 
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'progression.db'}")
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / 'progression.db'}"
+    )
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -1443,11 +1495,6 @@ async def test_concurrent_merges_post_a_single_eligibility_notice(
         class_=AsyncSession,
         expire_on_commit=False,
     )
-
-    async def slow_comment(*args, **kwargs):
-        await asyncio.sleep(0.05)
-
-    mock_gh.post_comment = AsyncMock(side_effect=slow_comment)
 
     stats = eligibility_stats()
 
@@ -1473,12 +1520,40 @@ async def test_concurrent_merges_post_a_single_eligibility_notice(
                     merged_pr_payload(pr_number=pr_number),
                 )
 
+                await session.commit()
+
     try:
         await asyncio.gather(
             merge(5),
             merge(6),
         )
+
+        async with factory() as session:
+            result = await session.execute(
+                select(ProgressionNotification).where(
+                    ProgressionNotification.owner == "hiero",
+                    ProgressionNotification.repo == "sdk-js",
+                    ProgressionNotification.user_id == 101,
+                    ProgressionNotification.role == "triager",
+                )
+            )
+            notices = list(result.scalars().all())
+
+            state = (
+                await session.execute(
+                    select(ContributorProgression).where(
+                        ContributorProgression.owner == "hiero",
+                        ContributorProgression.repo == "sdk-js",
+                        ContributorProgression.user_id == 101,
+                    )
+                )
+            ).scalar_one()
+
+            assert len(notices) == 1
+            assert notices[0].status == "pending"
+            assert state.highest_announced_role == "triager"
+
+        mock_gh.post_comment.assert_not_awaited()
+
     finally:
         await engine.dispose()
-
-    assert len(eligibility_notices(mock_gh)) == 1

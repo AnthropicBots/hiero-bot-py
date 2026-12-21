@@ -72,6 +72,79 @@ def test_legacy_progression_config_remains_valid():
     assert roles.maintainer.min_active_days == 0
 
 
+@pytest.mark.parametrize(
+    "legacy_value",
+    [
+        50,
+        "invalid",
+        [],
+        True,
+    ],
+)
+def test_legacy_progression_requirement_must_be_a_mapping(legacy_value):
+    with pytest.raises(TypeError, match="must be a mapping"):
+        RepoConfig.model_validate(
+            {
+                "repo": "hiero/sdk",
+                "workflows": {
+                    "progression": {
+                        "requirements_for_committer": legacy_value,
+                    }
+                },
+            }
+        )
+
+
+def test_conflicting_legacy_triager_aliases_are_rejected():
+    with pytest.raises(ValidationError, match="Multiple legacy progression fields"):
+        RepoConfig.model_validate(
+            {
+                "repo": "hiero/sdk",
+                "workflows": {
+                    "progression": {
+                        "requirements_for_junior_committer": {
+                            "min_merged_prs": 10,
+                            "min_reviews_given": 5,
+                        },
+                        "requirements_for_triager": {
+                            "min_merged_prs": 50,
+                            "min_reviews_given": 25,
+                        },
+                    }
+                },
+            }
+        )
+
+
+def test_explicit_role_configuration_takes_precedence_over_legacy_alias():
+    cfg = RepoConfig.model_validate(
+        {
+            "repo": "hiero/sdk",
+            "workflows": {
+                "progression": {
+                    "roles": {
+                        "triager": {
+                            "min_merged_prs": 20,
+                            "min_reviews": 10,
+                            "min_active_days": 15,
+                        }
+                    },
+                    "requirements_for_junior_committer": {
+                        "min_merged_prs": 50,
+                        "min_reviews_given": 25,
+                    },
+                }
+            },
+        }
+    )
+
+    triager = cfg.workflows.progression.roles.triager
+
+    assert triager.min_merged_prs == 20
+    assert triager.min_reviews == 10
+    assert triager.min_active_days == 15
+
+
 def test_legacy_progression_key_is_not_reported_as_unknown():
     unknown = find_unknown_keys(
         {

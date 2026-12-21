@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from uuid import uuid4
+
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.billing.gating import is_premium
-from app.db.models import ContributorProgression
+from app.db.models import ContributorProgression, ProgressionNotification
 from app.github.client import GitHubClient
 from app.messaging.renderer import render
 from app.utils import audit
@@ -107,44 +109,73 @@ class ProgressionWorkflow:
                 ROLE_ORDER.index(previous_role) if previous_role in ROLE_ORDER else -1
             )
 
-            announced = False
+            queued = False
 
             if (
                 eligible_for is not None
                 and ROLE_ORDER.index(eligible_for) > previous_index
             ):
-                await self._gh.post_comment(
-                    owner,
-                    repo,
-                    pr_number,
-                    self._build_eligibility_notice(
-                        login,
-                        eligible_for,
-                        merged_prs=effective_stats["merged_prs"],
-                        reviews=effective_stats["reviews_given"],
-                        check_eligibility_available=is_premium(ctx.get("account")),
-                        overrides=ctx["config"].messages,
-                    ),
-                    inst,
+                notice_id = uuid4().hex
+                notice_body = self._build_eligibility_notice(
+                    login,
+                    eligible_for,
+                    merged_prs=effective_stats["merged_prs"],
+                    reviews=effective_stats["reviews_given"],
+                    check_eligibility_available=is_premium(ctx.get("account")),
+                    overrides=ctx["config"].messages,
                 )
 
-                # Update the announcement state only after GitHub accepts
-                # the comment.
+                dialect = db.get_bind().dialect.name
+
+                if dialect == "sqlite":
+                    insert_stmt = sqlite_insert(ProgressionNotification)
+                elif dialect == "postgresql":
+                    insert_stmt = postgresql_insert(ProgressionNotification)
+                else:
+                    raise RuntimeError(
+                        "Unsupported database dialect for progression "
+                        f"notifications: {dialect}"
+                    )
+
+                insert_result = await db.execute(
+                    insert_stmt.values(
+                        id=notice_id,
+                        owner=owner,
+                        repo=repo,
+                        user_id=user_id,
+                        installation_id=inst,
+                        pr_number=pr_number,
+                        role=eligible_for,
+                        body=notice_body,
+                    ).on_conflict_do_nothing(
+                        index_elements=[
+                            ProgressionNotification.owner,
+                            ProgressionNotification.repo,
+                            ProgressionNotification.user_id,
+                            ProgressionNotification.role,
+                        ],
+                    )
+                )
+
+                # The outbox intent and contributor state are committed
+                # together. Delivery is handled by the retry worker.
+                # A successful insert or a uniqueness conflict both mean
+                # that a durable notification exists for this role.
                 state.highest_announced_role = eligible_for
-                announced = True
+                queued = True
 
             reason = (
                 f"Post-merge eligibility check: eligible_for={eligible_for}, "
                 f"previously_announced={previous_role}"
             )
 
-            if eligible_for and not announced:
-                reason += " (no higher role to announce)"
+            if eligible_for and not queued:
+                reason += " (no higher role to queue)"
 
             await audit.record(
                 db,
                 action=(
-                    "contributor.role_suggested" if announced else "workflow.skipped"
+                    "contributor.role_suggested" if queued else "workflow.skipped"
                 ),
                 owner=owner,
                 repo=repo,
@@ -155,7 +186,8 @@ class ProgressionWorkflow:
                     **effective_stats,
                     "previously_announced": previous_role,
                     "eligible_for": eligible_for,
-                    "announced": announced,
+                    "queued": queued,
+                    "outbox_recorded": queued,
                 },
             )
 
@@ -322,7 +354,7 @@ class ProgressionWorkflow:
             "repo": repo,
             "user_id": user_id,
             "highest_announced_role": None,
-            "max_active_days_threshold": 0,
+            "max_active_days_seen": 0,
         }
 
         dialect = db.get_bind().dialect.name
@@ -365,26 +397,15 @@ class ProgressionWorkflow:
         state: ContributorProgression,
         cfg,
     ) -> dict:
-        """Preserve active-day thresholds once they have been reached."""
-        reached_thresholds = [
-            getattr(cfg.roles, role).min_active_days
-            for role in ROLE_ORDER
-            if stats["active_days"] >= getattr(cfg.roles, role).min_active_days
-        ]
-
-        highest_reached_threshold = max(reached_thresholds, default=0)
-
-        state.max_active_days_threshold = max(
-            state.max_active_days_threshold,
-            highest_reached_threshold,
+        """Preserve the highest observed active-day count across rolling windows."""
+        state.max_active_days_seen = max(
+            state.max_active_days_seen,
+            stats["active_days"],
         )
 
         return {
             **stats,
-            "active_days": max(
-                stats["active_days"],
-                state.max_active_days_threshold,
-            ),
+            "active_days": state.max_active_days_seen,
         }
 
     @staticmethod
