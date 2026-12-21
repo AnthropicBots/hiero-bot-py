@@ -306,6 +306,36 @@ async def test_activity_webhook_edits_and_non_merge_pr_actions_use_event_actor_a
 
 
 @pytest.mark.asyncio
+async def test_edited_comment_without_updated_at_is_not_credited_via_created_at(db):
+    """An 'edited' comment/review event with no updated_at is an unexpected,
+    incomplete payload (GitHub always sets updated_at, even equal to
+    created_at for a never-edited comment). _activity_entries() must not
+    fall back to created_at in that case: created_at is the *original*
+    post time, so crediting it would attribute the edit to the wrong day
+    (or before this repo's tracking window even started) instead of simply
+    skipping an entry it cannot date correctly."""
+    router, _, _ = make_router(config=None)
+    await add_activity_tracking(db)
+    body = {
+        "action": "edited",
+        "repository": {"owner": {"login": "Hiero"}, "name": "SDK"},
+        "installation": {"id": 7},
+        "sender": {"login": "editor", "id": 301, "type": "User"},
+        "comment": {
+            "user": {"login": "original-author", "id": 101, "type": "User"},
+            "created_at": "2026-12-01T00:00:00Z",
+            # updated_at deliberately omitted.
+        },
+    }
+
+    await router.handle(
+        make_request({"X-GitHub-Event": "issue_comment"}, body), db
+    )
+
+    assert await db.scalar(select(ContributorActivityDay.user_id)) is None
+
+
+@pytest.mark.asyncio
 async def test_webhooks_record_all_activity_types_and_push_commit_authors(db):
     router, gh, _ = make_router(config=None)
     await add_activity_tracking(db)

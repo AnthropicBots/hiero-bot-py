@@ -831,6 +831,90 @@ async def test_reconciliation_continues_after_branch_is_deleted(db, monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_reconciliation_visits_every_branch_exactly_once_across_runs(
+    db, monkeypatch
+):
+    """Forces a DB round-trip (persist + resume) at every single page and
+    every single branch transition across a three-branch scan — the
+    harshest possible test of the branch_cursor carried in AccountRepo: if
+    the GraphQL "after" cursor used to fetch the next branch were ever
+    reset or dropped on a commits->branches transition, this would revisit
+    "main" instead of advancing to "feature-a"/"feature-b", or loop
+    forever instead of completing. Regression test for a reviewer claim
+    that the cursor is dropped on that transition; not reproduced against
+    this code, but worth locking in given how central this path is."""
+    monkeypatch.setattr(contribution_backfill, "MAX_PAGES", 1)
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+
+    account = Account(
+        github_installation_id=17,
+        github_account_id=23,
+        org_login="Org",
+        account_type="Organization",
+    )
+    db.add(account)
+    await db.flush()
+    db.add(AccountRepo(account_id=account.id, repo_name="Repo"))
+    await db.commit()
+
+    now = datetime.now(UTC)
+    branches = ["main", "feature-a", "feature-b"]
+
+    class GitHubHistory:
+        def __init__(self):
+            self.commit_branches = []
+
+        async def get(self, path, installation_id, *, params=None):
+            if path == "/repos/Org/Repo/events":
+                return []
+            assert path == "/repos/Org/Repo/commits"
+            branch = params["sha"]
+            self.commit_branches.append(branch)
+            return [
+                {
+                    "author": {
+                        "id": 500 + branches.index(branch),
+                        "login": "user",
+                        "type": "User",
+                    },
+                    "commit": {"author": {"date": now.isoformat()}},
+                }
+            ]
+
+        async def post(self, path, installation_id, *, json):
+            assert path == "/graphql"
+            assert installation_id == 17
+            cursor = json["variables"]["after"]
+            index = 0 if cursor is None else branches.index(cursor.replace("-cursor", "")) + 1
+            if index >= len(branches):
+                return _branch_page(None, None)
+            has_next = index < len(branches) - 1
+            return _branch_page(branches[index], f"{branches[index]}-cursor", has_next)
+
+    github = GitHubHistory()
+    for _ in range(20):
+        async with sessions() as chk:
+            repo = await chk.scalar(select(AccountRepo))
+        if repo is not None and repo.activity_reconcile_source is None and github.commit_branches:
+            break
+        await contribution_backfill.reconcile_recent_activity(github, sessions)
+
+    async with sessions() as check:
+        repo = await check.scalar(select(AccountRepo))
+        user_ids = (
+            await check.scalars(
+                select(ContributorActivityDay.user_id).order_by(
+                    ContributorActivityDay.user_id
+                )
+            )
+        ).all()
+
+    assert repo.activity_reconcile_source is None
+    assert github.commit_branches == ["main", "feature-a", "feature-b"]
+    assert user_ids == [500, 501, 502]
+
+
+@pytest.mark.asyncio
 async def test_reconciliation_finds_branch_added_before_saved_cursor(
     db, monkeypatch
 ):

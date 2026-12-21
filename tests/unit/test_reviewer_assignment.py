@@ -250,3 +250,45 @@ async def test_redelivery_does_not_repeat_reviewer_assignment(mock_gh, ctx):
     # Redelivery of the identical event for the same PR.
     await wf.handle_pr_opened(ctx, payload)
     mock_gh.request_reviewers.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_notification_failure_after_assignment_does_not_duplicate_on_retry(
+    mock_gh, ctx
+):
+    """request_reviewers() succeeding and then the notification comment (or
+    anything after it) failing must not cause a redelivery to repeat
+    request_reviewers() or post a second mention comment. The audit record
+    is committed right after request_reviewers() succeeds — before the
+    notify comment — specifically so this failure window leaves the
+    idempotency guard already armed."""
+    ctx["config"].workflows.reviewer_assignment.enabled = True
+    ctx["config"].workflows.reviewer_assignment.notify_comment = "mention"
+
+    mock_gh.get_file_content = AsyncMock(
+        return_value=reviewers_file(
+            [
+                {"login": "bob", "available": True},
+            ]
+        )
+    )
+    mock_gh.post_comment = AsyncMock(side_effect=RuntimeError("GitHub 500"))
+
+    wf = ReviewerAssignmentWorkflow(mock_gh)
+    payload = make_payload()
+
+    with pytest.raises(RuntimeError):
+        await wf.handle_pr_opened(ctx, payload)
+
+    mock_gh.request_reviewers.assert_awaited_once()
+    mock_gh.post_comment.assert_awaited_once()
+
+    # Redelivery of the identical event: the assignment already succeeded
+    # and was recorded, so this must not call request_reviewers again, and
+    # — since the notification is not independently recoverable (see the
+    # comment in handle_pr_opened) — must not retry the comment either.
+    mock_gh.post_comment = AsyncMock()
+    await wf.handle_pr_opened(ctx, payload)
+
+    mock_gh.request_reviewers.assert_awaited_once()
+    mock_gh.post_comment.assert_not_awaited()

@@ -110,7 +110,19 @@ def _activity_entries(
         if event == "pull_request_review" and payload.get("action") == "submitted":
             timestamp = activity.get("submitted_at") or activity.get("created_at")
         elif payload.get("action") == "edited":
-            timestamp = activity.get("updated_at") or activity.get("created_at")
+            # Deliberately no `or activity.get("created_at")` fallback here:
+            # created_at describes when the comment/review was originally
+            # posted, not when this edit happened, and crediting the editor
+            # on the original creation day (possibly a prior UTC day, or
+            # before this repo's tracking window even started) would be
+            # wrong, not just imprecise. GitHub populates updated_at on
+            # every comment/review object even when it has never been
+            # edited (equal to created_at at creation time), so a missing
+            # updated_at here means an unexpected/incomplete payload. The
+            # caller already treats a None timestamp as "skip this entry"
+            # (see the `occurred_at is None` check in handle()), so
+            # rejecting rather than guessing is the safe default.
+            timestamp = activity.get("updated_at")
         else:
             timestamp = activity.get("created_at") or activity.get("updated_at")
         return [(sender or activity.get("user") or {}, timestamp)]

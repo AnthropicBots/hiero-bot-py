@@ -238,20 +238,27 @@ class ReviewerAssignmentWorkflow:
             installation_id,
         )
 
-        if cfg.notify_comment == "mention":
-            mentions = " ".join(
-                f"@{reviewer}"
-                for reviewer in selected_reviewers
-            )
-
-            await self._gh.post_comment(
-                owner,
-                repo,
-                pr_number,
-                f"{mentions} please review this PR 🙏",
-                installation_id,
-            )
-
+        # The idempotency guard above only protects a retry that starts
+        # fresh — it does nothing for a failure *between* request_reviewers()
+        # succeeding and this audit record landing. request_reviewers()
+        # itself is reasonably safe to repeat (GitHub does not duplicate an
+        # already-requested reviewer), but the notify_comment below is not:
+        # it creates a new, visible PR comment every time it runs. So the
+        # audit record — which is what the guard above checks — is written
+        # and committed here, immediately after the GitHub assignment call
+        # and *before* the notification comment, rather than after both.
+        #
+        # The tradeoff this accepts: if posting the notification comment
+        # itself fails (or the process dies between the commit above and
+        # that call), a redelivery will see this audit row, take the early
+        # return above, and the mention comment is simply never posted —
+        # a silently skipped notification, not a duplicate one. That is a
+        # deliberate choice: a missed "please review" mention is low-harm
+        # and easily noticed by the reviewer checking the PR directly,
+        # whereas a duplicated public comment is visible noise with no
+        # clean way to retract it. Making the notification itself
+        # independently recoverable (e.g. its own completion marker) would
+        # close this remaining gap but is not attempted here.
         await audit.record(
             db,
             action="pr.reviewer_assigned",
@@ -266,5 +273,18 @@ class ReviewerAssignmentWorkflow:
                 "strategy": cfg.strategy,
             },
         )
-
         await db.commit()
+
+        if cfg.notify_comment == "mention":
+            mentions = " ".join(
+                f"@{reviewer}"
+                for reviewer in selected_reviewers
+            )
+
+            await self._gh.post_comment(
+                owner,
+                repo,
+                pr_number,
+                f"{mentions} please review this PR 🙏",
+                installation_id,
+            )
