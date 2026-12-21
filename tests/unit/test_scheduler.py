@@ -179,7 +179,7 @@ def test_start_registers_scheduler_jobs():
     ):
         scheduler.start()
 
-    assert mock_add_job.call_count == 8
+    assert mock_add_job.call_count == 9
     mock_start.assert_called_once()
 
     stale_job = mock_add_job.call_args_list[0].kwargs
@@ -188,7 +188,13 @@ def test_start_registers_scheduler_jobs():
     contribution_backfill_job = mock_add_job.call_args_list[3].kwargs
     activity_reconcile_job = mock_add_job.call_args_list[4].kwargs
     milestone_notice_job = mock_add_job.call_args_list[5].kwargs
-    pr_health_ci_job = mock_add_job.call_args_list[6].kwargs
+    progression_notification_job = mock_add_job.call_args_list[6].kwargs
+    pr_health_ci_job = mock_add_job.call_args_list[7].kwargs
+
+    assert progression_notification_job["id"] == "progression_notifications"
+    assert progression_notification_job["minutes"] == 1
+    assert progression_notification_job["coalesce"] is True
+    assert progression_notification_job["max_instances"] == 1
 
     assert pr_health_ci_job["id"] == "pr_health_ci"
     assert pr_health_ci_job["seconds"] == 30
@@ -236,7 +242,7 @@ def test_start_registers_scheduler_jobs():
     assert stale_fields["minute"].expressions[0].first == 0
     assert str(stale_trigger.timezone) == "UTC"
 
-    delivery_gc_call = mock_add_job.call_args_list[7]
+    delivery_gc_call = mock_add_job.call_args_list[8]
     assert delivery_gc_call.kwargs["id"] == "webhook_delivery_gc"
     assert delivery_gc_call.kwargs["coalesce"] is True
     assert delivery_gc_call.kwargs["max_instances"] == 1

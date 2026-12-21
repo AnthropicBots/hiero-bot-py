@@ -137,7 +137,7 @@ class ProgressionWorkflow:
                         f"notifications: {dialect}"
                     )
 
-                insert_result = await db.execute(
+                await db.execute(
                     insert_stmt.values(
                         id=notice_id,
                         owner=owner,
