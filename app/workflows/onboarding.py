@@ -168,33 +168,57 @@ class OnboardingWorkflow:
         owner, repo, inst = ctx["owner"], ctx["repo"], ctx["installation_id"]
         db = ctx["db"]
 
-        if cfg.welcome_first_time_only:
-            first_time = await self._is_first_time(ctx, login, issue_number, issue)
-            if not first_time:
-                log.debug(
-                    "@%s is an established contributor in %s/%s — no welcome",
-                    login,
-                    owner,
-                    repo,
-                )
-                return
-
-        msg = self._build_welcome(login, cfg, ctx["config"].branding.name)
-        await self._gh.post_comment(owner, repo, issue_number, msg, inst)
-
-        await audit.record(
-            db,
-            action="contributor.welcomed",
-            owner=owner,
-            repo=repo,
-            target_number=issue_number,
-            target_login=login,
-            reason="First-time contributor",
+        # Retry-safety: a GitHub redelivery of this *same* issue-opened
+        # event can arrive after an earlier attempt already posted the
+        # welcome comment and committed its audit record, but then failed
+        # before mentor assignment completed (the delivery claim is
+        # released on any dispatch-handler failure — see _dispatch() in
+        # app.github.webhooks — which makes such a redelivery possible).
+        # Scoping this check to the exact issue_number, not just the
+        # login, is what distinguishes "this exact event already partially
+        # ran" from "this login was welcomed on some earlier, unrelated
+        # issue" (the latter is _already_welcomed()'s job, used below for
+        # first-time detection, and must not short-circuit this check).
+        retrying_completed_welcome = await self._welcome_recorded_for_issue(
+            ctx, login, issue_number
         )
-        await db.commit()
 
-        # Assign mentor
-        if cfg.auto_assign_mentor and ctx["config"].mentor_team:
+        if not retrying_completed_welcome:
+            if cfg.welcome_first_time_only:
+                first_time = await self._is_first_time(ctx, login, issue_number, issue)
+                if not first_time:
+                    log.debug(
+                        "@%s is an established contributor in %s/%s — no welcome",
+                        login,
+                        owner,
+                        repo,
+                    )
+                    return
+
+            msg = self._build_welcome(login, cfg, ctx["config"].branding.name)
+            await self._gh.post_comment(owner, repo, issue_number, msg, inst)
+
+            await audit.record(
+                db,
+                action="contributor.welcomed",
+                owner=owner,
+                repo=repo,
+                target_number=issue_number,
+                target_login=login,
+                reason="First-time contributor",
+            )
+            await db.commit()
+
+        # Assign mentor. This check is independently retry-safe rather than
+        # relying on whether the welcome block above just ran: a redelivery
+        # that finds the welcome already recorded for this issue (above)
+        # still needs to complete mentor assignment if an earlier attempt
+        # never got that far.
+        if (
+            cfg.auto_assign_mentor
+            and ctx["config"].mentor_team
+            and not await self._already_mentor_assigned(ctx, issue_number, login)
+        ):
             await self._assign_mentor(ctx, issue_number, login)
 
     async def handle_self_assign(self, ctx: dict, payload: dict) -> None:
@@ -309,6 +333,59 @@ class OnboardingWorkflow:
             return result.scalar() is not None
         except Exception as exc:
             log.warning("Could not check welcome history for @%s: %s", login, exc)
+            return False
+
+    async def _welcome_recorded_for_issue(
+        self, ctx: dict, login: str, issue_number: int
+    ) -> bool:
+        """Unlike _already_welcomed() (any issue, for first-time detection),
+        this is scoped to the exact issue — it answers "did *this* event's
+        welcome step already complete", which is what retry-safety needs."""
+        try:
+            result = await ctx["db"].execute(
+                select(AuditLog.id)
+                .where(
+                    AuditLog.owner == ctx["owner"],
+                    AuditLog.repo == ctx["repo"],
+                    AuditLog.target_number == issue_number,
+                    func.lower(AuditLog.target_login) == login.lower(),
+                    AuditLog.action == "contributor.welcomed",
+                )
+                .limit(1)
+            )
+            return result.scalar() is not None
+        except Exception as exc:
+            log.warning(
+                "Could not check welcome history for @%s on #%s: %s",
+                login,
+                issue_number,
+                exc,
+            )
+            return False
+
+    async def _already_mentor_assigned(
+        self, ctx: dict, issue_number: int, login: str
+    ) -> bool:
+        try:
+            result = await ctx["db"].execute(
+                select(AuditLog.id)
+                .where(
+                    AuditLog.owner == ctx["owner"],
+                    AuditLog.repo == ctx["repo"],
+                    AuditLog.target_number == issue_number,
+                    func.lower(AuditLog.target_login) == login.lower(),
+                    AuditLog.action == "contributor.mentor_assigned",
+                )
+                .limit(1)
+            )
+            return result.scalar() is not None
+        except Exception as exc:
+            log.warning(
+                "Could not check mentor-assignment history for @%s on #%s: %s",
+                login,
+                issue_number,
+                exc,
+            )
             return False
 
     async def _has_no_prior_issues(

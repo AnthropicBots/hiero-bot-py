@@ -186,6 +186,48 @@ async def test_assigns_mentor_when_enabled(mock_gh, ctx):
     assert "mentor1" in mock_gh.add_assignees.call_args[0][3]
 
 
+@pytest.mark.asyncio
+async def test_redelivery_completes_mentor_assignment_without_reposting_welcome(
+    mock_gh, ctx
+):
+    """Simulates a GitHub redelivery of the same issues:opened event after an
+    earlier attempt posted the welcome comment and committed its audit
+    record, but then failed during mentor assignment (e.g. the delivery
+    claim release path in app.github.webhooks._dispatch). The redelivery
+    must complete mentor assignment without posting a second welcome."""
+    mock_gh.get = only_own_issue()
+    ctx["config"].workflows.onboarding.auto_assign_mentor = True
+    ctx["config"].teams.mentors = "mentors"
+    wf = OnboardingWorkflow(mock_gh)
+    payload = make_payload()
+
+    mock_gh.add_assignees = AsyncMock(side_effect=RuntimeError("GitHub 500"))
+    with pytest.raises(RuntimeError):
+        await wf.handle_new_contributor(ctx, payload)
+
+    # First attempt: welcome posted and committed, mentor assignment failed.
+    mock_gh.post_comment.assert_awaited_once()
+    mock_gh.add_assignees.assert_awaited_once()
+
+    # Redelivery of the identical event.
+    mock_gh.add_assignees = AsyncMock()
+    await wf.handle_new_contributor(ctx, payload)
+
+    # Mentor assignment now completes (add_assignees + its own
+    # mentor-announcement comment), but the *welcome* is not reposted: only
+    # one of the two post_comment calls contains the welcome text, the
+    # other is _assign_mentor's own "mentor assigned" announcement.
+    mock_gh.add_assignees.assert_awaited_once()
+    assert "mentor1" in mock_gh.add_assignees.call_args[0][3]
+    assert mock_gh.post_comment.await_count == 2
+    welcome_calls = [
+        call
+        for call in mock_gh.post_comment.await_args_list
+        if "Welcome to Hiero" in call.args[3]
+    ]
+    assert len(welcome_calls) == 1
+
+
 # ── Self-assignment ───────────────────────────────────────────
 
 

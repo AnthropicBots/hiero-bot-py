@@ -673,6 +673,27 @@ class WebhookRouter:
                 ctx.get("owner"),
                 ctx.get("repo"),
             )
+            # KNOWN LIMITATION, not addressed by _dispatch()'s delivery-claim
+            # release (see its comment above): this swallows the exception
+            # before it can ever reach _dispatch(), so a failed step here
+            # (quality gates, reviewer assignment, health scoring, PR-size
+            # labeling, conflict labeling) does not release the delivery
+            # claim and is never retried — the same class of bug
+            # _dispatch() was fixed for, just one level further down.
+            #
+            # This has deliberately NOT been fixed the same way (blindly
+            # re-running all of handle_pr_opened()'s steps on redelivery
+            # would risk duplicate GitHub side effects — e.g. a second
+            # reviewer-assignment comment or a second PR-size label pass —
+            # from steps that already succeeded, exactly the per-step
+            # idempotency risk flagged for OnboardingWorkflow above, except
+            # multiplied across five independent workflows here). Fixing
+            # this properly needs either an idempotency audit of each step
+            # (wf_pr.handle_pr_opened, wf_reviewer.handle_pr_opened, health
+            # scoring, PRSizeWorkflow.label_pr, ConflictLabelWorkflow) or
+            # per-step completion tracking analogous to
+            # OnboardingWorkflow's audit-log checks, neither of which this
+            # patch attempts.
 
     #  Slash commands
 
