@@ -1398,11 +1398,12 @@ async def test_dispatch_pull_request_synchronize_skips_reviewer_assignment(ctx):
 
 @pytest.mark.asyncio
 async def test_failed_pr_substep_still_runs_remaining_steps_and_is_retried(ctx):
-    """A failing PR substep (reviewer assignment here) must not skip the
-    steps that come after it in the same delivery (pre-existing isolation
-    guarantee), but must still surface to _dispatch() so the delivery claim
-    is released and a redelivery is retried — and the retry must not repeat
-    the steps that already succeeded on the first attempt."""
+    """A failing PR substep must not skip later steps in the same delivery.
+
+    The failure must surface to _dispatch() so the delivery can be retried.
+    On redelivery, the failed reviewer-assignment step is retried. Earlier
+    successful steps may run again and must remain safe to repeat.
+    """
     ctx["config"].workflows.pr_health.signals.ci_passing.enabled = False
     ctx["delivery_id"] = "pr-step-failure"
     router, _gh, _ = make_router()
@@ -1423,7 +1424,16 @@ async def test_failed_pr_substep_still_runs_remaining_steps_and_is_retried(ctx):
         # than raising out of handle() / _dispatch() to the caller.
         await router._dispatch(
             "pull_request",
-            {"action": "opened", "pull_request": {"draft": False}},
+            {
+                "action": "opened",
+                "pull_request": {
+                    "state": "open",
+                    "number": 1,
+                    "draft": False,
+                    "head": {"sha": "a" * 40},
+                    "user": {"login": "alice"},
+                },
+            },
             ctx,
         )
 
@@ -1436,7 +1446,16 @@ async def test_failed_pr_substep_still_runs_remaining_steps_and_is_retried(ctx):
         # delivery claim is released and GitHub or an operator retries it).
         await router._dispatch(
             "pull_request",
-            {"action": "opened", "pull_request": {"draft": False}},
+            {
+                "action": "opened",
+                "pull_request": {
+                    "state": "open",
+                    "number": 1,
+                    "draft": False,
+                    "head": {"sha": "a" * 40},
+                    "user": {"login": "alice"},
+                },
+            },
             ctx,
         )
 
