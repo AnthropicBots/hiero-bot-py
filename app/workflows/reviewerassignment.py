@@ -144,6 +144,32 @@ class ReviewerAssignmentWorkflow:
         if not author:
             return
 
+        # Idempotency guard: unlike the other PR-opened steps (quality
+        # gates, health scoring, PR-size/conflict labeling), this step has
+        # no natural "re-sync to current state" behavior — re-running it
+        # would call request_reviewers() again and could post a second
+        # "@reviewer please review" comment, and would double-count this
+        # PR in the round-robin assignment_counts used for future
+        # assignments. A webhook redelivery for the same PR (e.g. after a
+        # later step in _handle_pull_request failed and the delivery claim
+        # was released for retry) must not repeat an assignment that
+        # already succeeded.
+        if await db.scalar(
+            select(AuditLog.id).where(
+                AuditLog.action == "pr.reviewer_assigned",
+                AuditLog.owner == owner,
+                AuditLog.repo == repo,
+                AuditLog.target_number == pr_number,
+            )
+        ):
+            log.debug(
+                "Reviewers already assigned for %s/%s#%s; skipping (likely a redelivery)",
+                owner,
+                repo,
+                pr_number,
+            )
+            return
+
         reviewers = await self._load_reviewers(
             owner,
             repo,

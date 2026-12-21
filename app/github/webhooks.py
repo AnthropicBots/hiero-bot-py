@@ -616,19 +616,28 @@ class WebhookRouter:
         account = ctx.get("account")
         premium = account is not None and is_premium(account)
 
+        # Each step is isolated: one failing (e.g. GitHub rejecting a reviewer
+        # request with 422) must not silently skip the steps after it. Any
+        # step names collected into `failed_steps` are raised as a single
+        # exception once every step has had a chance to run, so _dispatch()'s
+        # existing failure handling (log + release the delivery claim for
+        # retry) still applies, without abandoning the step-isolation
+        # guarantee above.
+        failed_steps: list[str] = []
+
         if action in ("opened", "ready_for_review", "synchronize", "reopened"):
-            # Each step is isolated: one failing (e.g. GitHub rejecting a reviewer
-            # request with 422) must not silently skip the steps after it.
-            await self._run_step(
+            if not await self._run_step(
                 "quality gates", wf_pr.handle_pr_opened(ctx, payload, action), ctx
-            )
+            ):
+                failed_steps.append("quality gates")
 
             # Reviewer assignment is a Premium feature (AI-powered rota).
             if action in ("opened", "ready_for_review"):
                 if premium:
-                    await self._run_step(
+                    if not await self._run_step(
                         "reviewer assignment", wf_reviewer.handle_pr_opened(ctx, payload), ctx
-                    )
+                    ):
+                        failed_steps.append("reviewer assignment")
                 else:
                     log.debug(
                         "Skipping reviewer assignment for %s/%s — account is not premium",
@@ -637,24 +646,47 @@ class WebhookRouter:
                     )
 
             # PR health scoring is available to all accounts (free feature).
-            await self._run_step("health scoring", self._schedule_health_score(ctx, payload), ctx)
-            if not pr.get("draft"):
-                await self._run_step(
-                    "PR size labeling", PRSizeWorkflow(self._gh).label_pr(ctx, pr.get("number")), ctx
-                )
+            if not await self._run_step(
+                "health scoring", self._schedule_health_score(ctx, payload), ctx
+            ):
+                failed_steps.append("health scoring")
+            if not pr.get("draft") and not await self._run_step(
+                "PR size labeling", PRSizeWorkflow(self._gh).label_pr(ctx, pr.get("number")), ctx
+            ):
+                failed_steps.append("PR size labeling")
 
-            if not pr.get("draft"):
-                await self._run_step(
-                    "conflict labeling",
-                    ConflictLabelWorkflow(self._gh).handle_pr_event(ctx, payload, action),
-                    ctx,
-                )
+            if not pr.get("draft") and not await self._run_step(
+                "conflict labeling",
+                ConflictLabelWorkflow(self._gh).handle_pr_event(ctx, payload, action),
+                ctx,
+            ):
+                failed_steps.append("conflict labeling")
 
         elif action == "edited" and not pr.get("draft") and "body" in (payload.get("changes") or {}):
-            await self._run_step("health scoring", self._schedule_health_score(ctx, payload), ctx)
+            if not await self._run_step(
+                "health scoring", self._schedule_health_score(ctx, payload), ctx
+            ):
+                failed_steps.append("health scoring")
 
         elif action == "closed" and pr.get("merged"):
             await wf_prog.handle_merged_pr(ctx, payload)
+
+        if failed_steps:
+            # Re-raising here (rather than inside _run_step) is what lets
+            # _dispatch()'s existing except-Exception block see the failure
+            # and release the webhook delivery claim, without losing the
+            # per-step isolation above: every step was already attempted.
+            #
+            # Of the five steps above, quality gates, health scoring, PR-size
+            # labeling, and conflict labeling all re-sync current PR state
+            # (editing an existing bot comment / re-applying the same label)
+            # rather than appending, so re-running them on retry is already
+            # safe. Reviewer assignment was the one exception — see the
+            # idempotency guard added to ReviewerAssignmentWorkflow.handle_pr_opened.
+            raise RuntimeError(
+                f"PR step(s) failed for {ctx.get('owner')}/{ctx.get('repo')}#"
+                f"{pr.get('number')}: {', '.join(failed_steps)}"
+            )
 
     async def _schedule_health_score(self, ctx: dict, payload: dict) -> None:
         if wait_for_ci(ctx["config"]):
@@ -663,7 +695,13 @@ class WebhookRouter:
             await PRHealthWorkflow(self._gh).score_pr(ctx, payload)
 
     @staticmethod
-    async def _run_step(name: str, step, ctx: dict) -> None:
+    async def _run_step(name: str, step, ctx: dict) -> bool:
+        """Run one PR substep in isolation. Returns False (and logs) on any
+        exception instead of raising, so a failure here never skips the
+        remaining steps for this delivery; the caller collects failed step
+        names and raises once, after every step has been attempted, so
+        _dispatch() can still see the failure and release the delivery claim
+        for retry (see _handle_pull_request)."""
         try:
             await step
         except Exception:
@@ -673,27 +711,8 @@ class WebhookRouter:
                 ctx.get("owner"),
                 ctx.get("repo"),
             )
-            # KNOWN LIMITATION, not addressed by _dispatch()'s delivery-claim
-            # release (see its comment above): this swallows the exception
-            # before it can ever reach _dispatch(), so a failed step here
-            # (quality gates, reviewer assignment, health scoring, PR-size
-            # labeling, conflict labeling) does not release the delivery
-            # claim and is never retried — the same class of bug
-            # _dispatch() was fixed for, just one level further down.
-            #
-            # This has deliberately NOT been fixed the same way (blindly
-            # re-running all of handle_pr_opened()'s steps on redelivery
-            # would risk duplicate GitHub side effects — e.g. a second
-            # reviewer-assignment comment or a second PR-size label pass —
-            # from steps that already succeeded, exactly the per-step
-            # idempotency risk flagged for OnboardingWorkflow above, except
-            # multiplied across five independent workflows here). Fixing
-            # this properly needs either an idempotency audit of each step
-            # (wf_pr.handle_pr_opened, wf_reviewer.handle_pr_opened, health
-            # scoring, PRSizeWorkflow.label_pr, ConflictLabelWorkflow) or
-            # per-step completion tracking analogous to
-            # OnboardingWorkflow's audit-log checks, neither of which this
-            # patch attempts.
+            return False
+        return True
 
     #  Slash commands
 

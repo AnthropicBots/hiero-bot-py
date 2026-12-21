@@ -220,3 +220,33 @@ async def test_reviewer_assignment_missing_or_ghost_author(mock_gh, ctx, user_va
 
     await wf.handle_pr_opened(ctx, payload)
     mock_gh.request_reviewers.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_redelivery_does_not_repeat_reviewer_assignment(mock_gh, ctx):
+    """A webhook redelivery of the same pull_request#opened event (e.g. one
+    triggered by _handle_pull_request releasing the delivery claim because a
+    *later* PR substep failed) must not re-run a reviewer assignment that
+    already completed: unlike quality gates / health scoring / labeling,
+    this step has no natural re-sync behavior, so repeating it would
+    request reviewers a second time, post a second "please review" mention,
+    and double-count the PR in the round-robin assignment counts."""
+    ctx["config"].workflows.reviewer_assignment.enabled = True
+
+    mock_gh.get_file_content = AsyncMock(
+        return_value=reviewers_file(
+            [
+                {"login": "bob", "available": True},
+            ]
+        )
+    )
+
+    wf = ReviewerAssignmentWorkflow(mock_gh)
+    payload = make_payload()
+
+    await wf.handle_pr_opened(ctx, payload)
+    mock_gh.request_reviewers.assert_awaited_once()
+
+    # Redelivery of the identical event for the same PR.
+    await wf.handle_pr_opened(ctx, payload)
+    mock_gh.request_reviewers.assert_awaited_once()

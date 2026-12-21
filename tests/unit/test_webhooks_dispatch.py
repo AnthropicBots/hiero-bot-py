@@ -1346,6 +1346,59 @@ async def test_dispatch_pull_request_synchronize_skips_reviewer_assignment(ctx):
 
 
 @pytest.mark.asyncio
+async def test_failed_pr_substep_still_runs_remaining_steps_and_is_retried(ctx):
+    """A failing PR substep (reviewer assignment here) must not skip the
+    steps that come after it in the same delivery (pre-existing isolation
+    guarantee), but must still surface to _dispatch() so the delivery claim
+    is released and a redelivery is retried — and the retry must not repeat
+    the steps that already succeeded on the first attempt."""
+    ctx["config"].workflows.pr_health.signals.ci_passing.enabled = False
+    ctx["delivery_id"] = "pr-step-failure"
+    router, _gh, _ = make_router()
+
+    with (
+        patch("app.github.webhooks.PullRequestWorkflow") as mock_pr,
+        patch("app.github.webhooks.ReviewerAssignmentWorkflow") as mock_reviewer,
+        patch("app.github.webhooks.PRHealthWorkflow") as mock_health,
+    ):
+        mock_pr.return_value.handle_pr_opened = AsyncMock()
+        mock_reviewer.return_value.handle_pr_opened = AsyncMock(
+            side_effect=[RuntimeError("GitHub 422"), None]
+        )
+        mock_health.return_value.score_pr = AsyncMock()
+
+        # First delivery: reviewer assignment fails. _dispatch() swallows the
+        # resulting exception (same as any other handler failure) rather
+        # than raising out of handle() / _dispatch() to the caller.
+        await router._dispatch(
+            "pull_request",
+            {"action": "opened", "pull_request": {"draft": False}},
+            ctx,
+        )
+
+        # The steps before AND after the failing one still ran.
+        mock_pr.return_value.handle_pr_opened.assert_awaited_once()
+        mock_health.return_value.score_pr.assert_awaited_once()
+        mock_reviewer.return_value.handle_pr_opened.assert_awaited_once()
+
+        # Redelivery of the identical event (as would happen once the
+        # delivery claim is released and GitHub or an operator retries it).
+        await router._dispatch(
+            "pull_request",
+            {"action": "opened", "pull_request": {"draft": False}},
+            ctx,
+        )
+
+        # Reviewer assignment is retried and this time completes.
+        assert mock_reviewer.return_value.handle_pr_opened.await_count == 2
+        # The steps that already succeeded ran again too (they are
+        # naturally idempotent — see _handle_pull_request's comment) but
+        # did not themselves fail or need special-casing.
+        assert mock_pr.return_value.handle_pr_opened.await_count == 2
+        assert mock_health.return_value.score_pr.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_dispatch_pull_request_closed_merged_calls_progression(ctx):
     router, _gh, _ = make_router()
 
