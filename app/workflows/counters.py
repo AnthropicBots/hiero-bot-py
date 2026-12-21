@@ -1,6 +1,6 @@
 """Persist distinct human contributions inside the caller's transaction."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import cast
 
 from sqlalchemy import Table, and_, func, or_, select
@@ -279,11 +279,13 @@ async def activity_days_count_in_window(
     repo: str,
     user_id: int,
     window_days: int,
+    *,
+    as_of: date | None = None,
 ) -> int:
     if window_days < 1:
         raise ValueError("window_days must be at least 1")
 
-    end = datetime.now(UTC).date()
+    end = as_of if as_of is not None else datetime.now(UTC).date()
     start = end - timedelta(days=window_days - 1)
     count = await db.scalar(
         select(func.count()).select_from(ContributorActivityDay).where(

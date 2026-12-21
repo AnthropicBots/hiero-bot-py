@@ -235,11 +235,13 @@ class WebhookRouter:
 
         # #5 — skew check, defense-in-depth alongside signature and replay checks
         date_header = request.headers.get("Date")
+        delivery_sent_at: datetime | None = None
         if date_header:
             try:
                 from email.utils import parsedate_to_datetime
 
-                sent_at = parsedate_to_datetime(date_header).timestamp()
+                parsed_date = parsedate_to_datetime(date_header)
+                sent_at = parsed_date.timestamp()
                 skew = abs(time.time() - sent_at)
                 if skew > settings.webhook_max_skew_seconds:
                     log.warning(
@@ -250,6 +252,7 @@ class WebhookRouter:
                     raise HTTPException(
                         status_code=401, detail="Delivery timestamp out of range"
                     )
+                delivery_sent_at = _activity_timestamp(parsed_date.isoformat())
             except (TypeError, ValueError):
                 pass  # unparseable Date header — skip, don't fail the request
 
@@ -265,7 +268,9 @@ class WebhookRouter:
             return await self._handle_installation(payload, db)
         elif event == "installation_repositories":
             try:
-                return await self._handle_installation_repositories(payload, db)
+                return await self._handle_installation_repositories(
+                    payload, db, delivery_sent_at
+                )
             except HTTPException as exc:
                 if exc.status_code == 409:
                     try:
@@ -961,6 +966,7 @@ class WebhookRouter:
         self,
         payload: dict,
         db: AsyncSession,
+        delivery_sent_at: datetime | None = None,
     ) -> dict:
         action = payload.get("action", "")
         installation = payload.get("installation")
@@ -1070,10 +1076,35 @@ class WebhookRouter:
             if action == "added" and repo_names:
                 dialect = db.get_bind().dialect.name
 
+                # GitHub's installation_repositories payload carries no
+                # per-repository timestamp, so there is no exact moment at
+                # which the repository was actually added to the
+                # installation. The best available signal is when GitHub
+                # sent this webhook (the Date header), which is captured
+                # close to the real event and is not pushed later by
+                # whatever delayed this delivery's processing. Fall back to
+                # "now" only when that header is missing or unparsable, and
+                # treat it as an explicit, logged fallback rather than
+                # silently relying on the AccountRepo.created_at column
+                # default (which would use DB-write time and can be
+                # arbitrarily later than when GitHub actually granted
+                # access).
+                repo_tracking_since = delivery_sent_at
+                if repo_tracking_since is None:
+                    repo_tracking_since = datetime.now(UTC)
+                    log.warning(
+                        "No usable webhook Date header for installation %s "
+                        "repository addition; using processing time %s as "
+                        "the repository tracking boundary",
+                        inst_id,
+                        repo_tracking_since.isoformat(),
+                    )
+
                 repo_values = [
                     {
                         "account_id": acc.id,
                         "repo_name": repo_name,
+                        "created_at": repo_tracking_since,
                     }
                     for repo_name in sorted(repo_names)
                 ]

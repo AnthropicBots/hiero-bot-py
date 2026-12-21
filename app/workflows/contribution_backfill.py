@@ -253,7 +253,28 @@ async def reconcile_recent_activity(
     sessions: async_sessionmaker[AsyncSession],
     lookback_days: int = 7,
 ) -> None:
-    """Reconcile supported repository activity, persisting progress between runs."""
+    """Reconcile supported repository activity, persisting progress between runs.
+
+    This is bounded best-effort recovery, not a guarantee of complete
+    reconciliation:
+
+    - Issue/comment/review activity is recovered from GitHub's Events API,
+      which only returns up to ~300 recent events per repository. If a
+      repository is busier than that within the lookback window, older
+      issue/comment/review activity inside the window can fall outside what
+      the Events API returns before we hit that cap; once hit, we move on to
+      the branch commit scan rather than retrying for that history, so such
+      activity is not recovered by either path.
+    - Push activity is intentionally skipped by the Events API scan (it
+      double-counts with webhook delivery) and is instead recovered by
+      enumerating commits across branches, which itself depends on the
+      author attribution policy documented at the commit-attribution site
+      below (commits with no GitHub-linked author are not counted).
+
+    Callers must not treat a completed run of this function as proof that
+    every qualifying activity day was recorded; it is the best recovery this
+    job can offer within GitHub's API limits.
+    """
     if lookback_days < 1:
         raise ValueError("lookback_days must be at least 1")
 
@@ -343,6 +364,49 @@ async def _reconcile_repo_activity(
     branch_page: int,
     branch_index: int,
 ) -> None:
+    # The cursor snapshot above is read by the caller outside of any lock
+    # (`reconcile_recent_activity` batches the initial SELECT for every
+    # tracked repo). Two overlapping runs of the reconciliation job (e.g. a
+    # slow run still in flight when the schedule fires again, or two
+    # processes/deployments) can therefore read the same starting cursor and
+    # race to advance it. Every write below is guarded with a WHERE clause
+    # that repeats the exact cursor values this call last observed, so a
+    # concurrent writer that already advanced the row causes our UPDATE to
+    # match zero rows; we detect that and stop rather than silently
+    # overwriting (or being overwritten by) the other worker's progress.
+    orig_cursor = (source, page, branch, branch_cursor, branch_page, branch_index)
+
+    async def _cas_update(prev: tuple, values: dict) -> bool:
+        (
+            prev_source,
+            prev_page,
+            prev_branch,
+            prev_branch_cursor,
+            prev_branch_page,
+            prev_branch_index,
+        ) = prev
+        result = await db.execute(
+            update(AccountRepo)
+            .where(
+                AccountRepo.id == repo_id,
+                AccountRepo.activity_reconcile_source.is_(prev_source)
+                if prev_source is None
+                else AccountRepo.activity_reconcile_source == prev_source,
+                AccountRepo.activity_reconcile_page == prev_page,
+                AccountRepo.activity_reconcile_branch.is_(prev_branch)
+                if prev_branch is None
+                else AccountRepo.activity_reconcile_branch == prev_branch,
+                AccountRepo.activity_reconcile_branch_cursor.is_(prev_branch_cursor)
+                if prev_branch_cursor is None
+                else AccountRepo.activity_reconcile_branch_cursor
+                == prev_branch_cursor,
+                AccountRepo.activity_reconcile_branch_page == prev_branch_page,
+                AccountRepo.activity_reconcile_branch_index == prev_branch_index,
+            )
+            .values(**values)
+        )
+        return bool(result.rowcount)
+
     if page <= 0 or source is None:
         source = "events"
         page = 1
@@ -352,40 +416,67 @@ async def _reconcile_repo_activity(
         branch_page = 1
         branch_index = 0
         async with db.begin():
-            await db.execute(
-                update(AccountRepo)
-                .where(AccountRepo.id == repo_id)
-                .values(
-                    activity_reconcile_source=source,
-                    activity_reconcile_page=page,
-                    activity_reconcile_since=reconcile_since,
-                    activity_reconcile_branch=branch,
-                    activity_reconcile_branch_page=branch_page,
-                    activity_reconcile_branch_index=branch_index,
-                    activity_reconcile_branch_cursor=branch_cursor,
-                )
+            advanced = await _cas_update(
+                orig_cursor,
+                {
+                    "activity_reconcile_source": source,
+                    "activity_reconcile_page": page,
+                    "activity_reconcile_since": reconcile_since,
+                    "activity_reconcile_branch": branch,
+                    "activity_reconcile_branch_page": branch_page,
+                    "activity_reconcile_branch_index": branch_index,
+                    "activity_reconcile_branch_cursor": branch_cursor,
+                }
             )
+        if not advanced:
+            log.warning(
+                "Skipping recent activity reconciliation for %s/%s: cursor "
+                "was already advanced by a concurrent worker",
+                owner,
+                repo,
+            )
+            return
+        current_cursor: tuple[str | None, int, str | None, str | None, int, int] = (
+            source,
+            page,
+            branch,
+            branch_cursor,
+            branch_page,
+            branch_index,
+        )
     elif reconcile_since is not None:
         since = max(since, _utc_datetime(reconcile_since))
+        current_cursor = orig_cursor
+    else:
+        current_cursor = orig_cursor
 
     if source == "commits" and branch is None:
         # Restart legacy default-branch-only cursors at the branch scan.
+        restart_prev = current_cursor
         source, page, branch_page, branch_index = "branches", 1, 1, 0
         branch_cursor = None
         async with db.begin():
-            await db.execute(
-                update(AccountRepo)
-                .where(AccountRepo.id == repo_id)
-                .values(
-                    activity_reconcile_source=source,
-                    activity_reconcile_page=page,
-                    activity_reconcile_since=since,
-                    activity_reconcile_branch=None,
-                    activity_reconcile_branch_page=branch_page,
-                    activity_reconcile_branch_index=branch_index,
-                    activity_reconcile_branch_cursor=branch_cursor,
-                )
+            advanced = await _cas_update(
+                restart_prev,
+                {
+                    "activity_reconcile_source": source,
+                    "activity_reconcile_page": page,
+                    "activity_reconcile_since": since,
+                    "activity_reconcile_branch": None,
+                    "activity_reconcile_branch_page": branch_page,
+                    "activity_reconcile_branch_index": branch_index,
+                    "activity_reconcile_branch_cursor": branch_cursor,
+                }
             )
+        if not advanced:
+            log.warning(
+                "Skipping recent activity reconciliation for %s/%s: cursor "
+                "was already advanced by a concurrent worker",
+                owner,
+                repo,
+            )
+            return
+        current_cursor = (source, page, branch, branch_cursor, branch_page, branch_index)
 
     pages_read = 0
     while pages_read < MAX_PAGES:
@@ -511,6 +602,21 @@ async def _reconcile_repo_activity(
                     if occurred_at is None or occurred_at < since:
                         continue
 
+                    # Attribution policy: credit the commit's GitHub-linked
+                    # *author* only. GitHub sets this field to null when it
+                    # cannot associate the git author identity (name/email)
+                    # with an account, even though the raw author/committer
+                    # identity is present on `commit["commit"]`. We
+                    # deliberately do NOT fall back to `commit["committer"]`
+                    # (the GitHub account that pushed/rebased/merged the
+                    # commit) to fill that gap: for merges, squashes, and
+                    # rebases the committer is frequently a different human
+                    # (or a bot such as GitHub's web-flow merge account)
+                    # than whoever wrote the change, and crediting them
+                    # would misattribute someone else's contribution. A
+                    # commit with no GitHub-linked author is simply not
+                    # recoverable through this path; it is intentionally
+                    # left uncounted here rather than guessed at.
                     user_id = contributor_id(commit.get("author") or {})
                     if user_id is not None:
                         await record_activity_day(
@@ -582,19 +688,29 @@ async def _reconcile_repo_activity(
             branch_cursor = (
                 next_branch_cursor if next_source is not None else None
             )
-            await db.execute(
-                update(AccountRepo)
-                .where(AccountRepo.id == repo_id)
-                .values(
-                    activity_reconcile_source=source,
-                    activity_reconcile_page=page,
-                    activity_reconcile_since=next_since,
-                    activity_reconcile_branch=branch,
-                    activity_reconcile_branch_page=branch_page,
-                    activity_reconcile_branch_index=branch_index,
-                    activity_reconcile_branch_cursor=branch_cursor,
-                )
+            advanced = await _cas_update(
+                current_cursor,
+                {
+                    "activity_reconcile_source": source,
+                    "activity_reconcile_page": page,
+                    "activity_reconcile_since": next_since,
+                    "activity_reconcile_branch": branch,
+                    "activity_reconcile_branch_page": branch_page,
+                    "activity_reconcile_branch_index": branch_index,
+                    "activity_reconcile_branch_cursor": branch_cursor,
+                },
             )
+
+        if not advanced:
+            log.warning(
+                "Stopping recent activity reconciliation for %s/%s: cursor "
+                "was advanced by a concurrent worker mid-run",
+                owner,
+                repo,
+            )
+            return
+
+        current_cursor = (source, page, branch, branch_cursor, branch_page, branch_index)
 
         if source is None:
             return

@@ -1657,6 +1657,81 @@ async def test_handle_installation_repositories_adds_repositories(db):
 
 
 @pytest.mark.asyncio
+async def test_handle_installation_repositories_added_uses_webhook_delivery_time(db):
+    """A newly added repo's tracking boundary must come from when GitHub says
+    it sent the webhook, not from whenever this process happens to flush the
+    INSERT — those can differ under retry/processing delay, and the gap
+    would silently exclude legitimate early activity."""
+
+    router, _, _ = make_router()
+    account = Account(
+        github_installation_id=6002,
+        org_login="test-org-2",
+        plan_tier="free",
+    )
+    db.add(account)
+    await db.commit()
+    await db.refresh(account)
+
+    delivery_sent_at = datetime(2026, 1, 1, tzinfo=UTC)
+
+    await router._handle_installation_repositories(
+        {
+            "action": "added",
+            "installation": {"id": 6002},
+            "repositories_added": [{"name": "repo-three"}],
+        },
+        db,
+        delivery_sent_at,
+    )
+
+    repo = await db.scalar(
+        select(AccountRepo).where(
+            AccountRepo.account_id == account.id,
+            AccountRepo.repo_name == "repo-three",
+        )
+    )
+    assert repo.created_at == delivery_sent_at
+
+
+@pytest.mark.asyncio
+async def test_handle_installation_repositories_added_falls_back_without_delivery_time(
+    db,
+):
+    """When no usable Date header is available, fall back to processing time
+    rather than failing — but this must be an explicit, visible fallback."""
+
+    router, _, _ = make_router()
+    account = Account(
+        github_installation_id=6003,
+        org_login="test-org-3",
+        plan_tier="free",
+    )
+    db.add(account)
+    await db.commit()
+    await db.refresh(account)
+
+    before = datetime.now(UTC)
+    await router._handle_installation_repositories(
+        {
+            "action": "added",
+            "installation": {"id": 6003},
+            "repositories_added": [{"name": "repo-four"}],
+        },
+        db,
+    )
+    after = datetime.now(UTC)
+
+    repo = await db.scalar(
+        select(AccountRepo).where(
+            AccountRepo.account_id == account.id,
+            AccountRepo.repo_name == "repo-four",
+        )
+    )
+    assert before <= repo.created_at <= after
+
+
+@pytest.mark.asyncio
 async def test_handle_installation_repositories_duplicate_addition_is_idempotent(db):
 
     router, _, _ = make_router()

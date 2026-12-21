@@ -1132,6 +1132,146 @@ async def test_recent_reconciliation_starts_when_repository_is_added(db):
 
 
 @pytest.mark.asyncio
+async def test_reconciliation_does_not_clobber_a_concurrent_workers_cursor(db):
+    """Guards against the cursor race: if another worker already advanced the
+    saved reconciliation cursor past what this call last observed, this call
+    must detect the mismatch and back off instead of overwriting progress."""
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+    account = Account(
+        github_installation_id=17,
+        github_account_id=23,
+        org_login="Org",
+        account_type="Organization",
+        installed_at=datetime.now(UTC) - timedelta(days=30),
+    )
+    db.add(account)
+    await db.flush()
+    repo = AccountRepo(
+        account_id=account.id,
+        repo_name="Repo",
+        created_at=datetime.now(UTC) - timedelta(days=7),
+    )
+    db.add(repo)
+    await db.commit()
+    repo_id = repo.id
+
+    class UnexpectedCall(AssertionError):
+        pass
+
+    class GitHubUnused:
+        async def get(self, *a, **k):
+            raise UnexpectedCall("GitHub API should not be called")
+
+        async def post(self, *a, **k):
+            raise UnexpectedCall("GitHub API should not be called")
+
+    # Simulate a concurrent worker that has already claimed and advanced the
+    # cursor away from the fresh (page=0, source=None) state this call is
+    # about to observe.
+    async with sessions() as mutator:
+        await mutator.execute(
+            AccountRepo.__table__.update()
+            .where(AccountRepo.id == repo_id)
+            .values(activity_reconcile_source="events", activity_reconcile_page=2)
+        )
+        await mutator.commit()
+
+    async with sessions() as db2:
+        await contribution_backfill._reconcile_repo_activity(
+            GitHubUnused(),
+            db2,
+            repo_id,
+            "Org",
+            "Repo",
+            17,
+            datetime.now(UTC) - timedelta(days=7),
+            source=None,
+            page=0,
+            reconcile_since=None,
+            branch=None,
+            branch_cursor=None,
+            branch_page=1,
+            branch_index=0,
+        )
+
+    async with sessions() as check:
+        row = (
+            await check.execute(
+                select(
+                    AccountRepo.activity_reconcile_source,
+                    AccountRepo.activity_reconcile_page,
+                ).where(AccountRepo.id == repo_id)
+            )
+        ).one()
+
+    # The concurrent worker's state must survive untouched.
+    assert row == ("events", 2)
+
+
+@pytest.mark.asyncio
+async def test_commit_reconciliation_never_falls_back_to_committer(db):
+    """A commit with no GitHub-linked author must not be credited to the
+    (possibly different) GitHub-linked committer, e.g. whoever merged or
+    rebased it."""
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+    account = Account(
+        github_installation_id=17,
+        github_account_id=23,
+        org_login="Org",
+        account_type="Organization",
+        installed_at=datetime.now(UTC) - timedelta(days=30),
+    )
+    db.add(account)
+    await db.flush()
+    db.add(
+        AccountRepo(
+            account_id=account.id,
+            repo_name="Repo",
+            created_at=datetime.now(UTC) - timedelta(days=7),
+        )
+    )
+    await db.commit()
+
+    now = datetime.now(UTC)
+    yesterday = now - timedelta(days=1)
+
+    class GitHubHistory:
+        async def get(self, path, installation_id, *, params=None):
+            if path == "/repos/Org/Repo/events":
+                return []
+            assert path == "/repos/Org/Repo/commits"
+            return [
+                {
+                    # No GitHub-linked author (e.g. unmatched git identity).
+                    "author": None,
+                    # A different, GitHub-linked committer (e.g. whoever
+                    # merged/rebased this commit) must NOT be credited.
+                    "committer": {
+                        "login": "merger",
+                        "id": 999,
+                        "type": "User",
+                    },
+                    "commit": {
+                        "author": {"date": yesterday.isoformat()},
+                    },
+                }
+            ]
+
+        async def post(self, path, installation_id, *, json):
+            return _branch_page("main", "main-cursor")
+
+    await contribution_backfill.reconcile_recent_activity(
+        GitHubHistory(), sessions
+    )
+
+    async with sessions() as check:
+        rows = (
+            await check.execute(select(ContributorActivityDay.user_id))
+        ).all()
+    assert rows == []
+
+
+@pytest.mark.asyncio
 async def test_activity_backfill_does_not_credit_before_installation(db):
     sessions = async_sessionmaker(db.bind, expire_on_commit=False)
     installed_at = datetime(2026, 1, 2, tzinfo=UTC)
