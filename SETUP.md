@@ -1,6 +1,8 @@
-# Local Setup
+# Set up Hydra Maintainer
 
-This guide walks you through setting up **Hiero Maintainer Bot** for local development and testing.
+Run Hydra Maintainer locally, connect a GitHub App and verify your first workflow. The clone URL and `.github/hiero-bot.yml` filename still use the original repository name.
+
+[Configure the app](#5-create-a-github-app) · [Run locally](#7-run-the-bot) · [Verify the setup](#9-verify-the-setup)
 
 ## Prerequisites
 
@@ -94,9 +96,9 @@ ENVIRONMENT=development
 
 ## 5. Create a GitHub App
 
-Create a new GitHub App from:
+Open [GitHub App settings](https://github.com/settings/apps) and create an app with a unique name. To use the Serpent icon, upload the [white app badge](branding/serpent-brand-kit/06-github/app-badge-white-200.png) on a black background. See the [branding guide](branding/README.md) for alternatives.
 
-https://github.com/settings/apps
+For dashboard sign-in, set the callback URL to `http://localhost:8000/auth/callback` for local development. Set `GITHUB_OAUTH_CLIENT_ID` and `GITHUB_OAUTH_CLIENT_SECRET` in your local `.env` using the app's OAuth credentials.
 
 Configure the app with the required repository permissions and webhook events.
 
@@ -119,19 +121,15 @@ Then:
 
 ## 6. Configure the Repository
 
-Create the following file in the target repository:
+Copy [the example configuration](templates/hiero-bot.yml) to `.github/hiero-bot.yml` in the target repository. Edit the first two settings to match your project.
 
-```text
-.github/hiero-bot.yml
+```yaml
+repo: "your-org/your-repo"
+branding:
+  name: "Your project"
 ```
 
-Use the example configuration provided in:
-
-```text
-templates/hiero-bot.yml
-```
-
-The bot will remain **inactive** until this configuration file exists.
+The display name appears in welcome messages. Keep the filename unchanged so Hydra can find it. Enable the workflows you want, then commit the file to the target repository's default branch.
 
 ---
 

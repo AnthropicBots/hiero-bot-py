@@ -1,6 +1,6 @@
-# Contributing to Hiero Maintainer Bot
+# Contributing to Hydra Maintainer
 
-Thank you for your interest in contributing to **Hiero Maintainer Bot**! Contributions of all sizes are welcome, including bug fixes, new features, documentation improvements, and test enhancements.
+We welcome bug reports, code changes, tests and documentation improvements. For logos, README images and dashboard artwork, see the [brand guide](branding/README.md).
 
 ## Before You Start
 
@@ -19,15 +19,15 @@ Create a new branch from the latest `main` branch.
 ```bash
 git checkout main
 git pull origin main
-git checkout -b feature/my-feature
+git switch -c feat/issue-123-reviewer-improvements
 ```
 
-Use descriptive branch names, for example:
+Use the issue number and a short description in the branch name.
 
-- `feature/reviewer-improvements`
-- `fix/pr-health-scoring`
-- `docs/setup-guide`
-- `test/add-api-tests`
+- `feat/issue-123-reviewer-improvements`
+- `fix/issue-124-pr-health-scoring`
+- `docs/issue-125-setup-guide`
+- `test/issue-126-api-coverage`
 
 ## Make Your Changes
 
@@ -145,4 +145,4 @@ Please describe:
 
 If you have questions about contributing, feel free to open a discussion or create an issue.
 
-Thank you for helping improve Hiero Maintainer Bot!
+Thank you for helping improve Hydra Maintainer!

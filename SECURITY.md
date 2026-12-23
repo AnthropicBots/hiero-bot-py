@@ -27,7 +27,7 @@ Please avoid publicly disclosing the vulnerability until a fix or mitigation is 
 
 ## Threat Model
 
-Hiero-bot-py runs as a self-hosted GitHub App. The primary trust boundaries are:
+Hydra Maintainer runs as a self-hosted GitHub App. The primary trust boundaries are:
 
 - **GitHub webhook sender:** Incoming webhook requests are untrusted until their HMAC signature and replay protections have been validated.
 - **Dashboard/API operator:** The dashboard and REST API are administrative surfaces and must not be exposed publicly without authentication configured.

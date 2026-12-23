@@ -4,7 +4,7 @@
 Accepted
 
 ## Context
-Hiero Maintainer Bot provides GitHub maintainer automation, health scoring, and team analytics. To support a sustainable commercial model while preserving open-source core features, we need a billing structure for premium features (e.g., advanced analytics, custom SLAs, AI-assisted review triggers).
+Hydra Maintainer provides GitHub maintainer automation, health scoring, and team analytics. To support a sustainable commercial model while preserving open-source core features, we need a billing structure for premium features (e.g., advanced analytics, custom SLAs, AI-assisted review triggers).
 
 ## Decision
 We adopt a **Per-Organization (Account-Level) Flat Subscription Model**:
