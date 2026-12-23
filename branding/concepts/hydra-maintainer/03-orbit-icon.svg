@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="hydra-maintainer">
+<g fill="#00BBD4">
+  <path d="M21 88C1 47 40 6 83 18L78 34C55 30 27 50 21 88Z"/>
+  <circle cx="88" cy="27" r="13"/>
+</g>
+<g fill="#2264E9">
+  <path d="M107 40C127 81 88 122 45 110L50 94C73 98 101 78 107 40Z"/>
+  <circle cx="40" cy="101" r="13"/>
+  <path d="M44 64L57 77L86 48" fill="none" stroke="#2264E9" stroke-width="11" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+</svg>

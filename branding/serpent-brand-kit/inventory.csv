@@ -1,0 +1,338 @@
+﻿File,Use,Format,Dimensions in pixels,Bytes
+01-vector/hydra-compact-black.svg,Vector,SVG,Vector,1157
+01-vector/hydra-compact-white.svg,Vector,SVG,Vector,1157
+01-vector/hydra-hydra-black.svg,Vector,SVG,Vector,774
+01-vector/hydra-hydra-white.svg,Vector,SVG,Vector,774
+01-vector/hydra-primary-black.svg,Vector,SVG,Vector,2876
+01-vector/hydra-primary-white.svg,Vector,SVG,Vector,2876
+01-vector/hydra-stacked-black.svg,Vector,SVG,Vector,2895
+01-vector/hydra-stacked-white.svg,Vector,SVG,Vector,2895
+01-vector/hydra-symbol-black.svg,Vector,SVG,Vector,610
+01-vector/hydra-symbol-white.svg,Vector,SVG,Vector,610
+01-vector/hydra-wordmark-black.svg,Vector,SVG,Vector,2496
+01-vector/hydra-wordmark-white.svg,Vector,SVG,Vector,2496
+02-png/compact/hydra-compact-black-1368x336.png,PNG,PNG,1368 × 336,24703
+02-png/compact/hydra-compact-black-1824x448.png,PNG,PNG,1824 × 448,36967
+02-png/compact/hydra-compact-black-228x56.png,PNG,PNG,228 × 56,3513
+02-png/compact/hydra-compact-black-2736x672.png,PNG,PNG,2736 × 672,40855
+02-png/compact/hydra-compact-black-3648x896.png,PNG,PNG,3648 × 896,81812
+02-png/compact/hydra-compact-black-456x112.png,PNG,PNG,456 × 112,4705
+02-png/compact/hydra-compact-black-912x224.png,PNG,PNG,912 × 224,15195
+02-png/compact/hydra-compact-white-1368x336.png,PNG,PNG,1368 × 336,25667
+02-png/compact/hydra-compact-white-1824x448.png,PNG,PNG,1824 × 448,38096
+02-png/compact/hydra-compact-white-228x56.png,PNG,PNG,228 × 56,3646
+02-png/compact/hydra-compact-white-2736x672.png,PNG,PNG,2736 × 672,42477
+02-png/compact/hydra-compact-white-3648x896.png,PNG,PNG,3648 × 896,83908
+02-png/compact/hydra-compact-white-456x112.png,PNG,PNG,456 × 112,4869
+02-png/compact/hydra-compact-white-912x224.png,PNG,PNG,912 × 224,15803
+02-png/hydra/hydra-hydra-black-1320x312.png,PNG,PNG,1320 × 312,14510
+02-png/hydra/hydra-hydra-black-165x39.png,PNG,PNG,165 × 39,1331
+02-png/hydra/hydra-hydra-black-1980x468.png,PNG,PNG,1980 × 468,35332
+02-png/hydra/hydra-hydra-black-2640x624.png,PNG,PNG,2640 × 624,50391
+02-png/hydra/hydra-hydra-black-330x78.png,PNG,PNG,330 × 78,2696
+02-png/hydra/hydra-hydra-black-3960x936.png,PNG,PNG,3960 × 936,58086
+02-png/hydra/hydra-hydra-black-660x156.png,PNG,PNG,660 × 156,6114
+02-png/hydra/hydra-hydra-black-990x234.png,PNG,PNG,990 × 234,10309
+02-png/hydra/hydra-hydra-white-1320x312.png,PNG,PNG,1320 × 312,14964
+02-png/hydra/hydra-hydra-white-165x39.png,PNG,PNG,165 × 39,1364
+02-png/hydra/hydra-hydra-white-1980x468.png,PNG,PNG,1980 × 468,35885
+02-png/hydra/hydra-hydra-white-2640x624.png,PNG,PNG,2640 × 624,50696
+02-png/hydra/hydra-hydra-white-330x78.png,PNG,PNG,330 × 78,2820
+02-png/hydra/hydra-hydra-white-3960x936.png,PNG,PNG,3960 × 936,59001
+02-png/hydra/hydra-hydra-white-660x156.png,PNG,PNG,660 × 156,6265
+02-png/hydra/hydra-hydra-white-990x234.png,PNG,PNG,990 × 234,10626
+02-png/primary/hydra-primary-black-1368x336.png,PNG,PNG,1368 × 336,32505
+02-png/primary/hydra-primary-black-1824x448.png,PNG,PNG,1824 × 448,47803
+02-png/primary/hydra-primary-black-256x63.png,PNG,PNG,256 × 63,5549
+02-png/primary/hydra-primary-black-2736x672.png,PNG,PNG,2736 × 672,50495
+02-png/primary/hydra-primary-black-3648x896.png,PNG,PNG,3648 × 896,106164
+02-png/primary/hydra-primary-black-4560x1120.png,PNG,PNG,4560 × 1120,95991
+02-png/primary/hydra-primary-black-456x112.png,PNG,PNG,456 × 112,5838
+02-png/primary/hydra-primary-black-912x224.png,PNG,PNG,912 × 224,20282
+02-png/primary/hydra-primary-white-1368x336.png,PNG,PNG,1368 × 336,33719
+02-png/primary/hydra-primary-white-1824x448.png,PNG,PNG,1824 × 448,49118
+02-png/primary/hydra-primary-white-256x63.png,PNG,PNG,256 × 63,5742
+02-png/primary/hydra-primary-white-2736x672.png,PNG,PNG,2736 × 672,51938
+02-png/primary/hydra-primary-white-3648x896.png,PNG,PNG,3648 × 896,108629
+02-png/primary/hydra-primary-white-4560x1120.png,PNG,PNG,4560 × 1120,98397
+02-png/primary/hydra-primary-white-456x112.png,PNG,PNG,456 × 112,6060
+02-png/primary/hydra-primary-white-912x224.png,PNG,PNG,912 × 224,21078
+02-png/stacked/hydra-stacked-black-1024x1024.png,PNG,PNG,1024 × 1024,30240
+02-png/stacked/hydra-stacked-black-2048x2048.png,PNG,PNG,2048 × 2048,74821
+02-png/stacked/hydra-stacked-black-256x256.png,PNG,PNG,256 × 256,6486
+02-png/stacked/hydra-stacked-black-4096x4096.png,PNG,PNG,4096 × 4096,189432
+02-png/stacked/hydra-stacked-black-512x512.png,PNG,PNG,512 × 512,13512
+02-png/stacked/hydra-stacked-white-1024x1024.png,PNG,PNG,1024 × 1024,31094
+02-png/stacked/hydra-stacked-white-2048x2048.png,PNG,PNG,2048 × 2048,76626
+02-png/stacked/hydra-stacked-white-256x256.png,PNG,PNG,256 × 256,6664
+02-png/stacked/hydra-stacked-white-4096x4096.png,PNG,PNG,4096 × 4096,192541
+02-png/stacked/hydra-stacked-white-512x512.png,PNG,PNG,512 × 512,13837
+02-png/symbol/hydra-symbol-black-1024x1024.png,PNG,PNG,1024 × 1024,24224
+02-png/symbol/hydra-symbol-black-128x128.png,PNG,PNG,128 × 128,2471
+02-png/symbol/hydra-symbol-black-16x16.png,PNG,PNG,16 × 16,356
+02-png/symbol/hydra-symbol-black-192x192.png,PNG,PNG,192 × 192,3669
+02-png/symbol/hydra-symbol-black-2048x2048.png,PNG,PNG,2048 × 2048,61565
+02-png/symbol/hydra-symbol-black-24x24.png,PNG,PNG,24 × 24,513
+02-png/symbol/hydra-symbol-black-256x256.png,PNG,PNG,256 × 256,5029
+02-png/symbol/hydra-symbol-black-32x32.png,PNG,PNG,32 × 32,671
+02-png/symbol/hydra-symbol-black-4096x4096.png,PNG,PNG,4096 × 4096,162641
+02-png/symbol/hydra-symbol-black-48x48.png,PNG,PNG,48 × 48,988
+02-png/symbol/hydra-symbol-black-512x512.png,PNG,PNG,512 × 512,10349
+02-png/symbol/hydra-symbol-black-64x64.png,PNG,PNG,64 × 64,1266
+02-png/symbol/hydra-symbol-black-96x96.png,PNG,PNG,96 × 96,1896
+02-png/symbol/hydra-symbol-white-1024x1024.png,PNG,PNG,1024 × 1024,25247
+02-png/symbol/hydra-symbol-white-128x128.png,PNG,PNG,128 × 128,2539
+02-png/symbol/hydra-symbol-white-16x16.png,PNG,PNG,16 × 16,366
+02-png/symbol/hydra-symbol-white-192x192.png,PNG,PNG,192 × 192,3757
+02-png/symbol/hydra-symbol-white-2048x2048.png,PNG,PNG,2048 × 2048,63501
+02-png/symbol/hydra-symbol-white-24x24.png,PNG,PNG,24 × 24,523
+02-png/symbol/hydra-symbol-white-256x256.png,PNG,PNG,256 × 256,5125
+02-png/symbol/hydra-symbol-white-32x32.png,PNG,PNG,32 × 32,684
+02-png/symbol/hydra-symbol-white-4096x4096.png,PNG,PNG,4096 × 4096,163809
+02-png/symbol/hydra-symbol-white-48x48.png,PNG,PNG,48 × 48,1001
+02-png/symbol/hydra-symbol-white-512x512.png,PNG,PNG,512 × 512,10572
+02-png/symbol/hydra-symbol-white-64x64.png,PNG,PNG,64 × 64,1296
+02-png/symbol/hydra-symbol-white-96x96.png,PNG,PNG,96 × 96,1948
+02-png/wordmark/hydra-wordmark-black-1320x464.png,PNG,PNG,1320 × 464,20841
+02-png/wordmark/hydra-wordmark-black-1980x696.png,PNG,PNG,1980 × 696,34534
+02-png/wordmark/hydra-wordmark-black-2640x928.png,PNG,PNG,2640 × 928,49465
+02-png/wordmark/hydra-wordmark-black-330x116.png,PNG,PNG,330 × 116,3934
+02-png/wordmark/hydra-wordmark-black-3960x1392.png,PNG,PNG,3960 × 1392,126076
+02-png/wordmark/hydra-wordmark-black-660x232.png,PNG,PNG,660 × 232,14271
+02-png/wordmark/hydra-wordmark-black-990x348.png,PNG,PNG,990 × 348,14839
+02-png/wordmark/hydra-wordmark-white-1320x464.png,PNG,PNG,1320 × 464,21422
+02-png/wordmark/hydra-wordmark-white-1980x696.png,PNG,PNG,1980 × 696,35510
+02-png/wordmark/hydra-wordmark-white-2640x928.png,PNG,PNG,2640 × 928,50818
+02-png/wordmark/hydra-wordmark-white-330x116.png,PNG,PNG,330 × 116,4087
+02-png/wordmark/hydra-wordmark-white-3960x1392.png,PNG,PNG,3960 × 1392,126485
+02-png/wordmark/hydra-wordmark-white-660x232.png,PNG,PNG,660 × 232,14801
+02-png/wordmark/hydra-wordmark-white-990x348.png,PNG,PNG,990 × 348,15261
+03-digital/jpeg/hydra-compact-black.jpg,Digital,JPG,1824 × 448,60369
+03-digital/jpeg/hydra-compact-white.jpg,Digital,JPG,1824 × 448,60361
+03-digital/jpeg/hydra-hydra-black.jpg,Digital,JPG,1980 × 468,55838
+03-digital/jpeg/hydra-hydra-white.jpg,Digital,JPG,1980 × 468,55922
+03-digital/jpeg/hydra-primary-black.jpg,Digital,JPG,1824 × 448,79039
+03-digital/jpeg/hydra-primary-white.jpg,Digital,JPG,1824 × 448,79087
+03-digital/jpeg/hydra-stacked-black.jpg,Digital,JPG,2048 × 2048,177154
+03-digital/jpeg/hydra-stacked-white.jpg,Digital,JPG,2048 × 2048,177048
+03-digital/jpeg/hydra-symbol-black.jpg,Digital,JPG,2048 × 2048,144934
+03-digital/jpeg/hydra-symbol-white.jpg,Digital,JPG,2048 × 2048,145018
+03-digital/jpeg/hydra-wordmark-black.jpg,Digital,JPG,1980 × 696,86218
+03-digital/jpeg/hydra-wordmark-white.jpg,Digital,JPG,1980 × 696,86185
+03-digital/webp/hydra-compact-black-1368.webp,Digital,WEBP,1368 × 336,13880
+03-digital/webp/hydra-compact-black-912.webp,Digital,WEBP,912 × 224,9168
+03-digital/webp/hydra-compact-white-1368.webp,Digital,WEBP,1368 × 336,13978
+03-digital/webp/hydra-compact-white-912.webp,Digital,WEBP,912 × 224,9262
+03-digital/webp/hydra-hydra-black-1320.webp,Digital,WEBP,1320 × 312,6776
+03-digital/webp/hydra-hydra-black-660.webp,Digital,WEBP,660 × 156,3270
+03-digital/webp/hydra-hydra-white-1320.webp,Digital,WEBP,1320 × 312,6782
+03-digital/webp/hydra-hydra-white-660.webp,Digital,WEBP,660 × 156,3266
+03-digital/webp/hydra-primary-black-1368.webp,Digital,WEBP,1368 × 336,17800
+03-digital/webp/hydra-primary-black-912.webp,Digital,WEBP,912 × 224,12590
+03-digital/webp/hydra-primary-white-1368.webp,Digital,WEBP,1368 × 336,17900
+03-digital/webp/hydra-primary-white-912.webp,Digital,WEBP,912 × 224,12688
+03-digital/webp/hydra-stacked-black-1024.webp,Digital,WEBP,1024 × 1024,15444
+03-digital/webp/hydra-stacked-black-512.webp,Digital,WEBP,512 × 512,7738
+03-digital/webp/hydra-stacked-white-1024.webp,Digital,WEBP,1024 × 1024,15450
+03-digital/webp/hydra-stacked-white-512.webp,Digital,WEBP,512 × 512,7744
+03-digital/webp/hydra-symbol-black-1024.webp,Digital,WEBP,1024 × 1024,13738
+03-digital/webp/hydra-symbol-black-512.webp,Digital,WEBP,512 × 512,6574
+03-digital/webp/hydra-symbol-white-1024.webp,Digital,WEBP,1024 × 1024,13744
+03-digital/webp/hydra-symbol-white-512.webp,Digital,WEBP,512 × 512,6578
+03-digital/webp/hydra-wordmark-black-1320.webp,Digital,WEBP,1320 × 464,9706
+03-digital/webp/hydra-wordmark-black-660.webp,Digital,WEBP,660 × 232,8752
+03-digital/webp/hydra-wordmark-white-1320.webp,Digital,WEBP,1320 × 464,9712
+03-digital/webp/hydra-wordmark-white-660.webp,Digital,WEBP,660 × 232,8850
+04-print/eps/hydra-compact-black.eps,Print,EPS,Vector,3926
+04-print/eps/hydra-compact-reversed.eps,Print,EPS,Vector,3972
+04-print/eps/hydra-hydra-black.eps,Print,EPS,Vector,2294
+04-print/eps/hydra-hydra-reversed.eps,Print,EPS,Vector,2339
+04-print/eps/hydra-primary-black.eps,Print,EPS,Vector,5800
+04-print/eps/hydra-primary-reversed.eps,Print,EPS,Vector,5846
+04-print/eps/hydra-stacked-black.eps,Print,EPS,Vector,5967
+04-print/eps/hydra-stacked-reversed.eps,Print,EPS,Vector,6013
+04-print/eps/hydra-symbol-black.eps,Print,EPS,Vector,1819
+04-print/eps/hydra-symbol-reversed.eps,Print,EPS,Vector,1865
+04-print/eps/hydra-wordmark-black.eps,Print,EPS,Vector,4171
+04-print/eps/hydra-wordmark-reversed.eps,Print,EPS,Vector,4217
+04-print/pdf/hydra-compact-black.pdf,Print,PDF,Vector,1911
+04-print/pdf/hydra-compact-reversed.pdf,Print,PDF,Vector,1930
+04-print/pdf/hydra-hydra-black.pdf,Print,PDF,Vector,1655
+04-print/pdf/hydra-hydra-reversed.pdf,Print,PDF,Vector,1672
+04-print/pdf/hydra-primary-black.pdf,Print,PDF,Vector,2159
+04-print/pdf/hydra-primary-reversed.pdf,Print,PDF,Vector,2176
+04-print/pdf/hydra-stacked-black.pdf,Print,PDF,Vector,2334
+04-print/pdf/hydra-stacked-reversed.pdf,Print,PDF,Vector,2351
+04-print/pdf/hydra-symbol-black.pdf,Print,PDF,Vector,1610
+04-print/pdf/hydra-symbol-reversed.pdf,Print,PDF,Vector,1627
+04-print/pdf/hydra-wordmark-black.pdf,Print,PDF,Vector,1905
+04-print/pdf/hydra-wordmark-reversed.pdf,Print,PDF,Vector,1922
+04-print/tiff/hydra-compact-black.tif,Print,TIF,3648 × 896,120572
+04-print/tiff/hydra-compact-white.tif,Print,TIF,3648 × 896,137282
+04-print/tiff/hydra-hydra-black.tif,Print,TIF,3960 × 936,74694
+04-print/tiff/hydra-hydra-white.tif,Print,TIF,3960 × 936,83216
+04-print/tiff/hydra-primary-black.tif,Print,TIF,4560 × 1120,130104
+04-print/tiff/hydra-primary-white.tif,Print,TIF,4560 × 1120,146112
+04-print/tiff/hydra-stacked-black.tif,Print,TIF,4096 × 4096,245970
+04-print/tiff/hydra-stacked-white.tif,Print,TIF,4096 × 4096,272436
+04-print/tiff/hydra-symbol-black.tif,Print,TIF,4096 × 4096,190826
+04-print/tiff/hydra-symbol-white.tif,Print,TIF,4096 × 4096,208488
+04-print/tiff/hydra-wordmark-black.tif,Print,TIF,3960 × 1392,194046
+04-print/tiff/hydra-wordmark-white.tif,Print,TIF,3960 × 1392,220868
+05-avatars/circle-black-1024.png,Avatars,PNG,1024 × 1024,40095
+05-avatars/circle-black-128.png,Avatars,PNG,128 × 128,3943
+05-avatars/circle-black-200.png,Avatars,PNG,200 × 200,6209
+05-avatars/circle-black-2048.png,Avatars,PNG,2048 × 2048,95257
+05-avatars/circle-black-256.png,Avatars,PNG,256 × 256,8131
+05-avatars/circle-black-400.png,Avatars,PNG,400 × 400,13234
+05-avatars/circle-black-460.png,Avatars,PNG,460 × 460,15384
+05-avatars/circle-black-512.png,Avatars,PNG,512 × 512,17559
+05-avatars/circle-black-800.png,Avatars,PNG,800 × 800,29181
+05-avatars/circle-black.svg,Avatars,SVG,Vector,711
+05-avatars/circle-white-1024.png,Avatars,PNG,1024 × 1024,39371
+05-avatars/circle-white-128.png,Avatars,PNG,128 × 128,3888
+05-avatars/circle-white-200.png,Avatars,PNG,200 × 200,6121
+05-avatars/circle-white-2048.png,Avatars,PNG,2048 × 2048,93389
+05-avatars/circle-white-256.png,Avatars,PNG,256 × 256,7946
+05-avatars/circle-white-400.png,Avatars,PNG,400 × 400,12941
+05-avatars/circle-white-460.png,Avatars,PNG,460 × 460,15074
+05-avatars/circle-white-512.png,Avatars,PNG,512 × 512,17159
+05-avatars/circle-white-800.png,Avatars,PNG,800 × 800,28603
+05-avatars/circle-white.svg,Avatars,SVG,Vector,711
+05-avatars/square-black-1024.png,Avatars,PNG,1024 × 1024,28122
+05-avatars/square-black-128.png,Avatars,PNG,128 × 128,2769
+05-avatars/square-black-200.png,Avatars,PNG,200 × 200,4321
+05-avatars/square-black-2048.png,Avatars,PNG,2048 × 2048,71342
+05-avatars/square-black-256.png,Avatars,PNG,256 × 256,5596
+05-avatars/square-black-400.png,Avatars,PNG,400 × 400,9099
+05-avatars/square-black-460.png,Avatars,PNG,460 × 460,10631
+05-avatars/square-black-512.png,Avatars,PNG,512 × 512,12045
+05-avatars/square-black-800.png,Avatars,PNG,800 × 800,19978
+05-avatars/square-black.svg,Avatars,SVG,Vector,710
+05-avatars/square-white-1024.png,Avatars,PNG,1024 × 1024,28195
+05-avatars/square-white-128.png,Avatars,PNG,128 × 128,2719
+05-avatars/square-white-200.png,Avatars,PNG,200 × 200,4270
+05-avatars/square-white-2048.png,Avatars,PNG,2048 × 2048,70437
+05-avatars/square-white-256.png,Avatars,PNG,256 × 256,5536
+05-avatars/square-white-400.png,Avatars,PNG,400 × 400,9019
+05-avatars/square-white-460.png,Avatars,PNG,460 × 460,10591
+05-avatars/square-white-512.png,Avatars,PNG,512 × 512,12045
+05-avatars/square-white-800.png,Avatars,PNG,800 × 800,20050
+05-avatars/square-white.svg,Avatars,SVG,Vector,710
+06-github/app-badge-black-200.png,GitHub,PNG,200 × 200,3151
+06-github/app-badge-white-200.png,GitHub,PNG,200 × 200,3209
+06-github/marketplace-background-dark-965x482.png,GitHub,PNG,965 × 482,31410
+06-github/marketplace-background-light-965x482.png,GitHub,PNG,965 × 482,31813
+06-github/marketplace-logo-black-512.png,GitHub,PNG,512 × 512,8426
+06-github/marketplace-logo-white-512.png,GitHub,PNG,512 × 512,8585
+06-github/readme-black-912.png,GitHub,PNG,912 × 224,20282
+06-github/readme-black.svg,GitHub,SVG,Vector,2876
+06-github/readme-white-912.png,GitHub,PNG,912 × 224,21078
+06-github/readme-white.svg,GitHub,SVG,Vector,2876
+06-github/social-preview-dark-1280x640.png,GitHub,PNG,1280 × 640,72900
+06-github/social-preview-light-1280x640.png,GitHub,PNG,1280 × 640,73401
+07-web/apple-touch-icon-120.png,Web,PNG,120 × 120,2561
+07-web/apple-touch-icon-152.png,Web,PNG,152 × 152,3236
+07-web/apple-touch-icon-167.png,Web,PNG,167 × 167,3583
+07-web/apple-touch-icon-180.png,Web,PNG,180 × 180,3857
+07-web/favicon-128.png,Web,PNG,128 × 128,3668
+07-web/favicon-16.png,Web,PNG,16 × 16,463
+07-web/favicon-24.png,Web,PNG,24 × 24,725
+07-web/favicon-256.png,Web,PNG,256 × 256,7839
+07-web/favicon-32.png,Web,PNG,32 × 32,929
+07-web/favicon-48.png,Web,PNG,48 × 48,1409
+07-web/favicon-64.png,Web,PNG,64 × 64,1855
+07-web/favicon.ico,Web,ICO,Multi-size,17006
+07-web/favicon.svg,Web,SVG,Vector,676
+07-web/head.html,Web,HTML,,332
+07-web/pwa-any-192.png,Web,PNG,192 × 192,4085
+07-web/pwa-any-512.png,Web,PNG,512 × 512,12049
+07-web/pwa-maskable-192.png,Web,PNG,192 × 192,3731
+07-web/pwa-maskable-512.png,Web,PNG,512 × 512,10984
+07-web/pwa-monochrome-192.png,Web,PNG,192 × 192,3118
+07-web/pwa-monochrome-512.png,Web,PNG,512 × 512,8585
+07-web/safari-pinned-tab.svg,Web,SVG,Vector,607
+07-web/site.webmanifest,Web,WEBMANIFEST,,957
+08-apps/android/mipmap-anydpi-v26/ic_launcher.xml,Apps,XML,,206
+08-apps/android/mipmap-hdpi/ic_launcher.png,Apps,PNG,72 × 72,1610
+08-apps/android/mipmap-hdpi/ic_launcher_foreground.png,Apps,PNG,162 × 162,2100
+08-apps/android/mipmap-hdpi/ic_launcher_round.png,Apps,PNG,72 × 72,2257
+08-apps/android/mipmap-mdpi/ic_launcher.png,Apps,PNG,48 × 48,1115
+08-apps/android/mipmap-mdpi/ic_launcher_foreground.png,Apps,PNG,108 × 108,1400
+08-apps/android/mipmap-mdpi/ic_launcher_round.png,Apps,PNG,48 × 48,1559
+08-apps/android/mipmap-xhdpi/ic_launcher.png,Apps,PNG,96 × 96,2129
+08-apps/android/mipmap-xhdpi/ic_launcher_foreground.png,Apps,PNG,216 × 216,2794
+08-apps/android/mipmap-xhdpi/ic_launcher_round.png,Apps,PNG,96 × 96,2990
+08-apps/android/mipmap-xxhdpi/ic_launcher.png,Apps,PNG,144 × 144,3116
+08-apps/android/mipmap-xxhdpi/ic_launcher_foreground.png,Apps,PNG,324 × 324,4252
+08-apps/android/mipmap-xxhdpi/ic_launcher_round.png,Apps,PNG,144 × 144,4406
+08-apps/android/mipmap-xxxhdpi/ic_launcher.png,Apps,PNG,192 × 192,4085
+08-apps/android/mipmap-xxxhdpi/ic_launcher_foreground.png,Apps,PNG,432 × 432,5766
+08-apps/android/mipmap-xxxhdpi/ic_launcher_round.png,Apps,PNG,192 × 192,5859
+08-apps/ios/icon-1024.png,Apps,PNG,1024 × 1024,25211
+08-apps/ios/icon-120.png,Apps,PNG,120 × 120,2594
+08-apps/ios/icon-152.png,Apps,PNG,152 × 152,3238
+08-apps/ios/icon-167.png,Apps,PNG,167 × 167,3536
+08-apps/ios/icon-180.png,Apps,PNG,180 × 180,3840
+08-apps/ios/icon-20.png,Apps,PNG,20 × 20,452
+08-apps/ios/icon-29.png,Apps,PNG,29 × 29,658
+08-apps/ios/icon-40.png,Apps,PNG,40 × 40,907
+08-apps/ios/icon-58.png,Apps,PNG,58 × 58,1326
+08-apps/ios/icon-60.png,Apps,PNG,60 × 60,1319
+08-apps/ios/icon-76.png,Apps,PNG,76 × 76,1700
+08-apps/ios/icon-80.png,Apps,PNG,80 × 80,1781
+08-apps/ios/icon-87.png,Apps,PNG,87 × 87,1877
+08-apps/macos/hydra.icns,Apps,ICNS,Multi-size,113817
+08-apps/play-store-512.png,Apps,PNG,512 × 512,12049
+08-apps/windows/hydra.ico,Apps,ICO,Multi-size,17006
+09-social/email-signature-dark-600x160.jpg,Social,JPG,600 × 160,18936
+09-social/email-signature-dark-600x160.png,Social,PNG,600 × 160,15833
+09-social/email-signature-light-600x160.jpg,Social,JPG,600 × 160,18966
+09-social/email-signature-light-600x160.png,Social,PNG,600 × 160,15848
+09-social/linkedin-company-dark-1128x191.jpg,Social,JPG,1128 × 191,43871
+09-social/linkedin-company-dark-1128x191.png,Social,PNG,1128 × 191,50521
+09-social/linkedin-company-light-1128x191.jpg,Social,JPG,1128 × 191,43901
+09-social/linkedin-company-light-1128x191.png,Social,PNG,1128 × 191,50946
+09-social/linkedin-profile-dark-1584x396.jpg,Social,JPG,1584 × 396,111426
+09-social/linkedin-profile-dark-1584x396.png,Social,PNG,1584 × 396,131049
+09-social/linkedin-profile-light-1584x396.jpg,Social,JPG,1584 × 396,111464
+09-social/linkedin-profile-light-1584x396.png,Social,PNG,1584 × 396,132830
+09-social/open-graph-dark-1200x630.jpg,Social,JPG,1200 × 630,109002
+09-social/open-graph-dark-1200x630.png,Social,PNG,1200 × 630,69629
+09-social/open-graph-light-1200x630.jpg,Social,JPG,1200 × 630,108988
+09-social/open-graph-light-1200x630.png,Social,PNG,1200 × 630,70418
+09-social/portrait-dark-1080x1350.jpg,Social,JPG,1080 × 1350,165842
+09-social/portrait-dark-1080x1350.png,Social,PNG,1080 × 1350,113931
+09-social/portrait-light-1080x1350.jpg,Social,JPG,1080 × 1350,165909
+09-social/portrait-light-1080x1350.png,Social,PNG,1080 × 1350,114986
+09-social/post-dark-1080x1080.jpg,Social,JPG,1080 × 1080,143762
+09-social/post-dark-1080x1080.png,Social,PNG,1080 × 1080,97139
+09-social/post-light-1080x1080.jpg,Social,JPG,1080 × 1080,143774
+09-social/post-light-1080x1080.png,Social,PNG,1080 × 1080,98100
+09-social/presentation-dark-1920x1080.jpg,Social,JPG,1920 × 1080,242577
+09-social/presentation-dark-1920x1080.png,Social,PNG,1920 × 1080,151318
+09-social/presentation-light-1920x1080.jpg,Social,JPG,1920 × 1080,242482
+09-social/presentation-light-1920x1080.png,Social,PNG,1920 × 1080,153061
+09-social/social-landscape-dark-1200x675.jpg,Social,JPG,1200 × 675,114093
+09-social/social-landscape-dark-1200x675.png,Social,PNG,1200 × 675,73288
+09-social/social-landscape-light-1200x675.jpg,Social,JPG,1200 × 675,114123
+09-social/social-landscape-light-1200x675.png,Social,PNG,1200 × 675,74143
+09-social/story-dark-1080x1920.jpg,Social,JPG,1080 × 1920,209478
+09-social/story-dark-1080x1920.png,Social,PNG,1080 × 1920,147300
+09-social/story-light-1080x1920.jpg,Social,JPG,1080 × 1920,209512
+09-social/story-light-1080x1920.png,Social,PNG,1080 × 1920,148747
+09-social/wallpaper-dark-3840x2160.jpg,Social,JPG,3840 × 2160,609234
+09-social/wallpaper-dark-3840x2160.png,Social,PNG,3840 × 2160,501528
+09-social/wallpaper-light-3840x2160.jpg,Social,JPG,3840 × 2160,609235
+09-social/wallpaper-light-3840x2160.png,Social,PNG,3840 × 2160,497412
+09-social/x-header-dark-1500x500.jpg,Social,JPG,1500 × 500,124605
+09-social/x-header-dark-1500x500.png,Social,PNG,1500 × 500,150523
+09-social/x-header-light-1500x500.jpg,Social,JPG,1500 × 500,124664
+09-social/x-header-light-1500x500.png,Social,PNG,1500 × 500,152173
+09-social/youtube-dark-2560x1440.jpg,Social,JPG,2560 × 1440,339723
+09-social/youtube-dark-2560x1440.png,Social,PNG,2560 × 1440,240408
+09-social/youtube-light-2560x1440.jpg,Social,JPG,2560 × 1440,339592
+09-social/youtube-light-2560x1440.png,Social,PNG,2560 × 1440,238537
+Brand-guide.pdf,Guide,PDF,Vector,10972
+Overview.png,Guide,PNG,1440 × 704,92648
+START-HERE.md,Guide,MD,,3213

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="hydra-maintainer">
+<defs>
+  <clipPath id="rail"><path d="M16 27a14 14 0 1 1 28 0v39c14 0 25-19 40-19V27a14 14 0 1 1 28 0v74a14 14 0 1 1-28 0V63c-14 0-25 19-40 19v19a14 14 0 1 1-28 0Z M36.5 27a6.5 6.5 0 1 0-13 0 6.5 6.5 0 1 0 13 0 M104.5 101a6.5 6.5 0 1 0-13 0 6.5 6.5 0 1 0 13 0" clip-rule="evenodd" fill-rule="evenodd"/></clipPath>
+</defs>
+<g clip-path="url(#rail)"><path fill="#435BEE" d="M0 0h128v128H0z"/><path fill="#00BBD4" d="M78 0h50v128H50V87L78 42Z"/></g>
+</svg>
