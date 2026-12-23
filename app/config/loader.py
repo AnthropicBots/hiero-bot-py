@@ -46,7 +46,7 @@ class ConfigInvalid(ConfigError):
     """The config file exists but could not be parsed or validated."""
 
     def __init__(self, slug: str, detail: str) -> None:
-        super().__init__(f"Invalid hiero-bot config for {slug}: {detail}")
+        super().__init__(f"Invalid Hydra Maintainer configuration for {slug}: {detail}")
         self.slug = slug
         self.detail = detail
 

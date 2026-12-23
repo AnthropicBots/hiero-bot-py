@@ -646,7 +646,7 @@ async def test_oauth_callback_creates_new_user_token_and_session(
     )
     mock_client.get.assert_awaited_once_with(
         "https://api.github.com/user",
-        headers={"User-Agent": "Hiero-Bot-Py"},
+        headers={"User-Agent": "Hydra-Maintainer"},
     )
 
     user = (

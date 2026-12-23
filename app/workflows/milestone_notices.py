@@ -31,10 +31,10 @@ _BATCH_SIZE = 25
 MILESTONE_PERMISSIONS = frozenset({"none", "read", "triage", "admin"})
 
 MERGE_MILESTONES = {
-    1: "🎊 **First merged PR** in this repo — welcome to the Hiero contributor community!",
+    1: "🎊 **First merged PR** in this repo — welcome to the contributor community!",
     5: "🌟 **5 merged PRs** — you're building real momentum!",
     10: "🚀 **10 merged PRs** — you're officially a regular contributor!",
-    25: "💎 **25 merged PRs** — incredible dedication to the Hiero ecosystem!",
+    25: "💎 **25 merged PRs** — thank you for your dedication to this project!",
     50: "🏆 **50 merged PRs** — one of our most committed contributors ever!",
 }
 

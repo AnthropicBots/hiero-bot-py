@@ -6,9 +6,9 @@ import pathlib
 import secrets
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,15 +32,24 @@ _gh: GitHubClient | None = None
 _config_loader: ConfigLoader | None = None
 _scheduler: BotScheduler | None = None
 
-TEMPLATES_DIR = pathlib.Path(__file__).parent.parent / "dashboard" / "templates"
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+TEMPLATES_DIR = ROOT / "dashboard" / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+BRAND_KIT = ROOT / "branding" / "serpent-brand-kit"
+# Serve only the dashboard artwork, never the full asset library or its HTML.
+BRAND_ASSETS = {
+    "logo.svg": BRAND_KIT / "01-vector/hydra-primary-white.svg",
+    "symbol.svg": BRAND_KIT / "01-vector/hydra-symbol-white.svg",
+    "favicon.svg": BRAND_KIT / "07-web/favicon.svg",
+    "apple-touch-icon.png": BRAND_KIT / "07-web/apple-touch-icon-180.png",
+}
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _gh, _config_loader, _scheduler
 
-    log.info("Starting Hiero Maintainer Bot (Python)")
+    log.info("Starting Hydra Maintainer")
     await init_db()
 
     _gh = GitHubClient()
@@ -64,8 +73,8 @@ from app.auth.oauth import router as auth_router
 from app.billing.stripe_webhooks import router as stripe_router
 
 app = FastAPI(
-    title="Hiero Maintainer Bot",
-    description="Automated maintainer workflows for Hiero repositories",
+    title="Hydra Maintainer",
+    description="Review pull request health, contributor activity and automation history for GitHub repositories.",
     version="2.0.0",
     lifespan=lifespan,
     openapi_url=None if settings.is_production else "/openapi.json",
@@ -178,6 +187,14 @@ async def webhook(request: Request, db: AsyncSession = Depends(get_db)):
 
 
 # ── Dashboard ─────────────────────────────────────────────────
+
+
+@app.get("/brand/{filename}", include_in_schema=False)
+async def brand_asset(filename: str) -> FileResponse:
+    asset = BRAND_ASSETS.get(filename)
+    if asset is None:
+        raise HTTPException(status_code=404)
+    return FileResponse(asset, headers={"Cache-Control": "public, max-age=3600"})
 
 
 @app.get("/", response_class=HTMLResponse)

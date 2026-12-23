@@ -18,7 +18,7 @@ def require_premium_account(account: Account) -> None:
             detail={
                 "error": "Payment Required",
                 "message": f"Account '{account.org_login}' is on the '{account.plan_tier}' plan. This feature requires a Premium subscription.",
-                "upsell_url": "https://hiero-bot.com/pricing",
+                "upsell_url": "https://github.com/marketplace/hydra-maintainer",
             },
         )
 
