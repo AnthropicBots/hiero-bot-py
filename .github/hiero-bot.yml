@@ -1,12 +1,14 @@
 repo: "AnthropicBots/hiero-bot-py"
 
+branding:
+  name: "Hydra Maintainer"
+
 workflows:
   onboarding:
     enabled: true
     welcome_first_time_only: true
     max_concurrent_assignments: 3 
     welcome_message: |
-      Welcome to Hiero! 🎉 Thanks for contributing.
       Please read CONTRIBUTING.md before getting started.
 
   pull_request:

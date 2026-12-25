@@ -19,3 +19,8 @@ docs/
 todo.md
 plan.md
 .venv/
+branding/**
+!branding/serpent-brand-kit/01-vector/hydra-primary-white.svg
+!branding/serpent-brand-kit/01-vector/hydra-symbol-white.svg
+!branding/serpent-brand-kit/07-web/favicon.svg
+!branding/serpent-brand-kit/07-web/apple-touch-icon-180.png

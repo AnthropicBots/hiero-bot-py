@@ -1,14 +1,14 @@
 
 # .github/hiero-bot.yml  ─────────────────────────────────────────
-# Hiero Maintainer Bot v2 — Repository Configuration
+# Hydra Maintainer — Repository configuration
 # Add this file to any repo where the bot is installed.
 # Every workflow section is optional; omit what you don't need.
 #
 
-repo: "hiero/your-repo"
+repo: "your-org/your-repo"
 
 branding:
-  name: "Hiero"
+  name: "Your project"  # Display name in contributor welcome messages
 
 # Create the labels in GitHub before enabling the workflows that use them.
 labels:
@@ -62,7 +62,7 @@ workflows:
     onboarding_checklist:
       - Read CONTRIBUTING.md
       - Sign your commits (DCO)
-      - Join the Hiero Discord
+      - Review the project code of conduct
 
   # Pull Request
   pull_request:

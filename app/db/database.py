@@ -74,7 +74,7 @@ def _acquire_migration_lock(connection: Connection) -> None:
     dialect = connection.dialect.name
 
     if dialect == "postgresql":
-        # Transaction-scoped lock shared by all Hiero application instances.
+        # Transaction-scoped lock shared by all Hydra Maintainer instances.
         connection.exec_driver_sql(
             "SELECT pg_advisory_xact_lock(1212764242, 1330003796)"
         )

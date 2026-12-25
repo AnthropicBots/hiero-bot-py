@@ -1,28 +1,39 @@
- <div align="center">
-  <img src="./.github/assets/mark2_orbit_ring.jpg" width="120" height="120" alt="hydra-maintainer logo" />
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="branding/serpent-brand-kit/06-github/readme-white.svg">
+    <img src="branding/serpent-brand-kit/06-github/readme-black.svg" alt="Hydra Maintainer" width="360">
+  </picture>
+</h1>
 
-  # hydra-maintainer
+<p align="center">
+  A self-hostable GitHub App for pull request reviews, issue triage and contributor onboarding.
+</p>
 
-  **A self-hostable, open-source GitHub automation platform for maintainers.**
+<p align="center">
+  <a href="SETUP.md">Set up the app</a> ·
+  <a href="templates/hiero-bot.yml">Configure workflows</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a> ·
+  <a href="branding/README.md">Brand assets</a>
+</p>
 
-  PR health scoring · Reviewer workflows · Contributor progression · AI-assisted reviews · Issue management · Audit trail
+<p align="center">
+  <a href="https://github.com/AnthropicBots/hiero-bot-py/actions/workflows/ci.yml"><img src="https://github.com/AnthropicBots/hiero-bot-py/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-24292f" alt="Python 3.11+"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-24292f" alt="MIT license"></a>
+  <a href="https://github.com/marketplace/hydra-maintainer"><img src="https://img.shields.io/badge/GitHub-Marketplace-24292f?logo=github" alt="GitHub Marketplace"></a>
+</p>
 
-  [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)](https://python.org)
-  [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-  [![CI](https://github.com/AnthropicBots/hiero-bot-py/actions/workflows/ci.yml/badge.svg)](https://github.com/AnthropicBots/hiero-bot-py/actions/workflows/ci.yml)
-  [![FastAPI](https://img.shields.io/badge/framework-FastAPI-009688)](https://fastapi.tiangolo.com/)
-  [![GitHub Marketplace](https://img.shields.io/badge/GitHub-Marketplace-24292e?logo=github)](https://github.com/marketplace/hydra-maintainer)
+## How it works
 
-  [Project website](https://website-iota-liard-16.vercel.app/) · [GitHub Marketplace](https://github.com/marketplace/hydra-maintainer)
-</div>
+Hydra Maintainer listens for GitHub events and applies the workflows you enable for each repository. When a pull request opens, Hydra can check the linked issue, tests and CI status, recommend reviewers and explain what needs attention. The dashboard shows PR scores, contributor milestones and a log of automated actions.
 
----
+## Get started
 
-## Overview
+1. **Install the app.** Visit [GitHub Marketplace](https://github.com/marketplace/hydra-maintainer) or follow the [self-hosting guide](SETUP.md) to run Hydra with FastAPI and SQLite or PostgreSQL.
+2. **Enable a repository.** Copy the [configuration template](templates/hiero-bot.yml) to `.github/hiero-bot.yml` in the target repository. Set `repo` to `owner/repository` and `branding.name` to your project's display name.
+3. **Try a workflow.** Enable a workflow, create the labels it uses and open a test issue or pull request. Check the GitHub App's webhook deliveries and the dashboard audit log.
 
-**hydra-maintainer** is a GitHub App built to simplify repository maintenance and contributor management. It automates repetitive maintainer tasks, provides insight into pull request quality, tracks contributor progression, and brings important repository workflows together in one self-hostable platform.
-
-Built with **FastAPI**, **SQLAlchemy**, and GitHub App integrations, it supports PostgreSQL and SQLite and can be configured for different GitHub repositories through YAML.
+The repository is still named `hiero-bot-py`. Existing installations can keep their configuration paths and database settings.
 
 ## Features
 
@@ -124,7 +135,6 @@ Templates support sandboxed Jinja variables and simple conditionals. Filters, ca
 ```text
 hiero-bot-py/
 ├── .github/
-│   ├── assets/              # Project branding and logo
 │   ├── workflows/           # CI workflows
 │   ├── hiero-bot.yml        # Example repository configuration
 │   └── reviewers.yml        # Reviewer availability example
@@ -140,6 +150,7 @@ hiero-bot-py/
 │   ├── utils/               # Shared utilities
 │   ├── workflows/           # Automation workflows
 │   └── main.py              # FastAPI application
+├── branding/                # Serpent logos, brand guide and platform assets
 ├── dashboard/
 │   └── templates/           # Dashboard interface
 ├── docs/
@@ -161,16 +172,17 @@ hiero-bot-py/
 
 ## Development
 
-Run the test suite:
+[Install the development dependencies](SETUP.md#3-install-dependencies) and run the tests.
 
 ```bash
 pytest
 ```
 
-Run lint checks:
+Check style and types.
 
 ```bash
 ruff check .
+mypy app/ --ignore-missing-imports --no-strict-optional
 ```
 
 For local development instructions and troubleshooting, see [SETUP.md](SETUP.md).
@@ -185,8 +197,6 @@ The bot uses the four `labels.size_*` names. Create them in GitHub before enabli
 
 ## Documentation
 
-### Issue lifecycle
-
 | Document | Purpose |
 |---|---|
 | [SETUP.md](SETUP.md) | Installation, GitHub App setup, and troubleshooting |
@@ -196,6 +206,8 @@ The bot uses the four `labels.size_*` names. Create them in GitHub before enabli
 | [PRIVACY.md](PRIVACY.md) | Privacy information |
 | [LICENSE](LICENSE) | MIT License |
 | [Configuration template](templates/hiero-bot.yml) | Repository configuration reference |
+| [Brand assets](branding/README.md) | Logos, app badges and artwork for light and dark backgrounds |
+| [Project website](https://website-iota-liard-16.vercel.app/) | Product overview |
 
 ## Contributing
 

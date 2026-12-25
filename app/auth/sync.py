@@ -56,7 +56,7 @@ async def _fetch_installations(
             headers={
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/vnd.github.v3+json",
-                "User-Agent": "Hiero-Bot-Py",
+                "User-Agent": "Hydra-Maintainer",
             },
             params={"per_page": INSTALLATIONS_PER_PAGE, "page": page},
         )
@@ -108,7 +108,7 @@ async def _fetch_installation_repositories(
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github.v3+json",
-        "User-Agent": "Hiero-Bot-Py",
+        "User-Agent": "Hydra-Maintainer",
     }
     repo_names: set[str] = set()
 

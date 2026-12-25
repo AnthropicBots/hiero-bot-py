@@ -175,7 +175,7 @@ async def github_oauth_callback(
     # Fetch GitHub User Profile
     user_res = await client.get(
         "https://api.github.com/user",
-        headers={"User-Agent": "Hiero-Bot-Py"},
+        headers={"User-Agent": "Hydra-Maintainer"},
     )
     if user_res.status_code != 200:
         raise HTTPException(

@@ -3,7 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Hiero — Maintainer Dashboard</title>
+<title>Dashboard | Hydra Maintainer</title>
+{% include "brand-icons.html" %}
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -58,7 +59,7 @@
   /* Top Navigation Bar */
   header {
     height: 60px;
-    background: rgba(18, 18, 21, 0.85);
+    background: #000;
     backdrop-filter: blur(16px);
     -webkit-backdrop-filter: blur(16px);
     border-bottom: 1px solid var(--border);
@@ -77,30 +78,7 @@
     gap: 16px;
   }
 
-  .logo {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-weight: 700;
-    font-size: 15px;
-    letter-spacing: -0.3px;
-  }
-
-  .logo-icon {
-    width: 26px;
-    height: 26px;
-    background: linear-gradient(135deg, #27272a, #09090b);
-    border: 1px solid var(--border-strong);
-    color: var(--text-primary);
-    border-radius: 6px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 800;
-    font-size: 13px;
-    font-family: var(--font-mono);
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
-  }
+  .logo img { display: block; width: 156px; height: auto; }
 
   .nav-divider {
     width: 1px;
@@ -109,7 +87,7 @@
   }
 
   .nav-subtitle {
-    color: var(--text-muted);
+    color: var(--text-secondary);
     font-size: 13px;
     font-weight: 500;
   }
@@ -151,13 +129,17 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 4px 12px 4px 6px;
+    padding: 4px 6px;
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 20px;
     font-size: 12px;
     color: var(--text-secondary);
   }
+
+  .user-badge span { font-weight: 600; color: var(--text-primary); }
+  .user-badge form { margin: 0; }
+  .user-badge .btn { padding: 3px 8px; font-size: 11px; border-radius: 12px; }
 
   .user-avatar-img {
     width: 22px;
@@ -171,8 +153,8 @@
     width: 22px;
     height: 22px;
     border-radius: 50%;
-    background: var(--indigo);
-    color: #fff;
+    background: #fff;
+    color: #000;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -293,17 +275,37 @@
   }
 
   .btn-primary {
-    background: var(--blue);
-    color: #fff;
-    border-color: var(--blue);
+    background: #fff;
+    border-color: #fff;
+    color: #000;
     font-weight: 600;
+    justify-content: center;
   }
 
   .btn-primary:hover {
-    background: #2563eb;
-    border-color: #2563eb;
-    color: #fff;
+    background: #e3e3e3;
+    border-color: #e3e3e3;
+    color: #000;
   }
+
+  .plan-banner {
+    display: none;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 18px;
+    margin-bottom: 20px;
+    background: #000;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    color: var(--text-secondary);
+  }
+
+  .plan-banner strong { color: #fff; }
+  .modal-card h2 { margin: 16px 0 8px; font-size: 18px; }
+  .modal-card p { margin-bottom: 24px; color: var(--text-secondary); }
+  .modal-actions { display: flex; justify-content: center; gap: 12px; flex-wrap: wrap; }
 
   .btn-icon-spin svg {
     transition: transform 0.4s ease;
@@ -608,9 +610,26 @@
   }
 
   @media (max-width: 960px) {
+    .nav-divider, .nav-subtitle { display: none; }
+    .tab-bar { overflow-x: auto; }
+    .tab-btn { flex-shrink: 0; }
+    .filter-selects { flex-wrap: wrap; max-width: 100%; }
+    .select-wrapper, select { max-width: 100%; }
     .grid-4 { grid-template-columns: repeat(2, 1fr); }
     .grid-2 { grid-template-columns: 1fr; }
     .search-input { width: 160px; }
+  }
+
+  @media (max-width: 600px) {
+    header { padding: 0 14px; }
+    .logo img { width: 36px; }
+    .live-indicator { display: none; }
+    .nav-right, .user-badge { min-width: 0; }
+    .user-badge span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .grid-4 { grid-template-columns: 1fr; }
+    main { padding: 18px 14px 54px; }
+    .toolbar > div { flex-wrap: wrap; }
+    .search-box, .search-input, .search-input:focus { width: 100%; }
   }
 </style>
 </head>
@@ -619,12 +638,12 @@
 <!-- Header -->
 <header>
   <div class="nav-left">
-    <div class="logo">
-      <div class="logo-icon">H</div>
-      <span>Hiero</span>
-    </div>
+    <picture class="logo">
+      <source media="(max-width: 600px)" srcset="/brand/symbol.svg">
+      <img src="/brand/logo.svg" alt="Hydra Maintainer" width="456" height="112">
+    </picture>
     <div class="nav-divider"></div>
-    <span class="nav-subtitle">Maintainer Dashboard</span>
+    <span class="nav-subtitle">Dashboard</span>
   </div>
 
   <div class="nav-right">
@@ -635,15 +654,15 @@
 
     <div class="user-badge">
       {% if user and user.avatar_url %}
-        <img src="{{ user.avatar_url }}" class="user-avatar-img" />
+        <img src="{{ user.avatar_url }}" class="user-avatar-img" alt="">
       {% elif user %}
         <div class="user-avatar-fallback">{{ user.github_login[0] | upper }}</div>
       {% else %}
         <div class="user-avatar-fallback">M</div>
       {% endif %}
-      <span style="font-weight:600; color:var(--text-primary);">@{{ user.github_login if user else 'maintainer' }}</span>
-      <form action="/auth/logout" method="POST" style="margin:0;display:inline;">
-        <button type="submit" class="btn" style="padding:3px 8px;font-size:11px;margin-left:4px;border-radius:12px;">Logout</button>
+      <span>@{{ user.github_login if user else 'maintainer' }}</span>
+      <form action="/auth/logout" method="POST">
+        <button type="submit" class="btn">Logout</button>
       </form>
     </div>
   </div>
@@ -690,12 +709,9 @@
   </div>
 
   <!-- Premium Upgrade Banner -->
-  <div id="premiumUpsellBanner" style="display:none; background:linear-gradient(90deg, rgba(59,130,246,0.08), rgba(99,102,241,0.08)); border:1px solid rgba(59,130,246,0.25); border-radius:var(--radius); padding:12px 18px; margin-bottom:20px; align-items:center; justify-content:space-between;">
-    <div style="display:flex; align-items:center; gap:10px;">
-      <span style="background:#3b82f6; color:#fff; font-size:10px; font-weight:700; padding:2px 7px; border-radius:4px; font-family:var(--font-mono);">FREE TIER</span>
-      <span style="font-size:13px; color:var(--text-secondary);">Unlock AI code reviews, automated reviewer rotas, and priority telemetry insights with Premium.</span>
-    </div>
-    <button id="openUpgradeModalBtn" class="btn btn-primary" style="padding:5px 12px; font-size:11px;">Upgrade Plan →</button>
+  <div id="premiumUpsellBanner" class="plan-banner">
+    <p><strong>Hydra Maintainer Premium</strong> includes AI code reviews and automatic reviewer assignment.</p>
+    <button id="openUpgradeModalBtn" class="btn btn-primary">View plan</button>
   </div>
 
   <!-- KPI Metric Overview Cards -->
@@ -908,16 +924,12 @@
 <!-- Upgrade Modal -->
 <div id="upgradeModal" class="modal-backdrop">
   <div class="modal-card">
-    <div style="width:48px; height:48px; background:var(--blue-bg); color:var(--blue); border-radius:12px; display:inline-flex; align-items:center; justify-content:center; font-size:20px; margin-bottom:16px;">★</div>
-    <h2 style="font-size:18px; margin-bottom:8px;">Upgrade to Hiero Premium</h2>
-    <p style="font-size:13px; color:var(--text-secondary); margin-bottom:24px;">Unlock advanced AI code reviews, intelligent reviewer assignments, and deep team analytics across all organization repositories.</p>
-    <div style="display:flex; flex-direction:column; gap:10px; text-align:left; background:rgba(255,255,255,0.03); border:1px solid var(--border); border-radius:8px; padding:16px; margin-bottom:24px; font-size:12px;">
-      <div>✓ <strong>Automated AI PR Reviews</strong> with inline code suggestions</div>
-      <div>✓ <strong>Smart Reviewer Routing</strong> based on git blame & expertise</div>
-    </div>
-    <div style="display:flex; gap:12px;">
-      <button id="cancelUpgradeBtn" class="btn" style="flex:1; justify-content:center;">Cancel</button>
-      <button id="checkoutBtn" class="btn btn-primary" style="flex:2; justify-content:center;">Continue to Checkout ($29/mo)</button>
+    <img src="/brand/symbol.svg" width="48" height="48" alt="">
+    <h2>Hydra Maintainer Premium</h2>
+    <p>Get AI reviews on pull requests and automatically assign reviewers across your repositories.</p>
+    <div class="modal-actions">
+      <button id="cancelUpgradeBtn" class="btn">Cancel</button>
+      <button id="checkoutBtn" class="btn btn-primary">Continue to Checkout ($29/mo)</button>
     </div>
   </div>
 </div>

@@ -217,5 +217,30 @@ async def test_repo_stats(client, test_db):
 async def test_dashboard_renders(client):
     r = await client.get("/")
     assert r.status_code == 200
-    assert "Hiero" in r.text
+    assert "Hydra Maintainer" in r.text
+    assert 'src="/brand/logo.svg"' in r.text
+    assert 'srcset="/brand/symbol.svg"' in r.text
+    assert 'href="/brand/favicon.svg"' in r.text
     assert "chart.js" in r.text.lower() or "Chart" in r.text
+
+
+@pytest.mark.asyncio
+async def test_sign_in_branding_is_public(client, monkeypatch):
+    monkeypatch.setitem(app.dependency_overrides, get_current_user_optional, lambda: None)
+    page = await client.get("/")
+    assert page.status_code == 200
+    assert 'alt="Hydra Maintainer"' in page.text
+    assert 'href="/auth/login"' in page.text
+    assert 'src="/brand/logo.svg"' in page.text
+    assert 'href="/brand/apple-touch-icon.png"' in page.text
+
+    for filename in ("logo.svg", "symbol.svg", "favicon.svg", "apple-touch-icon.png"):
+        asset = await client.get(f"/brand/{filename}")
+        assert asset.status_code == 200
+        expected = "image/svg+xml" if filename.endswith(".svg") else "image/png"
+        assert asset.headers["content-type"] == expected
+        assert asset.content
+
+    assert (await client.get("/brand/index.html")).status_code == 404
+    assert app.openapi()["info"]["title"] == "Hydra Maintainer"
+    assert "/brand/{filename}" not in app.openapi()["paths"]

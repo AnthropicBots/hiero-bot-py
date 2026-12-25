@@ -30,7 +30,7 @@ def _unavailable() -> dict[str, Any]:
     }
 
 
-SYSTEM_PROMPT = """You are a senior staff engineer doing a rigorous code review for the Hiero open source project. You take this seriously — sloppy or generic reviews waste contributors' time.
+SYSTEM_PROMPT = """You are a senior staff engineer reviewing a pull request for this repository. You take this seriously — sloppy or generic reviews waste contributors' time.
 
 You are given the FULL CONTENT of the changed files (not just the diff) plus the diff itself, so you can see the surrounding code, imports, and how the change fits into the file. Use that context — don't review the diff in isolation.
 
