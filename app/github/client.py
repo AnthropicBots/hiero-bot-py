@@ -1,9 +1,14 @@
-"""Compatibility exports for the GitHub client."""
+# app/github/client.py — Async GitHub API client
+from __future__ import annotations
 
 import asyncio
+import math
 import time
+import urllib.parse
+from datetime import datetime
+from email.utils import parsedate_to_datetime
+from typing import Any, Literal
 
-<<<<<<< HEAD
 import httpx
 import jwt
 
@@ -1072,6 +1077,3 @@ class GitHubClient:
 
     async def close(self) -> None:
         await self._http.aclose()
-=======
-from app.vcs.github.client import GitHubClient, MAX_PAGES, _normalize_private_key
->>>>>>> 4acc60a (refactor: add VCS abstraction layer and registry (#70))
