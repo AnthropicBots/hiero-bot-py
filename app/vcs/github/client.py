@@ -24,7 +24,9 @@ GITHUB_API = "https://api.github.com"
 # can't burn an installation's whole rate-limit budget.
 MAX_PAGES = 50
 MAX_RETRY_WAIT_SECONDS = 3600.0
-STANDARD_REPOSITORY_ROLES = frozenset({"admin", "maintain", "write", "triage", "read", "none"})
+STANDARD_REPOSITORY_ROLES = frozenset(
+    {"admin", "maintain", "write", "triage", "read", "none"}
+)
 
 _PEM_MARKERS = [
     (
@@ -61,17 +63,12 @@ def _normalize_private_key(raw: str) -> str:
 
     if "BEGIN" not in key or "END" not in key:
         raise RuntimeError(
-            "Invalid GITHUB_PRIVATE_KEY. "
-            "Expected a PEM formatted private key."
+            "Invalid GITHUB_PRIVATE_KEY. Expected a PEM formatted private key."
         )
 
     for header, footer in _PEM_MARKERS:
         if header in key and footer in key:
-            body = (
-                key.replace(header, "")
-                .replace(footer, "")
-                .strip()
-            )
+            body = key.replace(header, "").replace(footer, "").strip()
 
             return f"{header}\n{body}\n{footer}"
 
@@ -111,9 +108,7 @@ class GitHubClient:
             "iss": settings.github_app_id,
         }
 
-        private_key = _normalize_private_key(
-            settings.github_private_key
-        )
+        private_key = _normalize_private_key(settings.github_private_key)
 
         return jwt.encode(
             payload,
@@ -135,7 +130,9 @@ class GitHubClient:
 
         async with lock:
             # Double-check cache inside lock in case another request refreshed it while waiting
-            token, expires_at = self._installation_tokens.get(installation_id, ("", 0.0))
+            token, expires_at = self._installation_tokens.get(
+                installation_id, ("", 0.0)
+            )
             if token and time.time() < expires_at - 60:
                 return token
 
@@ -186,10 +183,7 @@ class GitHubClient:
         if retry_after:
             try:
                 retry_after_seconds = float(retry_after)
-                if (
-                    not math.isfinite(retry_after_seconds)
-                    or retry_after_seconds < 0
-                ):
+                if not math.isfinite(retry_after_seconds) or retry_after_seconds < 0:
                     raise ValueError("Invalid Retry-After value")
 
                 waits.append(retry_after_seconds)
@@ -239,9 +233,7 @@ class GitHubClient:
 
         lock = self._refresh_locks.setdefault(installation_id, asyncio.Lock())
         async with lock:
-            cached_token = self._installation_tokens.get(
-                installation_id, ("", 0.0)
-            )[0]
+            cached_token = self._installation_tokens.get(installation_id, ("", 0.0))[0]
             if cached_token == failed_token:
                 self._installation_tokens.pop(installation_id, None)
 
@@ -286,15 +278,12 @@ class GitHubClient:
                         "secondary rate limit" in response_text
                         or "secondary-rate-limit" in response_text
                     )
-                rate_limited = (
-                    resp.status_code == 429
-                    or (
-                        resp.status_code == 403
-                        and (
-                            "Retry-After" in resp.headers
-                            or secondary_limit
-                            or resp.headers.get("X-RateLimit-Remaining") == "0"
-                        )
+                rate_limited = resp.status_code == 429 or (
+                    resp.status_code == 403
+                    and (
+                        "Retry-After" in resp.headers
+                        or secondary_limit
+                        or resp.headers.get("X-RateLimit-Remaining") == "0"
                     )
                 )
                 gateway_error = resp.status_code in (502, 503, 504)
@@ -315,8 +304,12 @@ class GitHubClient:
                         log.warning(
                             "GitHub API %s %s returned status %d. Retrying in %.1fs "
                             "(attempt %d/%d)",
-                            method, path, resp.status_code, sleep_time,
-                            attempt + 1, max_retries,
+                            method,
+                            path,
+                            resp.status_code,
+                            sleep_time,
+                            attempt + 1,
+                            max_retries,
                         )
                         await asyncio.sleep(sleep_time)
                         total_retry_wait += sleep_time
@@ -348,7 +341,10 @@ class GitHubClient:
                     raise
                 log.warning(
                     "GitHub API request network error on %s %s: %s. Retrying in %.1fs...",
-                    method, path, exc, backoff,
+                    method,
+                    path,
+                    exc,
+                    backoff,
                 )
                 await asyncio.sleep(backoff)
                 total_retry_wait += backoff
@@ -399,7 +395,11 @@ class GitHubClient:
                 params={**(params or {}), "per_page": per_page, "page": page},
             )
 
-            batch = result.get(extract, None if require_complete else []) if extract else result
+            batch = (
+                result.get(extract, None if require_complete else [])
+                if extract
+                else result
+            )
             if not isinstance(batch, list):
                 if require_complete:
                     raise ValueError(f"Unexpected GitHub page for {path}")
@@ -486,15 +486,12 @@ class GitHubClient:
                             "secondary rate limit" in response_text
                             or "secondary-rate-limit" in response_text
                         )
-                    rate_limited = (
-                        resp.status_code == 429
-                        or (
-                            resp.status_code == 403
-                            and (
-                                "Retry-After" in resp.headers
-                                or secondary_limit
-                                or resp.headers.get("X-RateLimit-Remaining") == "0"
-                            )
+                    rate_limited = resp.status_code == 429 or (
+                        resp.status_code == 403
+                        and (
+                            "Retry-After" in resp.headers
+                            or secondary_limit
+                            or resp.headers.get("X-RateLimit-Remaining") == "0"
                         )
                     )
                     gateway_error = resp.status_code in (502, 503, 504)
@@ -552,8 +549,7 @@ class GitHubClient:
 
             if not isinstance(batch, list):
                 log.warning(
-                    "Unexpected app-level paginated payload for %s "
-                    "(page %d): %s",
+                    "Unexpected app-level paginated payload for %s (page %d): %s",
                     path,
                     page,
                     type(batch).__name__,
@@ -682,11 +678,15 @@ class GitHubClient:
         """Apply an existing repository label and report whether it was applied."""
         encoded_label = urllib.parse.quote(label, safe="")
         try:
-            await self.get(f"/repos/{owner}/{repo}/labels/{encoded_label}", installation_id)
+            await self.get(
+                f"/repos/{owner}/{repo}/labels/{encoded_label}", installation_id
+            )
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code != 404:
                 raise
-            log.warning("Skipping missing repository label %r on %s/%s", label, owner, repo)
+            log.warning(
+                "Skipping missing repository label %r on %s/%s", label, owner, repo
+            )
             return False
         await self.post(
             f"/repos/{owner}/{repo}/issues/{number}/labels",
@@ -846,7 +846,11 @@ class GitHubClient:
         )
 
     async def list_pull_requests_for_commit(
-        self, owner: str, repo: str, sha: str, installation_id: int,
+        self,
+        owner: str,
+        repo: str,
+        sha: str,
+        installation_id: int,
     ) -> list[dict]:
         return await self.paginate(
             f"/repos/{owner}/{repo}/commits/{sha}/pulls",
@@ -855,7 +859,11 @@ class GitHubClient:
         )
 
     async def list_check_runs(
-        self, owner: str, repo: str, sha: str, installation_id: int,
+        self,
+        owner: str,
+        repo: str,
+        sha: str,
+        installation_id: int,
     ) -> list[dict]:
         return await self.paginate(
             f"/repos/{owner}/{repo}/commits/{sha}/check-runs",
@@ -866,7 +874,11 @@ class GitHubClient:
         )
 
     async def list_check_suites(
-        self, owner: str, repo: str, sha: str, installation_id: int,
+        self,
+        owner: str,
+        repo: str,
+        sha: str,
+        installation_id: int,
     ) -> list[dict]:
         return await self.paginate(
             f"/repos/{owner}/{repo}/commits/{sha}/check-suites",
@@ -972,14 +984,23 @@ class GitHubClient:
         return data.get("permission", "none")
 
     async def get_collaborator_role(
-        self, owner: str, repo: str, login: str, installation_id: int,
+        self,
+        owner: str,
+        repo: str,
+        login: str,
+        installation_id: int,
     ) -> str | None:
         repo_path = f"/repos/{owner}/{repo}"
         try:
-            data = await self._get_collaborator_access(owner, repo, login, installation_id)
+            data = await self._get_collaborator_access(
+                owner, repo, login, installation_id
+            )
         except httpx.HTTPStatusError as exc:
             permission_path = f"{repo_path}/collaborators/{login}/permission"
-            if exc.response.status_code != 404 or exc.request.url.path.casefold() != permission_path.casefold():
+            if (
+                exc.response.status_code != 404
+                or exc.request.url.path.casefold() != permission_path.casefold()
+            ):
                 raise
             # GitHub can also mask an inaccessible repository with a 404.
             await self.get(repo_path, installation_id)
@@ -988,10 +1009,18 @@ class GitHubClient:
         if isinstance(role, str) and role in STANDARD_REPOSITORY_ROLES:
             return role
         permission = data.get("permission")
-        return permission if isinstance(permission, str) and permission in STANDARD_REPOSITORY_ROLES else None
+        return (
+            permission
+            if isinstance(permission, str) and permission in STANDARD_REPOSITORY_ROLES
+            else None
+        )
 
     async def _get_collaborator_access(
-        self, owner: str, repo: str, login: str, installation_id: int,
+        self,
+        owner: str,
+        repo: str,
+        login: str,
+        installation_id: int,
     ) -> dict:
         return await self.get(
             f"/repos/{owner}/{repo}/collaborators/{login}/permission",
