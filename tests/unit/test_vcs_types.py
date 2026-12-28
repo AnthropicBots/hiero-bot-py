@@ -219,3 +219,94 @@ def test_team_ref_rejects_non_string_values(
 
     with pytest.raises(TypeError):
         TeamRef(**parts)
+
+
+
+@pytest.mark.parametrize(
+    "segment",
+    [
+        ".",
+        "..",
+        "name?query",
+        "name#fragment",
+        "name%2Fsegment",
+        "name\\segment",
+        "name\x00segment",
+        "name\nsegment",
+        "name\x7fsegment",
+        "name\x85segment",
+    ],
+)
+def test_repository_ref_rejects_unsafe_path_segments(segment: str) -> None:
+    with pytest.raises(ValueError):
+        RepositoryRef(
+            forge="github.com",
+            owner="hiero",
+            name=segment,
+        )
+
+
+@pytest.mark.parametrize(
+    "owner",
+    [
+        ".",
+        "..",
+        "department/..",
+        "department/.",
+        "department/team?query",
+        "department/team#fragment",
+        "department/team%2Fsubteam",
+        "department/team\x00subteam",
+        "department/team\x7fsubteam",
+    ],
+)
+def test_repository_ref_rejects_unsafe_owner_segments(owner: str) -> None:
+    with pytest.raises(ValueError):
+        RepositoryRef(
+            forge="gitlab.com",
+            owner=owner,
+            name="project",
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("organization", "."),
+        ("organization", ".."),
+        ("organization", "org?query"),
+        ("organization", "org#fragment"),
+        ("organization", "org%2Fteam"),
+        ("organization", "org\x00team"),
+        ("team", "."),
+        ("team", ".."),
+        ("team", "team?query"),
+        ("team", "team#fragment"),
+        ("team", "team%2Fsubteam"),
+        ("team", "team\x7fsubteam"),
+    ],
+)
+def test_team_ref_rejects_unsafe_path_segments(
+    field: str,
+    value: str,
+) -> None:
+    parts = {
+        "forge": "github.com",
+        "organization": "hiero",
+        "team": "maintainers",
+    }
+    parts[field] = value
+
+    with pytest.raises(ValueError):
+        TeamRef(**parts)
+
+
+def test_repository_ref_preserves_safe_nested_gitlab_namespace() -> None:
+    ref = RepositoryRef(
+        forge="gitlab.com",
+        owner="department/platform/backend",
+        name="project",
+    )
+
+    assert ref.owner == "department/platform/backend"
+    assert ref.full_name == "department/platform/backend/project"

@@ -9,9 +9,90 @@ from typing import TypeAlias
 from app.vcs.types import RepositoryRef
 
 
+def _freeze_metadata_value(
+    value: object,
+    active_ids: set[int],
+) -> object:
+    """Recursively freeze supported metadata values."""
+    if isinstance(value, Mapping):
+        object_id = id(value)
+        if object_id in active_ids:
+            raise ValueError("metadata must not contain cyclic references")
+
+        active_ids.add(object_id)
+        try:
+            frozen_mapping: dict[str, object] = {}
+
+            for key, nested_value in value.items():
+                if not isinstance(key, str):
+                    raise TypeError("metadata mapping keys must be strings")
+
+                frozen_mapping[key] = _freeze_metadata_value(
+                    nested_value,
+                    active_ids,
+                )
+
+            return MappingProxyType(frozen_mapping)
+        finally:
+            active_ids.remove(object_id)
+
+    if isinstance(value, (list, tuple)):
+        object_id = id(value)
+        if object_id in active_ids:
+            raise ValueError("metadata must not contain cyclic references")
+
+        active_ids.add(object_id)
+        try:
+            return tuple(
+                _freeze_metadata_value(item, active_ids)
+                for item in value
+            )
+        finally:
+            active_ids.remove(object_id)
+
+    if isinstance(value, (str, int, float, bool, bytes, type(None))):
+        return value
+
+    raise TypeError(
+        f"unsupported metadata value type: {type(value).__name__}"
+    )
+
+
 def _readonly_metadata(metadata: Mapping[str, object]) -> Mapping[str, object]:
-    """Return a shallow read-only snapshot of forge-specific metadata."""
-    return MappingProxyType(dict(metadata))
+    """Return a recursively immutable snapshot of forge-specific metadata."""
+    if not isinstance(metadata, Mapping):
+        raise TypeError("metadata must be a mapping")
+
+    frozen = _freeze_metadata_value(metadata, set())
+
+    if not isinstance(frozen, Mapping):
+        raise TypeError("metadata must be a mapping")
+
+    return frozen
+
+
+def _require_non_empty_string(value: object, field_name: str) -> None:
+    """Require a non-empty, trimmed string."""
+    if not isinstance(value, str):
+        raise TypeError(f"{field_name} must be a string")
+    if not value or value != value.strip():
+        raise ValueError(f"{field_name} must be non-empty and trimmed")
+
+
+def _require_positive_int(value: object, field_name: str) -> None:
+    """Require a positive integer, excluding booleans."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{field_name} must be a positive integer")
+    if value <= 0:
+        raise ValueError(f"{field_name} must be positive")
+
+
+def _require_non_negative_int(value: object, field_name: str) -> None:
+    """Require a non-negative integer, excluding booleans."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{field_name} must be a non-negative integer")
+    if value < 0:
+        raise ValueError(f"{field_name} must not be negative")
 
 
 @dataclass(frozen=True)
@@ -47,6 +128,9 @@ class Issue:
     web_url: str | None = None
 
     def __post_init__(self) -> None:
+        _require_positive_int(self.number, "number")
+        _require_non_empty_string(self.title, "title")
+        _require_non_empty_string(self.state, "state")
         object.__setattr__(
             self,
             "labels",
@@ -75,6 +159,9 @@ class PullRequest:
     web_url: str | None = None
 
     def __post_init__(self) -> None:
+        _require_positive_int(self.number, "number")
+        _require_non_empty_string(self.title, "title")
+        _require_non_empty_string(self.state, "state")
         object.__setattr__(
             self,
             "labels",
@@ -92,6 +179,10 @@ class Review:
     submitted_at: datetime | None = None
     web_url: str | None = None
 
+    def __post_init__(self) -> None:
+        _require_positive_int(self.pull_request_number, "pull_request_number")
+        _require_non_empty_string(self.state, "state")
+
 
 @dataclass(frozen=True)
 class Commit:
@@ -101,6 +192,11 @@ class Commit:
     author: Contributor | None = None
     committed_at: datetime | None = None
     web_url: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_non_empty_string(self.revision, "revision")
+        if not isinstance(self.message, str):
+            raise TypeError("message must be a string")
 
 
 @dataclass(frozen=True)
@@ -113,6 +209,10 @@ class CiCheck:
     started_at: datetime | None = None
     completed_at: datetime | None = None
 
+    def __post_init__(self) -> None:
+        _require_non_empty_string(self.name, "name")
+        _require_non_empty_string(self.status, "status")
+
 
 @dataclass(frozen=True)
 class CiStatus:
@@ -122,6 +222,10 @@ class CiStatus:
     description: str | None = None
     target_url: str | None = None
     updated_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        _require_non_empty_string(self.context, "context")
+        _require_non_empty_string(self.state, "state")
 
 
 def _immutable_string_tuple(
@@ -194,6 +298,9 @@ class WebhookEvent:
     entity: WebhookEntity | None = None
     occurred_at: datetime | None = None
 
+    def __post_init__(self) -> None:
+        _require_non_empty_string(self.event_type, "event_type")
+
 
 @dataclass(frozen=True)
 class IssueComment:
@@ -214,6 +321,8 @@ class IssueComment:
     )
 
     def __post_init__(self) -> None:
+        _require_positive_int(self.issue_number, "issue_number")
+        _require_non_empty_string(self.comment_id, "comment_id")
         object.__setattr__(self, "metadata", _readonly_metadata(self.metadata))
 
 
@@ -235,6 +344,8 @@ class TimelineEvent:
     )
 
     def __post_init__(self) -> None:
+        _require_positive_int(self.issue_number, "issue_number")
+        _require_non_empty_string(self.event_type, "event_type")
         object.__setattr__(self, "metadata", _readonly_metadata(self.metadata))
 
 
@@ -254,6 +365,7 @@ class Label:
     )
 
     def __post_init__(self) -> None:
+        _require_non_empty_string(self.name, "name")
         object.__setattr__(self, "metadata", _readonly_metadata(self.metadata))
 
 
@@ -278,6 +390,16 @@ class PullRequestFile:
     )
 
     def __post_init__(self) -> None:
+        _require_positive_int(self.pull_request_number, "pull_request_number")
+        _require_non_empty_string(self.path, "path")
+
+        if self.additions is not None:
+            _require_non_negative_int(self.additions, "additions")
+        if self.deletions is not None:
+            _require_non_negative_int(self.deletions, "deletions")
+        if self.changes is not None:
+            _require_non_negative_int(self.changes, "changes")
+
         object.__setattr__(self, "metadata", _readonly_metadata(self.metadata))
 
 
@@ -301,6 +423,12 @@ class CiCheckSuite:
     )
 
     def __post_init__(self) -> None:
+        _require_non_empty_string(self.suite_id, "suite_id")
+        _require_non_empty_string(self.revision, "revision")
+
+        if self.checks_count is not None:
+            _require_non_negative_int(self.checks_count, "checks_count")
+
         object.__setattr__(self, "metadata", _readonly_metadata(self.metadata))
 
 
@@ -319,6 +447,7 @@ class RepositoryPermission:
     )
 
     def __post_init__(self) -> None:
+        _require_non_empty_string(self.permission, "permission")
         object.__setattr__(self, "metadata", _readonly_metadata(self.metadata))
 
 

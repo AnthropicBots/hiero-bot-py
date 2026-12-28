@@ -37,7 +37,19 @@ class VCSClient(Protocol):
 
 @runtime_checkable
 class CapabilityProvider(Protocol):
-    """Advertises the optional capabilities implemented by a forge client."""
+    """Advertises optional normalized VCS capabilities.
+
+    Any VCS client that exposes one or more optional operation capability
+    protocols must also implement CapabilityProvider to advertise its
+    supported operations.
+
+    The capabilities property must return a frozenset of canonical
+    operation-level identifiers defined by VcsCapability.
+
+    Identifiers follow the ``resource.operation`` convention, such as
+    ``issues.read`` and ``pull_requests.write``. Broad resource names
+    such as ``issues`` are not valid normalized capability identifiers.
+    """
 
     @property
     def capabilities(self) -> frozenset[str]: ...
@@ -45,7 +57,16 @@ class CapabilityProvider(Protocol):
 
 @runtime_checkable
 class IssuesCapability(Protocol):
-    """Normalized issue and issue-comment operations."""
+    """Normalized issue and issue-comment operations.
+
+    Implementations must advertise ``issues.read`` for read operations
+    and ``issues.write`` for mutations.
+
+    Before each provider request, implementations must enforce the
+    corresponding capability using require_capability and validate
+    the repository using
+    ``require_forge_match(owning_client.forge, repository)``.
+    """
 
     async def count_assigned_open_issues(
         self,
@@ -145,7 +166,13 @@ class IssuesCapability(Protocol):
 
 @runtime_checkable
 class PullRequestsCapability(Protocol):
-    """Normalized pull request operations."""
+    """Normalized pull request operations.
+
+    All operations in this protocol are read operations. Implementations
+    must advertise and enforce ``pull_requests.read`` before provider
+    requests, and validate the repository using
+    ``require_forge_match(owning_client.forge, repository)``.
+    """
 
     async def get_pull_request(
         self,
@@ -181,7 +208,17 @@ class PullRequestsCapability(Protocol):
 
 @runtime_checkable
 class ReviewsCapability(Protocol):
-    """Pull request review and reviewer-management operations."""
+    """Pull request review and reviewer-management operations.
+
+    Implementations must advertise ``reviews.read`` for review retrieval
+    and ``reviews.write`` for reviewer-management and review-comment
+    mutations.
+
+    Before each provider request, implementations must enforce the
+    corresponding capability using require_capability and validate
+    the repository using
+    ``require_forge_match(owning_client.forge, repository)``.
+    """
 
     async def request_reviewers(
         self,
@@ -211,7 +248,17 @@ class ReviewsCapability(Protocol):
 
 @runtime_checkable
 class CommitsContributorsCapability(Protocol):
-    """Commit, contributor and repository-permission operations."""
+    """Commit, contributor and repository-permission operations.
+
+    Implementations must use the following operation-level identifiers:
+    ``commits.read``, ``contributors.read``,
+    ``repository_permissions.read``, and ``teams.read``.
+
+    Before each provider request, implementations must enforce the
+    corresponding capability using require_capability and validate
+    every RepositoryRef or TeamRef using
+    ``require_forge_match(owning_client.forge, reference)``.
+    """
 
     async def list_commits(
         self,
@@ -243,7 +290,12 @@ class CommitsContributorsCapability(Protocol):
 
 @runtime_checkable
 class ChecksCapability(Protocol):
-    """Normalized continuous-integration check operations."""
+    """Normalized continuous-integration check operations.
+
+    Implementations must advertise and enforce ``checks.read`` before
+    provider requests, and validate the repository using
+    ``require_forge_match(owning_client.forge, repository)``.
+    """
 
     async def list_check_runs(
         self,
@@ -266,7 +318,12 @@ class ChecksCapability(Protocol):
 
 @runtime_checkable
 class RepositoryFilesCapability(Protocol):
-    """Repository file-content operations."""
+    """Repository file-content operations.
+
+    Implementations must advertise and enforce ``repository_files.read``
+    before provider requests, and validate the repository using
+    ``require_forge_match(owning_client.forge, repository)``.
+    """
 
     async def get_file_content(
         self,

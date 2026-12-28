@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from types import MappingProxyType
 
 import pytest
@@ -320,3 +321,91 @@ def test_auth_context_accepts_immutable_credential_values() -> None:
     assert context.credentials["enabled"] is True
     assert context.credentials["binary"] == b"secret"
     assert context.credentials["optional"] is None
+
+
+@pytest.mark.parametrize(
+    "username",
+    [
+        "",
+        " ",
+        " contributor",
+        "contributor ",
+    ],
+)
+def test_contributor_identity_rejects_invalid_username(username: str) -> None:
+    with pytest.raises(ValueError, match="username must be non-empty and trimmed"):
+        ContributorIdentity(
+            forge="github.com",
+            account_id="user-1",
+            username=username,
+        )
+
+
+def test_contributor_identity_rejects_non_string_username() -> None:
+    with pytest.raises(TypeError, match="username must be a string or None"):
+        ContributorIdentity(
+            forge="github.com",
+            account_id="user-1",
+            username=123,  # type: ignore[arg-type]
+        )
+
+
+def test_contributor_identity_accepts_optional_username() -> None:
+    identity_without_username = ContributorIdentity(
+        forge="github.com",
+        account_id="user-1",
+    )
+    identity_with_username = ContributorIdentity(
+        forge="github.com",
+        account_id="user-2",
+        username="contributor",
+    )
+
+    assert identity_without_username.username is None
+    assert identity_with_username.username == "contributor"
+
+
+@pytest.mark.parametrize(
+    "principal",
+    [
+        "",
+        " ",
+        " service",
+        "service ",
+    ],
+)
+def test_auth_context_rejects_invalid_principal(principal: str) -> None:
+    with pytest.raises(ValueError, match="principal must be non-empty and trimmed"):
+        AuthContext(principal=principal)
+
+
+def test_auth_context_rejects_non_string_principal() -> None:
+    with pytest.raises(TypeError, match="principal must be a string or None"):
+        AuthContext(principal=123)  # type: ignore[arg-type]
+
+
+def test_auth_context_accepts_optional_principal() -> None:
+    assert AuthContext().principal is None
+    assert AuthContext(principal="service").principal == "service"
+
+
+def test_auth_context_accepts_timezone_aware_expiration() -> None:
+    expires_at = datetime(2027, 1, 1, tzinfo=UTC)
+
+    context = AuthContext(expires_at=expires_at)
+
+    assert context.expires_at == expires_at
+
+
+def test_auth_context_accepts_missing_expiration() -> None:
+    assert AuthContext().expires_at is None
+
+
+def test_auth_context_rejects_naive_expiration() -> None:
+    with pytest.raises(ValueError, match="expires_at must be timezone-aware"):
+        AuthContext(expires_at=datetime.fromisoformat("2027-01-01"))
+
+
+def test_auth_context_rejects_non_datetime_expiration() -> None:
+    with pytest.raises(TypeError, match="expires_at must be a datetime or None"):
+        AuthContext(expires_at="2027-01-01")  # type: ignore[arg-type]

@@ -4,6 +4,7 @@ from typing import get_type_hints
 import pytest
 
 from app.github.client import MAX_PAGES, GitHubClient
+from app.vcs.capabilities import VcsCapability
 from app.vcs.errors import UnsupportedOperationError, require_capability
 from app.vcs.models import (
     CiCheck,
@@ -48,7 +49,7 @@ class MinimalVCSClient:
 class IssuesOnlyClient(MinimalVCSClient):
     @property
     def capabilities(self) -> frozenset[str]:
-        return frozenset({"issues"})
+        return frozenset({VcsCapability.ISSUES_READ})
 
 
 def test_vcs_client_requires_only_lifecycle() -> None:
@@ -64,7 +65,7 @@ def test_capability_provider_is_independent_of_vcs_client() -> None:
 
     assert isinstance(client, VCSClient)
     assert isinstance(client, CapabilityProvider)
-    assert client.capabilities == frozenset({"issues"})
+    assert client.capabilities == frozenset({VcsCapability.ISSUES_READ})
 
 
 def test_github_client_satisfies_minimal_lifecycle_contract() -> None:
@@ -72,6 +73,7 @@ def test_github_client_satisfies_minimal_lifecycle_contract() -> None:
 
     assert isinstance(client, VCSClient)
     assert client.forge == "github.com"
+
 
 def test_optional_capabilities_are_independent() -> None:
     client = IssuesOnlyClient()
@@ -185,16 +187,19 @@ def test_repository_operations_use_repository_ref(
 
 def test_require_capability_accepts_supported_capability() -> None:
     require_capability(
-        frozenset({"issues", "pull_requests"}),
-        "issues",
+        frozenset({
+            VcsCapability.ISSUES_READ,
+            VcsCapability.PULL_REQUESTS_READ,
+        }),
+        VcsCapability.ISSUES_READ,
         forge="github.com",
     )
 
 
 def test_require_capability_accepts_set_collection() -> None:
     require_capability(
-        {"issues", "reviews"},
-        "reviews",
+        {VcsCapability.ISSUES_READ, VcsCapability.REVIEWS_READ},
+        VcsCapability.REVIEWS_READ,
         forge="github.com",
     )
 
@@ -202,11 +207,11 @@ def test_require_capability_accepts_set_collection() -> None:
 def test_require_capability_rejects_missing_capability() -> None:
     with pytest.raises(
         UnsupportedOperationError,
-        match="does not support capability 'reviews'",
+        match="does not support capability 'reviews.read'",
     ):
         require_capability(
-            frozenset({"issues"}),
-            "reviews",
+            frozenset({VcsCapability.ISSUES_READ}),
+            VcsCapability.REVIEWS_READ,
             forge="github.com",
         )
 
@@ -216,5 +221,17 @@ def test_require_capability_rejects_string_collection() -> None:
         require_capability(
             "pull_requests.read",
             "read",
+            forge="github.com",
+        )
+
+
+def test_require_capability_rejects_legacy_broad_identifier() -> None:
+    with pytest.raises(
+        UnsupportedOperationError,
+        match="does not support capability 'issues.read'",
+    ):
+        require_capability(
+            {"issues"},
+            VcsCapability.ISSUES_READ,
             forge="github.com",
         )

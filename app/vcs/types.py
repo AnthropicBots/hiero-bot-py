@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from unicodedata import category
 
 
 def normalize_forge(forge: str) -> str:
@@ -36,6 +37,20 @@ def normalize_forge(forge: str) -> str:
     return normalized
 
 
+def _validate_path_segment(value: str, field_name: str) -> None:
+    """Reject unsafe characters and traversal segments in a path segment."""
+    if value in {".", ".."}:
+        raise ValueError(f"{field_name} must not be a traversal segment")
+
+    if any(
+        char.isspace()
+        or category(char).startswith("C")
+        or char in "\\?#%:"
+        for char in value
+    ):
+        raise ValueError(f"{field_name} contains unsafe path characters")
+
+
 @dataclass(frozen=True)
 class RepositoryRef:
     """Canonical forge-qualified identity for a repository.
@@ -65,11 +80,18 @@ class RepositoryRef:
             raise ValueError("owner must use '/' as its namespace separator")
         if self.owner.startswith("/") or self.owner.endswith("/"):
             raise ValueError("owner must not start or end with '/'")
-        if any(not segment for segment in self.owner.split("/")):
+
+        owner_segments = self.owner.split("/")
+        if any(not segment for segment in owner_segments):
             raise ValueError("owner must not contain empty namespace segments")
+
+        for segment in owner_segments:
+            _validate_path_segment(segment, "owner")
 
         if "/" in self.name or "\\" in self.name:
             raise ValueError("name must represent exactly one repository segment")
+
+        _validate_path_segment(self.name, "name")
 
         object.__setattr__(self, "forge", normalized_forge)
 
@@ -103,6 +125,8 @@ class TeamRef:
                 raise TypeError(f"{field_name} must be a string")
             if not value or value != value.strip():
                 raise ValueError(f"{field_name} must be non-empty and trimmed")
+
+            _validate_path_segment(value, field_name)
 
         if "/" in self.organization or "\\" in self.organization:
             raise ValueError("organization must identify exactly one namespace")

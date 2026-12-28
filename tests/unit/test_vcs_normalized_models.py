@@ -1,9 +1,13 @@
+from collections.abc import Mapping
+
 import pytest
 
 from app.vcs.models import (
+    CiCheck,
     CiCheckSuite,
     CiStatus,
     CombinedCiStatus,
+    Commit,
     Contributor,
     Issue,
     IssueComment,
@@ -11,6 +15,7 @@ from app.vcs.models import (
     PullRequest,
     PullRequestFile,
     RepositoryPermission,
+    Review,
     TimelineEvent,
 )
 from app.vcs.types import RepositoryRef
@@ -298,4 +303,882 @@ def test_combined_ci_status_rejects_non_integer_total_count(
             revision="abc123",
             state="success",
             total_count=total_count,  # type: ignore[arg-type]
+        )
+
+
+@pytest.mark.parametrize("number", [0, -1])
+def test_issue_rejects_non_positive_number(
+    repository: RepositoryRef,
+    number: int,
+) -> None:
+    with pytest.raises(ValueError, match="number must be positive"):
+        Issue(
+            repository=repository,
+            number=number,
+            title="Example issue",
+            state="open",
+        )
+
+
+@pytest.mark.parametrize("number", [True, False, 1.5, "42"])
+def test_issue_rejects_non_integer_number(
+    repository: RepositoryRef,
+    number: object,
+) -> None:
+    with pytest.raises(TypeError, match="number must be a positive integer"):
+        Issue(
+            repository=repository,
+            number=number,  # type: ignore[arg-type]
+            title="Example issue",
+            state="open",
+        )
+
+
+@pytest.mark.parametrize("number", [0, -1])
+def test_pull_request_rejects_non_positive_number(
+    repository: RepositoryRef,
+    number: int,
+) -> None:
+    with pytest.raises(ValueError, match="number must be positive"):
+        PullRequest(
+            repository=repository,
+            number=number,
+            title="Example pull request",
+            state="open",
+        )
+
+
+@pytest.mark.parametrize("number", [True, False, 1.5, "43"])
+def test_pull_request_rejects_non_integer_number(
+    repository: RepositoryRef,
+    number: object,
+) -> None:
+    with pytest.raises(TypeError, match="number must be a positive integer"):
+        PullRequest(
+            repository=repository,
+            number=number,  # type: ignore[arg-type]
+            title="Example pull request",
+            state="open",
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("title", ""),
+        ("title", " "),
+        ("state", ""),
+        ("state", " "),
+    ],
+)
+def test_issue_rejects_empty_or_untrimmed_required_strings(
+    repository: RepositoryRef,
+    field: str,
+    value: str,
+) -> None:
+    values = {
+        "number": 42,
+        "title": "Example issue",
+        "state": "open",
+    }
+    values[field] = value
+
+    with pytest.raises(ValueError, match="must be non-empty and trimmed"):
+        Issue(repository=repository, **values)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("title", 123),
+        ("state", None),
+    ],
+)
+def test_issue_rejects_non_string_required_fields(
+    repository: RepositoryRef,
+    field: str,
+    value: object,
+) -> None:
+    values = {
+        "number": 42,
+        "title": "Example issue",
+        "state": "open",
+    }
+    values[field] = value
+
+    with pytest.raises(TypeError, match="must be a string"):
+        Issue(repository=repository, **values)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("title", ""),
+        ("title", " "),
+        ("state", ""),
+        ("state", " "),
+    ],
+)
+def test_pull_request_rejects_empty_or_untrimmed_required_strings(
+    repository: RepositoryRef,
+    field: str,
+    value: str,
+) -> None:
+    values = {
+        "number": 43,
+        "title": "Example pull request",
+        "state": "open",
+    }
+    values[field] = value
+
+    with pytest.raises(ValueError, match="must be non-empty and trimmed"):
+        PullRequest(repository=repository, **values)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("title", 123),
+        ("state", None),
+    ],
+)
+def test_pull_request_rejects_non_string_required_fields(
+    repository: RepositoryRef,
+    field: str,
+    value: object,
+) -> None:
+    values = {
+        "number": 43,
+        "title": "Example pull request",
+        "state": "open",
+    }
+    values[field] = value
+
+    with pytest.raises(TypeError, match="must be a string"):
+        PullRequest(repository=repository, **values)
+
+
+@pytest.mark.parametrize("number", [0, -1])
+def test_review_rejects_non_positive_pull_request_number(
+    repository: RepositoryRef,
+    number: int,
+) -> None:
+    with pytest.raises(ValueError, match="pull_request_number must be positive"):
+        Review(
+            repository=repository,
+            pull_request_number=number,
+            state="approved",
+        )
+
+
+@pytest.mark.parametrize(
+    "number",
+    [True, False, 1.5, "42"],
+)
+def test_review_rejects_non_integer_pull_request_number(
+    repository: RepositoryRef,
+    number: object,
+) -> None:
+    with pytest.raises(
+        TypeError,
+        match="pull_request_number must be a positive integer",
+    ):
+        Review(
+            repository=repository,
+            pull_request_number=number,  # type: ignore[arg-type]
+            state="approved",
+        )
+
+
+@pytest.mark.parametrize("state", ["", " "])
+def test_review_rejects_empty_or_untrimmed_state(
+    repository: RepositoryRef,
+    state: str,
+) -> None:
+    with pytest.raises(ValueError, match="state must be non-empty and trimmed"):
+        Review(
+            repository=repository,
+            pull_request_number=42,
+            state=state,
+        )
+
+
+@pytest.mark.parametrize("state", [123, None])
+def test_review_rejects_non_string_state(
+    repository: RepositoryRef,
+    state: object,
+) -> None:
+    with pytest.raises(TypeError, match="state must be a string"):
+        Review(
+            repository=repository,
+            pull_request_number=42,
+            state=state,  # type: ignore[arg-type]
+        )
+
+
+@pytest.mark.parametrize("revision", ["", " "])
+def test_commit_rejects_empty_or_untrimmed_revision(
+    revision: str,
+) -> None:
+    with pytest.raises(ValueError, match="revision must be non-empty and trimmed"):
+        Commit(revision=revision, message="Example commit")
+
+
+@pytest.mark.parametrize("revision", [123, None])
+def test_commit_rejects_non_string_revision(
+    revision: object,
+) -> None:
+    with pytest.raises(TypeError, match="revision must be a string"):
+        Commit(
+            revision=revision,  # type: ignore[arg-type]
+            message="Example commit",
+        )
+
+
+@pytest.mark.parametrize("message", [123, None])
+def test_commit_rejects_non_string_message(
+    message: object,
+) -> None:
+    with pytest.raises(TypeError, match="message must be a string"):
+        Commit(
+            revision="abc123",
+            message=message,  # type: ignore[arg-type]
+        )
+
+
+def test_commit_allows_empty_message() -> None:
+    commit = Commit(revision="abc123", message="")
+
+    assert commit.message == ""
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("name", ""),
+        ("name", " "),
+        ("status", ""),
+        ("status", " "),
+    ],
+)
+def test_ci_check_rejects_empty_or_untrimmed_required_strings(
+    field: str,
+    value: str,
+) -> None:
+    values = {
+        "name": "lint",
+        "status": "success",
+    }
+    values[field] = value
+
+    with pytest.raises(ValueError, match="must be non-empty and trimmed"):
+        CiCheck(**values)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("name", 123),
+        ("status", None),
+    ],
+)
+def test_ci_check_rejects_non_string_required_fields(
+    field: str,
+    value: object,
+) -> None:
+    values = {
+        "name": "lint",
+        "status": "success",
+    }
+    values[field] = value
+
+    with pytest.raises(TypeError, match="must be a string"):
+        CiCheck(**values)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("context", ""),
+        ("context", " "),
+        ("state", ""),
+        ("state", " "),
+    ],
+)
+def test_ci_status_rejects_empty_or_untrimmed_required_strings(
+    field: str,
+    value: str,
+) -> None:
+    values = {
+        "context": "lint",
+        "state": "success",
+    }
+    values[field] = value
+
+    with pytest.raises(ValueError, match="must be non-empty and trimmed"):
+        CiStatus(**values)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("context", 123),
+        ("state", None),
+    ],
+)
+def test_ci_status_rejects_non_string_required_fields(
+    field: str,
+    value: object,
+) -> None:
+    values = {
+        "context": "lint",
+        "state": "success",
+    }
+    values[field] = value
+
+    with pytest.raises(TypeError, match="must be a string"):
+        CiStatus(**values)
+
+
+
+# WebhookEvent validation
+
+@pytest.mark.parametrize("event_type", ["", " "])
+def test_webhook_event_rejects_empty_or_untrimmed_event_type(
+    event_type: str,
+) -> None:
+    from app.vcs.models import WebhookEvent
+
+    with pytest.raises(
+        ValueError,
+        match="event_type must be non-empty and trimmed",
+    ):
+        WebhookEvent(event_type=event_type)
+
+
+@pytest.mark.parametrize("event_type", [123, None])
+def test_webhook_event_rejects_non_string_event_type(
+    event_type: object,
+) -> None:
+    from app.vcs.models import WebhookEvent
+
+    with pytest.raises(TypeError, match="event_type must be a string"):
+        WebhookEvent(event_type=event_type)  # type: ignore[arg-type]
+
+
+# IssueComment validation
+
+@pytest.mark.parametrize("number", [0, -1])
+def test_issue_comment_rejects_non_positive_issue_number(
+    repository: RepositoryRef,
+    number: int,
+) -> None:
+    with pytest.raises(ValueError, match="issue_number must be positive"):
+        IssueComment(
+            repository=repository,
+            issue_number=number,
+            comment_id="comment-1",
+            body="Example comment",
+        )
+
+
+@pytest.mark.parametrize("number", [True, False, 1.5, "42"])
+def test_issue_comment_rejects_non_integer_issue_number(
+    repository: RepositoryRef,
+    number: object,
+) -> None:
+    with pytest.raises(
+        TypeError,
+        match="issue_number must be a positive integer",
+    ):
+        IssueComment(
+            repository=repository,
+            issue_number=number,  # type: ignore[arg-type]
+            comment_id="comment-1",
+            body="Example comment",
+        )
+
+
+@pytest.mark.parametrize("comment_id", ["", " "])
+def test_issue_comment_rejects_empty_or_untrimmed_comment_id(
+    repository: RepositoryRef,
+    comment_id: str,
+) -> None:
+    with pytest.raises(
+        ValueError,
+        match="comment_id must be non-empty and trimmed",
+    ):
+        IssueComment(
+            repository=repository,
+            issue_number=42,
+            comment_id=comment_id,
+            body="Example comment",
+        )
+
+
+@pytest.mark.parametrize("comment_id", [123, None])
+def test_issue_comment_rejects_non_string_comment_id(
+    repository: RepositoryRef,
+    comment_id: object,
+) -> None:
+    with pytest.raises(TypeError, match="comment_id must be a string"):
+        IssueComment(
+            repository=repository,
+            issue_number=42,
+            comment_id=comment_id,  # type: ignore[arg-type]
+            body="Example comment",
+        )
+
+
+# TimelineEvent validation
+
+@pytest.mark.parametrize("number", [0, -1])
+def test_timeline_event_rejects_non_positive_issue_number(
+    repository: RepositoryRef,
+    number: int,
+) -> None:
+    with pytest.raises(ValueError, match="issue_number must be positive"):
+        TimelineEvent(
+            repository=repository,
+            issue_number=number,
+            event_type="labeled",
+        )
+
+
+@pytest.mark.parametrize("number", [True, False, 1.5, "42"])
+def test_timeline_event_rejects_non_integer_issue_number(
+    repository: RepositoryRef,
+    number: object,
+) -> None:
+    with pytest.raises(
+        TypeError,
+        match="issue_number must be a positive integer",
+    ):
+        TimelineEvent(
+            repository=repository,
+            issue_number=number,  # type: ignore[arg-type]
+            event_type="labeled",
+        )
+
+
+@pytest.mark.parametrize("event_type", ["", " "])
+def test_timeline_event_rejects_empty_or_untrimmed_event_type(
+    repository: RepositoryRef,
+    event_type: str,
+) -> None:
+    with pytest.raises(
+        ValueError,
+        match="event_type must be non-empty and trimmed",
+    ):
+        TimelineEvent(
+            repository=repository,
+            issue_number=42,
+            event_type=event_type,
+        )
+
+
+@pytest.mark.parametrize("event_type", [123, None])
+def test_timeline_event_rejects_non_string_event_type(
+    repository: RepositoryRef,
+    event_type: object,
+) -> None:
+    with pytest.raises(TypeError, match="event_type must be a string"):
+        TimelineEvent(
+            repository=repository,
+            issue_number=42,
+            event_type=event_type,  # type: ignore[arg-type]
+        )
+
+
+# Label validation
+
+@pytest.mark.parametrize("name", ["", " "])
+def test_label_rejects_empty_or_untrimmed_name(
+    repository: RepositoryRef,
+    name: str,
+) -> None:
+    with pytest.raises(ValueError, match="name must be non-empty and trimmed"):
+        Label(repository=repository, name=name)
+
+
+@pytest.mark.parametrize("name", [123, None])
+def test_label_rejects_non_string_name(
+    repository: RepositoryRef,
+    name: object,
+) -> None:
+    with pytest.raises(TypeError, match="name must be a string"):
+        Label(
+            repository=repository,
+            name=name,  # type: ignore[arg-type]
+        )
+
+
+# PullRequestFile validation
+
+@pytest.mark.parametrize("number", [0, -1])
+def test_pull_request_file_rejects_non_positive_number(
+    repository: RepositoryRef,
+    number: int,
+) -> None:
+    with pytest.raises(
+        ValueError,
+        match="pull_request_number must be positive",
+    ):
+        PullRequestFile(
+            repository=repository,
+            pull_request_number=number,
+            path="app/example.py",
+        )
+
+
+@pytest.mark.parametrize("number", [True, False, 1.5, "42"])
+def test_pull_request_file_rejects_non_integer_number(
+    repository: RepositoryRef,
+    number: object,
+) -> None:
+    with pytest.raises(
+        TypeError,
+        match="pull_request_number must be a positive integer",
+    ):
+        PullRequestFile(
+            repository=repository,
+            pull_request_number=number,  # type: ignore[arg-type]
+            path="app/example.py",
+        )
+
+
+@pytest.mark.parametrize("path", ["", " "])
+def test_pull_request_file_rejects_empty_or_untrimmed_path(
+    repository: RepositoryRef,
+    path: str,
+) -> None:
+    with pytest.raises(ValueError, match="path must be non-empty and trimmed"):
+        PullRequestFile(
+            repository=repository,
+            pull_request_number=42,
+            path=path,
+        )
+
+
+@pytest.mark.parametrize("path", [123, None])
+def test_pull_request_file_rejects_non_string_path(
+    repository: RepositoryRef,
+    path: object,
+) -> None:
+    with pytest.raises(TypeError, match="path must be a string"):
+        PullRequestFile(
+            repository=repository,
+            pull_request_number=42,
+            path=path,  # type: ignore[arg-type]
+        )
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["additions", "deletions", "changes"],
+)
+@pytest.mark.parametrize("value", [-1, -10])
+def test_pull_request_file_rejects_negative_counters(
+    repository: RepositoryRef,
+    field: str,
+    value: int,
+) -> None:
+    values: dict[str, object] = {
+        "repository": repository,
+        "pull_request_number": 42,
+        "path": "app/example.py",
+        "additions": 1,
+        "deletions": 1,
+        "changes": 2,
+    }
+    values[field] = value
+
+    with pytest.raises(
+        ValueError,
+        match=f"{field} must not be negative",
+    ):
+        PullRequestFile(**values)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["additions", "deletions", "changes"],
+)
+@pytest.mark.parametrize("value", [True, False, 1.5, "2"])
+def test_pull_request_file_rejects_non_integer_counters(
+    repository: RepositoryRef,
+    field: str,
+    value: object,
+) -> None:
+    values: dict[str, object] = {
+        "repository": repository,
+        "pull_request_number": 42,
+        "path": "app/example.py",
+        "additions": 1,
+        "deletions": 1,
+        "changes": 2,
+    }
+    values[field] = value
+
+    with pytest.raises(
+        TypeError,
+        match=f"{field} must be a non-negative integer",
+    ):
+        PullRequestFile(**values)  # type: ignore[arg-type]
+
+
+def test_pull_request_file_allows_none_counters(
+    repository: RepositoryRef,
+) -> None:
+    file = PullRequestFile(
+        repository=repository,
+        pull_request_number=42,
+        path="app/example.py",
+    )
+
+    assert file.additions is None
+    assert file.deletions is None
+    assert file.changes is None
+
+
+# CiCheckSuite validation
+
+@pytest.mark.parametrize("suite_id", ["", " "])
+def test_ci_check_suite_rejects_empty_or_untrimmed_suite_id(
+    repository: RepositoryRef,
+    suite_id: str,
+) -> None:
+    with pytest.raises(
+        ValueError,
+        match="suite_id must be non-empty and trimmed",
+    ):
+        CiCheckSuite(
+            repository=repository,
+            suite_id=suite_id,
+            revision="abc123",
+        )
+
+
+@pytest.mark.parametrize("suite_id", [123, None])
+def test_ci_check_suite_rejects_non_string_suite_id(
+    repository: RepositoryRef,
+    suite_id: object,
+) -> None:
+    with pytest.raises(TypeError, match="suite_id must be a string"):
+        CiCheckSuite(
+            repository=repository,
+            suite_id=suite_id,  # type: ignore[arg-type]
+            revision="abc123",
+        )
+
+
+@pytest.mark.parametrize("revision", ["", " "])
+def test_ci_check_suite_rejects_empty_or_untrimmed_revision(
+    repository: RepositoryRef,
+    revision: str,
+) -> None:
+    with pytest.raises(
+        ValueError,
+        match="revision must be non-empty and trimmed",
+    ):
+        CiCheckSuite(
+            repository=repository,
+            suite_id="suite-1",
+            revision=revision,
+        )
+
+
+@pytest.mark.parametrize("revision", [123, None])
+def test_ci_check_suite_rejects_non_string_revision(
+    repository: RepositoryRef,
+    revision: object,
+) -> None:
+    with pytest.raises(TypeError, match="revision must be a string"):
+        CiCheckSuite(
+            repository=repository,
+            suite_id="suite-1",
+            revision=revision,  # type: ignore[arg-type]
+        )
+
+
+@pytest.mark.parametrize("checks_count", [-1, -10])
+def test_ci_check_suite_rejects_negative_checks_count(
+    repository: RepositoryRef,
+    checks_count: int,
+) -> None:
+    with pytest.raises(
+        ValueError,
+        match="checks_count must not be negative",
+    ):
+        CiCheckSuite(
+            repository=repository,
+            suite_id="suite-1",
+            revision="abc123",
+            checks_count=checks_count,
+        )
+
+
+@pytest.mark.parametrize("checks_count", [True, False, 1.5, "2"])
+def test_ci_check_suite_rejects_non_integer_checks_count(
+    repository: RepositoryRef,
+    checks_count: object,
+) -> None:
+    with pytest.raises(
+        TypeError,
+        match="checks_count must be a non-negative integer",
+    ):
+        CiCheckSuite(
+            repository=repository,
+            suite_id="suite-1",
+            revision="abc123",
+            checks_count=checks_count,  # type: ignore[arg-type]
+        )
+
+
+def test_ci_check_suite_allows_none_checks_count(
+    repository: RepositoryRef,
+) -> None:
+    suite = CiCheckSuite(
+        repository=repository,
+        suite_id="suite-1",
+        revision="abc123",
+    )
+
+    assert suite.checks_count is None
+
+
+# RepositoryPermission validation
+
+@pytest.mark.parametrize("permission", ["", " "])
+def test_repository_permission_rejects_empty_or_untrimmed_permission(
+    repository: RepositoryRef,
+    permission: str,
+) -> None:
+    with pytest.raises(
+        ValueError,
+        match="permission must be non-empty and trimmed",
+    ):
+        RepositoryPermission(
+            repository=repository,
+            contributor=Contributor(username="contributor"),
+            permission=permission,
+        )
+
+
+@pytest.mark.parametrize("permission", [123, None])
+def test_repository_permission_rejects_non_string_permission(
+    repository: RepositoryRef,
+    permission: object,
+) -> None:
+    with pytest.raises(TypeError, match="permission must be a string"):
+        RepositoryPermission(
+            repository=repository,
+            contributor=Contributor(username="contributor"),
+            permission=permission,  # type: ignore[arg-type]
+        )
+
+
+
+def test_normalized_models_freeze_nested_metadata(
+    repository: RepositoryRef,
+) -> None:
+    source_metadata: dict[str, object] = {
+        "provider": "example-forge",
+        "nested": {
+            "settings": {
+                "enabled": True,
+            },
+            "tags": ["bug", "security"],
+        },
+        "items": ["first", "second"],
+    }
+
+    models = build_models(repository, source_metadata)
+
+    for model in models:
+        nested = model.metadata["nested"]
+        assert isinstance(nested, Mapping)
+
+        settings = nested["settings"]
+        assert isinstance(settings, Mapping)
+        assert settings["enabled"] is True
+
+        assert nested["tags"] == ("bug", "security")
+        assert model.metadata["items"] == ("first", "second")
+
+        with pytest.raises(TypeError):
+            nested["new_key"] = "value"
+
+        with pytest.raises(TypeError):
+            settings["enabled"] = False
+
+        with pytest.raises(AttributeError):
+            nested["tags"].append("new-tag")
+
+        with pytest.raises(AttributeError):
+            model.metadata["items"].append("third")
+
+
+def test_normalized_models_snapshot_nested_source_metadata(
+    repository: RepositoryRef,
+) -> None:
+    source_nested = {
+        "settings": {
+            "enabled": True,
+        },
+        "tags": ["bug", "security"],
+    }
+    source_metadata: dict[str, object] = {
+        "nested": source_nested,
+    }
+
+    models = build_models(repository, source_metadata)
+
+    source_nested["settings"]["enabled"] = False
+    source_nested["tags"].append("modified")
+    source_metadata["new_field"] = "new value"
+
+    for model in models:
+        nested = model.metadata["nested"]
+        assert isinstance(nested, Mapping)
+
+        settings = nested["settings"]
+        assert isinstance(settings, Mapping)
+
+        assert settings["enabled"] is True
+        assert nested["tags"] == ("bug", "security")
+        assert "new_field" not in model.metadata
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"unsupported": {"value"}},
+        {"unsupported": object()},
+        {"nested": {1: "invalid-key"}},
+    ],
+)
+def test_normalized_models_reject_unsupported_metadata_values(
+    repository: RepositoryRef,
+    metadata: dict[str, object],
+) -> None:
+    with pytest.raises(TypeError):
+        Label(
+            repository=repository,
+            name="bug",
+            metadata=metadata,
+        )
+
+
+def test_normalized_models_reject_cyclic_metadata(
+    repository: RepositoryRef,
+) -> None:
+    cyclic_metadata: dict[str, object] = {}
+    cyclic_metadata["self"] = cyclic_metadata
+
+    with pytest.raises(ValueError, match="metadata must not contain cyclic references"):
+        Label(
+            repository=repository,
+            name="bug",
+            metadata=cyclic_metadata,
         )

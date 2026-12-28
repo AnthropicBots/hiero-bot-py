@@ -12,6 +12,21 @@ from app.vcs.types import RepositoryRef, normalize_forge
 CredentialValue = str | int | float | bool | bytes | None
 
 
+def _require_optional_non_empty_string(
+    value: object,
+    field_name: str,
+) -> None:
+    """Validate an optional string when a value is supplied."""
+    if value is None:
+        return
+
+    if not isinstance(value, str):
+        raise TypeError(f"{field_name} must be a string or None")
+
+    if not value or value != value.strip():
+        raise ValueError(f"{field_name} must be non-empty and trimmed")
+
+
 @dataclass(frozen=True)
 class AuthContext:
     """Opaque immutable credentials and caller context supplied to a VCS client factory."""
@@ -41,6 +56,15 @@ class AuthContext:
 
             copied_credentials[key] = value
 
+        _require_optional_non_empty_string(self.principal, "principal")
+
+        if self.expires_at is not None:
+            if not isinstance(self.expires_at, datetime):
+                raise TypeError("expires_at must be a datetime or None")
+
+            if self.expires_at.utcoffset() is None:
+                raise ValueError("expires_at must be timezone-aware")
+
         object.__setattr__(
             self,
             "credentials",
@@ -69,6 +93,8 @@ class ContributorIdentity:
             or self.account_id != self.account_id.strip()
         ):
             raise ValueError("account_id must be non-empty and trimmed")
+
+        _require_optional_non_empty_string(self.username, "username")
 
         object.__setattr__(self, "forge", normalized_forge)
 
