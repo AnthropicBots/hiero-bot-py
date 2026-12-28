@@ -3,6 +3,23 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
+def normalize_forge(forge: str) -> str:
+    """Validate and normalize a forge instance identifier."""
+    if not isinstance(forge, str):
+        raise TypeError("forge must be a string")
+    if not forge or forge != forge.strip():
+        raise ValueError("forge must be non-empty and trimmed")
+
+    normalized = forge.casefold()
+
+    if any(char.isspace() for char in normalized):
+        raise ValueError("forge must not contain whitespace")
+    if any(char in normalized for char in ("/", "\\", ":")):
+        raise ValueError("forge must identify one instance")
+
+    return normalized
+
+
 @dataclass(frozen=True)
 class RepositoryRef:
     """Canonical forge-qualified identity for a repository.
@@ -17,8 +34,9 @@ class RepositoryRef:
     name: str
 
     def __post_init__(self) -> None:
+        normalized_forge = normalize_forge(self.forge)
+
         for field_name, value in (
-            ("forge", self.forge),
             ("owner", self.owner),
             ("name", self.name),
         ):
@@ -26,15 +44,6 @@ class RepositoryRef:
                 raise TypeError(f"{field_name} must be a string")
             if not value or value != value.strip():
                 raise ValueError(f"{field_name} must be non-empty and trimmed")
-
-        normalized_forge = self.forge.casefold()
-
-        if any(char.isspace() for char in normalized_forge):
-            raise ValueError("forge must not contain whitespace")
-        if "/" in normalized_forge or ":" in normalized_forge:
-            raise ValueError("forge must identify one instance without '/' or ':'")
-        if "\\" in normalized_forge:
-            raise ValueError("forge must not contain '\\'")
 
         if "\\" in self.owner:
             raise ValueError("owner must use '/' as its namespace separator")

@@ -3,8 +3,10 @@ import pytest
 from app.vcs.models import (
     CiCheckSuite,
     Contributor,
+    Issue,
     IssueComment,
     Label,
+    PullRequest,
     PullRequestFile,
     RepositoryPermission,
     TimelineEvent,
@@ -116,3 +118,63 @@ def test_normalized_models_use_independent_default_metadata(
         first.metadata["provider"] = "example-forge"
 
     assert second.metadata == {}
+
+
+def test_issue_labels_are_immutable_snapshot(
+    repository: RepositoryRef,
+) -> None:
+    source_labels = ["bug", "documentation"]
+
+    issue = Issue(
+        repository=repository,
+        number=42,
+        title="Example issue",
+        state="open",
+        labels=source_labels,
+    )
+
+    source_labels.append("enhancement")
+
+    assert issue.labels == ("bug", "documentation")
+    assert isinstance(issue.labels, tuple)
+
+
+def test_pull_request_labels_are_immutable_snapshot(
+    repository: RepositoryRef,
+) -> None:
+    source_labels = ["bug", "feature"]
+
+    pull_request = PullRequest(
+        repository=repository,
+        number=43,
+        title="Example pull request",
+        state="open",
+        labels=source_labels,
+    )
+
+    source_labels.append("documentation")
+
+    assert pull_request.labels == ("bug", "feature")
+    assert isinstance(pull_request.labels, tuple)
+
+
+def test_issue_and_pull_request_default_labels_are_tuples(
+    repository: RepositoryRef,
+) -> None:
+    issue = Issue(
+        repository=repository,
+        number=42,
+        title="Example issue",
+        state="open",
+    )
+    pull_request = PullRequest(
+        repository=repository,
+        number=43,
+        title="Example pull request",
+        state="open",
+    )
+
+    assert issue.labels == ()
+    assert pull_request.labels == ()
+    assert isinstance(issue.labels, tuple)
+    assert isinstance(pull_request.labels, tuple)

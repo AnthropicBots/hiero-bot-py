@@ -36,6 +36,42 @@ def test_contributor_identity_has_forge_qualified_key() -> None:
     assert identity.canonical_key == "forge:user-1"
 
 
+def test_contributor_identity_normalizes_forge_name() -> None:
+    identity = ContributorIdentity(
+        forge="GitHub.COM",
+        account_id="user-1",
+    )
+
+    assert identity.forge == "github.com"
+    assert identity.canonical_key == "github.com:user-1"
+
+
+@pytest.mark.parametrize(
+    "forge",
+    [
+        "",
+        " ",
+        " github.com",
+        "github.com ",
+        "github com",
+        "github/com",
+        "github\\com",
+        "github:com",
+    ],
+)
+def test_contributor_identity_rejects_invalid_forge(forge: str) -> None:
+    with pytest.raises(ValueError):
+        ContributorIdentity(forge=forge, account_id="user-1")
+
+
+def test_contributor_identity_rejects_non_string_account_id() -> None:
+    with pytest.raises(ValueError, match="account_id must be non-empty and trimmed"):
+        ContributorIdentity(
+            forge="github.com",
+            account_id=123,  # type: ignore[arg-type]
+        )
+
+
 async def test_registry_registers_looks_up_creates_and_disposes_clients() -> None:
     registry = VCSClientRegistry()
     created: list[TrackedClient] = []
@@ -141,4 +177,44 @@ async def test_registry_disposes_remaining_clients_after_failure() -> None:
         await registry.dispose()
 
     assert clients[0].close_calls == 2
+    assert clients[1].close_calls == 1
+
+
+async def test_registry_preserves_all_client_close_failures() -> None:
+    registry = VCSClientRegistry()
+    clients: list[TrackedClient] = []
+
+    class FailingClient(TrackedClient):
+        def __init__(self, message: str) -> None:
+            super().__init__()
+            self.message = message
+
+        async def close(self) -> None:
+            self.close_calls += 1
+            raise RuntimeError(self.message)
+
+    def first_factory(auth: AuthContext) -> FailingClient:
+        client = FailingClient("first close failed")
+        clients.append(client)
+        return client
+
+    def second_factory(auth: AuthContext) -> FailingClient:
+        client = FailingClient("second close failed")
+        clients.append(client)
+        return client
+
+    registry.register("first", first_factory)
+    registry.register("second", second_factory)
+
+    registry.create_client("first", AuthContext())
+    registry.create_client("second", AuthContext())
+
+    with pytest.raises(ExceptionGroup) as exc_info:
+        await registry.dispose()
+
+    assert len(exc_info.value.exceptions) == 2
+    assert str(exc_info.value.exceptions[0]) == "first close failed"
+    assert str(exc_info.value.exceptions[1]) == "second close failed"
+
+    assert clients[0].close_calls == 1
     assert clients[1].close_calls == 1

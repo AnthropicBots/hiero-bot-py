@@ -41,6 +41,11 @@ def require_capability(
     repo: RepositoryRef | None = None,
 ) -> None:
     """Raise when a forge's advertised capabilities omit the required one."""
+    if isinstance(capabilities, str):
+        raise TypeError(
+            "capabilities must be a collection of capability identifiers, not a string"
+        )
+
     if capability not in capabilities:
         raise UnsupportedOperationError(
             forge=forge,

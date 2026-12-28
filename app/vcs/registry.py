@@ -5,6 +5,7 @@ from typing import Protocol
 from app.vcs.auth import AuthContext
 from app.vcs.errors import VcsError
 from app.vcs.protocols import VCSClient
+from app.vcs.types import normalize_forge
 
 
 class VCSClientFactory(Protocol):
@@ -18,24 +19,8 @@ class VCSClientRegistry:
         self._factories: dict[str, VCSClientFactory] = {}
         self._clients: dict[int, VCSClient] = {}
 
-    @staticmethod
-    def _normalize_forge(forge: str) -> str:
-        if not isinstance(forge, str):
-            raise TypeError("forge must be a string")
-        if not forge or forge != forge.strip():
-            raise ValueError("forge must be non-empty and trimmed")
-
-        normalized = forge.casefold()
-
-        if any(char.isspace() for char in normalized):
-            raise ValueError("forge must not contain whitespace")
-        if any(char in normalized for char in ("/", "\\", ":")):
-            raise ValueError("forge must identify one instance")
-
-        return normalized
-
     def register(self, forge: str, factory: VCSClientFactory) -> None:
-        normalized_forge = self._normalize_forge(forge)
+        normalized_forge = normalize_forge(forge)
 
         if normalized_forge in self._factories:
             raise ValueError(
@@ -45,7 +30,7 @@ class VCSClientRegistry:
         self._factories[normalized_forge] = factory
 
     def factory_for(self, forge: str) -> VCSClientFactory:
-        normalized_forge = self._normalize_forge(forge)
+        normalized_forge = normalize_forge(forge)
 
         try:
             return self._factories[normalized_forge]
@@ -70,5 +55,10 @@ class VCSClientRegistry:
             else:
                 del self._clients[client_id]
 
-        if failures:
+        if len(failures) == 1:
             raise failures[0]
+        if failures:
+            raise ExceptionGroup(
+                "Multiple VCS clients failed to close",
+                failures,
+            )

@@ -46,6 +46,9 @@ class Issue:
     closed_at: datetime | None = None
     web_url: str | None = None
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "labels", tuple(self.labels))
+
 
 @dataclass(frozen=True)
 class PullRequest:
@@ -66,6 +69,9 @@ class PullRequest:
     closed_at: datetime | None = None
     merged_at: datetime | None = None
     web_url: str | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "labels", tuple(self.labels))
 
 
 @dataclass(frozen=True)

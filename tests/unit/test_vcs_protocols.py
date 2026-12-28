@@ -4,6 +4,7 @@ from typing import get_type_hints
 import pytest
 
 from app.github.client import MAX_PAGES, GitHubClient
+from app.vcs.errors import UnsupportedOperationError, require_capability
 from app.vcs.models import (
     CiCheck,
     CiCheckSuite,
@@ -176,3 +177,40 @@ def test_repository_operations_use_repository_ref(
 
     assert "repository" in signature.parameters
     assert hints["repository"] is RepositoryRef
+
+
+def test_require_capability_accepts_supported_capability() -> None:
+    require_capability(
+        frozenset({"issues", "pull_requests"}),
+        "issues",
+        forge="github.com",
+    )
+
+
+def test_require_capability_accepts_set_collection() -> None:
+    require_capability(
+        {"issues", "reviews"},
+        "reviews",
+        forge="github.com",
+    )
+
+
+def test_require_capability_rejects_missing_capability() -> None:
+    with pytest.raises(
+        UnsupportedOperationError,
+        match="does not support capability 'reviews'",
+    ):
+        require_capability(
+            frozenset({"issues"}),
+            "reviews",
+            forge="github.com",
+        )
+
+
+def test_require_capability_rejects_string_collection() -> None:
+    with pytest.raises(TypeError, match="not a string"):
+        require_capability(
+            "pull_requests.read",
+            "read",
+            forge="github.com",
+        )

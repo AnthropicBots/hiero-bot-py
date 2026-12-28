@@ -7,7 +7,7 @@ from types import MappingProxyType
 from typing import Protocol
 
 from app.vcs.models import Contributor
-from app.vcs.types import RepositoryRef
+from app.vcs.types import RepositoryRef, normalize_forge
 
 
 @dataclass(frozen=True)
@@ -43,10 +43,16 @@ class ContributorIdentity:
     username: str | None = None
 
     def __post_init__(self) -> None:
-        if not self.forge or self.forge != self.forge.strip() or ":" in self.forge:
-            raise ValueError("forge must be non-empty, trimmed, and omit ':'")
-        if not self.account_id or self.account_id != self.account_id.strip():
+        normalized_forge = normalize_forge(self.forge)
+
+        if (
+            not isinstance(self.account_id, str)
+            or not self.account_id
+            or self.account_id != self.account_id.strip()
+        ):
             raise ValueError("account_id must be non-empty and trimmed")
+
+        object.__setattr__(self, "forge", normalized_forge)
 
     @property
     def canonical_key(self) -> str:

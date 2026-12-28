@@ -1,6 +1,38 @@
 import pytest
 
-from app.vcs.types import RepositoryRef
+from app.vcs.types import RepositoryRef, normalize_forge
+
+
+def test_normalize_forge_casefolds_identifier() -> None:
+    assert normalize_forge("GitLab.COM") == "gitlab.com"
+    assert normalize_forge("GitHub.COM") == "github.com"
+
+
+def test_normalize_forge_preserves_valid_identifier() -> None:
+    assert normalize_forge("gitlab.example.com") == "gitlab.example.com"
+
+
+@pytest.mark.parametrize(
+    "forge",
+    [
+        "",
+        " ",
+        " gitlab.com",
+        "gitlab.com ",
+        "git lab",
+        "git:lab",
+        "git/lab",
+        "git\\lab",
+    ],
+)
+def test_normalize_forge_rejects_invalid_identifier(forge: str) -> None:
+    with pytest.raises(ValueError):
+        normalize_forge(forge)
+
+
+def test_normalize_forge_rejects_non_string_value() -> None:
+    with pytest.raises(TypeError, match="forge must be a string"):
+        normalize_forge(123)  # type: ignore[arg-type]
 
 
 def test_repository_ref_formats_identity() -> None:
