@@ -24,14 +24,16 @@ from app.vcs.protocols import (
     CapabilityProvider,
     ChecksCapability,
     CommitsContributorsCapability,
-    InstallationsCapability,
     IssuesCapability,
-    PaginationCapability,
     PullRequestsCapability,
-    RawApiCapability,
     RepositoryFilesCapability,
     ReviewsCapability,
     VCSClient,
+)
+from app.vcs.provider_protocols import (
+    InstallationsCapability,
+    PaginationCapability,
+    RawApiCapability,
 )
 from app.vcs.types import RepositoryRef
 

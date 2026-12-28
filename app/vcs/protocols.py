@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 from app.vcs.models import (
     CiCheck,
@@ -18,7 +18,7 @@ from app.vcs.models import (
     Review,
     TimelineEvent,
 )
-from app.vcs.types import RepositoryRef
+from app.vcs.types import RepositoryRef, TeamRef
 
 MAX_PAGES = 50
 
@@ -232,8 +232,7 @@ class CommitsContributorsCapability(Protocol):
 
     async def list_team_members(
         self,
-        organization: str,
-        team: str,
+        team: TeamRef,
     ) -> list[Contributor]: ...
 
 
@@ -271,67 +270,3 @@ class RepositoryFilesCapability(Protocol):
         *,
         revision: str | None = None,
     ) -> str | None: ...
-
-
-@runtime_checkable
-class InstallationsCapability(Protocol):
-    """Optional forge installation-management operations.
-
-    Installation identifiers and returned payloads are provider-specific.
-    This capability is not required by the common VCS client contract.
-    """
-
-    async def list_installations(self) -> list[dict[str, Any]]: ...
-
-    async def list_installation_repos(
-        self,
-        installation_id: int,
-    ) -> list[dict[str, Any]]: ...
-
-
-@runtime_checkable
-class PaginationCapability(Protocol):
-    """Optional low-level pagination facility.
-
-    Paths and extraction keys are transport-specific. Common VCS consumers
-    should prefer the normalized operation capabilities.
-    """
-
-    async def paginate(
-        self,
-        path: str,
-        installation_id: int,
-        *,
-        params: dict[str, Any] | None = None,
-        per_page: int = 100,
-        max_pages: int = MAX_PAGES,
-        extract: str | None = None,
-        require_complete: bool = False,
-    ) -> list[dict[str, Any]]: ...
-
-
-@runtime_checkable
-class RawApiCapability(Protocol):
-    """Optional provider-specific raw API escape hatch."""
-
-    async def request(
-        self,
-        method: str,
-        path: str,
-        installation_id: int,
-        **kwargs: Any,
-    ) -> Any: ...
-
-    async def get(
-        self,
-        path: str,
-        installation_id: int,
-        **kwargs: Any,
-    ) -> Any: ...
-
-    async def post(
-        self,
-        path: str,
-        installation_id: int,
-        **kwargs: Any,
-    ) -> Any: ...

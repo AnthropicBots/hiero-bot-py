@@ -91,6 +91,29 @@ async def test_registry_registers_looks_up_creates_and_disposes_clients() -> Non
     assert created[0].close_calls == 1
 
 
+async def test_registry_rejects_registering_same_client_instance_twice() -> None:
+    registry = VCSClientRegistry()
+    client = TrackedClient()
+
+    def factory(auth: AuthContext) -> TrackedClient:
+        assert isinstance(auth, AuthContext)
+        return client
+
+    registry.register("forge", factory)
+
+    assert registry.create_client("forge", AuthContext()) is client
+
+    with pytest.raises(
+        ValueError,
+        match="A VCS client instance cannot be registered more than once",
+    ):
+        registry.create_client("forge", AuthContext())
+
+    await registry.dispose()
+
+    assert client.close_calls == 1
+
+
 def test_registry_rejects_duplicate_and_unknown_forges() -> None:
     registry = VCSClientRegistry()
 
@@ -218,3 +241,49 @@ async def test_registry_preserves_all_client_close_failures() -> None:
 
     assert clients[0].close_calls == 1
     assert clients[1].close_calls == 1
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        [],
+        {},
+        {"nested": "value"},
+        {"items": ["token"]},
+        {"items": {"token"}},
+        object(),
+    ],
+)
+def test_auth_context_rejects_mutable_or_unsupported_credential_values(
+    value: object,
+) -> None:
+    with pytest.raises(TypeError, match="immutable scalar"):
+        AuthContext(credentials={"access_key": value})  # type: ignore[dict-item]
+
+
+def test_auth_context_rejects_non_string_credential_keys() -> None:
+    with pytest.raises(TypeError, match="credential keys must be strings"):
+        AuthContext(credentials={1: "token"})  # type: ignore[dict-item]
+
+
+def test_auth_context_rejects_non_mapping_credentials() -> None:
+    with pytest.raises(TypeError, match="credentials must be a mapping"):
+        AuthContext(credentials=["token"])  # type: ignore[arg-type]
+
+
+def test_auth_context_accepts_immutable_credential_values() -> None:
+    context = AuthContext(
+        credentials={
+            "token": "secret",
+            "version": 1,
+            "enabled": True,
+            "binary": b"secret",
+            "optional": None,
+        }
+    )
+
+    assert context.credentials["token"] == "secret"
+    assert context.credentials["version"] == 1
+    assert context.credentials["enabled"] is True
+    assert context.credentials["binary"] == b"secret"
+    assert context.credentials["optional"] is None

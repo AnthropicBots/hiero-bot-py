@@ -47,7 +47,11 @@ class Issue:
     web_url: str | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "labels", tuple(self.labels))
+        object.__setattr__(
+            self,
+            "labels",
+            _immutable_string_tuple(self.labels, "labels"),
+        )
 
 
 @dataclass(frozen=True)
@@ -71,7 +75,11 @@ class PullRequest:
     web_url: str | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "labels", tuple(self.labels))
+        object.__setattr__(
+            self,
+            "labels",
+            _immutable_string_tuple(self.labels, "labels"),
+        )
 
 
 @dataclass(frozen=True)
@@ -121,6 +129,20 @@ WebhookEntity: TypeAlias = (
 )
 
 
+def _immutable_string_tuple(
+    values: tuple[str, ...] | list[str],
+    field_name: str,
+) -> tuple[str, ...]:
+    """Validate and snapshot a collection of strings."""
+    if isinstance(values, (str, bytes)) or not isinstance(values, (tuple, list)):
+        raise TypeError(f"{field_name} must be a list or tuple of strings")
+
+    if any(not isinstance(value, str) for value in values):
+        raise TypeError(f"{field_name} must contain only strings")
+
+    return tuple(values)
+
+
 @dataclass(frozen=True)
 class CombinedCiStatus:
     """Aggregate CI status for a specific repository revision."""
@@ -133,17 +155,35 @@ class CombinedCiStatus:
     updated_at: datetime | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "statuses", tuple(self.statuses))
-
+        if not isinstance(self.revision, str):
+            raise TypeError("revision must be a string")
         if not self.revision or self.revision != self.revision.strip():
             raise ValueError("revision must be non-empty and trimmed")
 
+        if not isinstance(self.state, str):
+            raise TypeError("state must be a string")
         if not self.state or self.state != self.state.strip():
             raise ValueError("state must be non-empty and trimmed")
 
+        if isinstance(self.statuses, (str, bytes)) or not isinstance(
+            self.statuses, (tuple, list)
+        ):
+            raise TypeError("statuses must be a list or tuple of CiStatus")
+
+        if any(not isinstance(status, CiStatus) for status in self.statuses):
+            raise TypeError("statuses must contain only CiStatus instances")
+
+        object.__setattr__(self, "statuses", tuple(self.statuses))
+
         if self.total_count is not None:
+            if isinstance(self.total_count, bool) or not isinstance(
+                self.total_count, int
+            ):
+                raise TypeError("total_count must be an integer or None")
+
             if self.total_count < 0:
                 raise ValueError("total_count must not be negative")
+
             if self.total_count < len(self.statuses):
                 raise ValueError(
                     "total_count cannot be less than the number of statuses"

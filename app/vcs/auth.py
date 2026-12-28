@@ -9,12 +9,14 @@ from typing import Protocol
 from app.vcs.models import Contributor
 from app.vcs.types import RepositoryRef, normalize_forge
 
+CredentialValue = str | int | float | bool | bytes | None
+
 
 @dataclass(frozen=True)
 class AuthContext:
-    """Opaque credentials and caller context supplied to a VCS client factory."""
+    """Opaque immutable credentials and caller context supplied to a VCS client factory."""
 
-    credentials: Mapping[str, object] = field(
+    credentials: Mapping[str, CredentialValue] = field(
         default_factory=dict,
         repr=False,
         compare=False,
@@ -23,10 +25,26 @@ class AuthContext:
     expires_at: datetime | None = None
 
     def __post_init__(self) -> None:
+        if not isinstance(self.credentials, Mapping):
+            raise TypeError("credentials must be a mapping")
+
+        copied_credentials: dict[str, CredentialValue] = {}
+
+        for key, value in self.credentials.items():
+            if not isinstance(key, str):
+                raise TypeError("credential keys must be strings")
+
+            if not isinstance(value, (str, int, float, bool, bytes, type(None))):
+                raise TypeError(
+                    f"credential value for {key!r} must be an immutable scalar"
+                )
+
+            copied_credentials[key] = value
+
         object.__setattr__(
             self,
             "credentials",
-            MappingProxyType(dict(self.credentials)),
+            MappingProxyType(copied_credentials),
         )
 
 

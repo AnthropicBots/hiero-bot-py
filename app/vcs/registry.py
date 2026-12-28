@@ -41,7 +41,14 @@ class VCSClientRegistry:
 
     def create_client(self, forge: str, auth: AuthContext) -> VCSClient:
         client = self.factory_for(forge)(auth)
-        self._clients[id(client)] = client
+        client_id = id(client)
+
+        if client_id in self._clients:
+            raise ValueError(
+                "A VCS client instance cannot be registered more than once"
+            )
+
+        self._clients[client_id] = client
         return client
 
     async def dispose(self) -> None:

@@ -1,6 +1,6 @@
 import pytest
 
-from app.vcs.types import RepositoryRef, normalize_forge
+from app.vcs.types import RepositoryRef, TeamRef, normalize_forge
 
 
 def test_normalize_forge_casefolds_identifier() -> None:
@@ -10,6 +10,11 @@ def test_normalize_forge_casefolds_identifier() -> None:
 
 def test_normalize_forge_preserves_valid_identifier() -> None:
     assert normalize_forge("gitlab.example.com") == "gitlab.example.com"
+
+
+def test_normalize_forge_accepts_custom_identifiers() -> None:
+    assert normalize_forge("my_custom-forge") == "my_custom-forge"
+    assert normalize_forge("internal.forge_01") == "internal.forge_01"
 
 
 @pytest.mark.parametrize(
@@ -23,6 +28,17 @@ def test_normalize_forge_preserves_valid_identifier() -> None:
         "git:lab",
         "git/lab",
         "git\\lab",
+        "github@com",
+        "github!com",
+        "github#com",
+        "github?com",
+        "github\ncom",
+        "github\x00com",
+        "éforge",
+        "-github",
+        "github-",
+        ".github",
+        "github.",
     ],
 )
 def test_normalize_forge_rejects_invalid_identifier(forge: str) -> None:
@@ -126,3 +142,80 @@ def test_repository_ref_rejects_non_string_values(
 
     with pytest.raises(TypeError):
         RepositoryRef(**parts)
+
+
+def test_team_ref_formats_identity() -> None:
+    ref = TeamRef(
+        forge="github",
+        organization="hiero",
+        team="maintainers",
+    )
+
+    assert ref.forge == "github"
+    assert ref.canonical_key == "github:hiero/maintainers"
+
+
+def test_team_ref_normalizes_forge_and_preserves_casing() -> None:
+    ref = TeamRef(
+        forge="GitHub.COM",
+        organization="MyOrganization",
+        team="CoreTeam",
+    )
+
+    assert ref.forge == "github.com"
+    assert ref.organization == "MyOrganization"
+    assert ref.team == "CoreTeam"
+    assert ref.canonical_key == "github.com:MyOrganization/CoreTeam"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("forge", ""),
+        ("forge", "git lab"),
+        ("organization", ""),
+        ("organization", " org"),
+        ("organization", "org/team"),
+        ("organization", "org\\team"),
+        ("team", ""),
+        ("team", " team"),
+        ("team", "team/subteam"),
+        ("team", "team\\subteam"),
+    ],
+)
+def test_team_ref_rejects_invalid_identity(
+    field: str,
+    value: str,
+) -> None:
+    parts = {
+        "forge": "github",
+        "organization": "hiero",
+        "team": "maintainers",
+    }
+    parts[field] = value
+
+    with pytest.raises(ValueError):
+        TeamRef(**parts)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("forge", 123),
+        ("organization", None),
+        ("team", ["maintainers"]),
+    ],
+)
+def test_team_ref_rejects_non_string_values(
+    field: str,
+    value: object,
+) -> None:
+    parts = {
+        "forge": "github",
+        "organization": "hiero",
+        "team": "maintainers",
+    }
+    parts[field] = value
+
+    with pytest.raises(TypeError):
+        TeamRef(**parts)
