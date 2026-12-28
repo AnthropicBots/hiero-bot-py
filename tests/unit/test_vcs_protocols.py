@@ -39,6 +39,8 @@ from app.vcs.types import RepositoryRef
 
 
 class MinimalVCSClient:
+    forge = "github.com"
+
     async def close(self) -> None:
         pass
 
@@ -69,7 +71,7 @@ def test_github_client_satisfies_minimal_lifecycle_contract() -> None:
     client = object.__new__(GitHubClient)
 
     assert isinstance(client, VCSClient)
-
+    assert client.forge == "github.com"
 
 def test_optional_capabilities_are_independent() -> None:
     client = IssuesOnlyClient()

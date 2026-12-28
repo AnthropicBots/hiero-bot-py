@@ -40,7 +40,8 @@ class VCSClientRegistry:
             ) from None
 
     def create_client(self, forge: str, auth: AuthContext) -> VCSClient:
-        client = self.factory_for(forge)(auth)
+        normalized_forge = normalize_forge(forge)
+        client = self.factory_for(normalized_forge)(auth)
         client_id = id(client)
 
         if client_id in self._clients:
@@ -48,7 +49,21 @@ class VCSClientRegistry:
                 "A VCS client instance cannot be registered more than once"
             )
 
+        # Retain ownership before validation so rejected clients can still
+        # be closed when the registry is disposed.
         self._clients[client_id] = client
+
+        client_forge = getattr(client, "forge", None)
+        if not isinstance(client_forge, str):
+            raise TypeError("VCS client must expose a string forge identity")
+
+        normalized_client_forge = normalize_forge(client_forge)
+        if normalized_client_forge != normalized_forge:
+            raise ValueError(
+                f"VCS client forge mismatch: requested {normalized_forge!r}, "
+                f"received {normalized_client_forge!r}"
+            )
+
         return client
 
     async def dispose(self) -> None:

@@ -25,7 +25,12 @@ MAX_PAGES = 50
 
 @runtime_checkable
 class VCSClient(Protocol):
-    """Minimal lifecycle contract shared by all forge clients."""
+    """Minimal lifecycle and forge-identity contract shared by all forge clients."""
+
+    @property
+    def forge(self) -> str:
+        """Return the normalized forge instance served by this client."""
+        ...
 
     async def close(self) -> None: ...
 

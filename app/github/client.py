@@ -87,6 +87,8 @@ def _normalize_private_key(raw: str) -> str:
 class GitHubClient:
     """Async GitHub App client. Generates installation tokens on demand."""
 
+    forge = "github.com"
+
     def __init__(self) -> None:
         self._installation_tokens: dict[int, tuple[str, float]] = {}
         # Per-installation asyncio locks to prevent thundering herd / race conditions

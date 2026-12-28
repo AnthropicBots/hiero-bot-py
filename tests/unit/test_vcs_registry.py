@@ -9,6 +9,8 @@ from app.vcs.registry import VCSClientRegistry
 
 
 class TrackedClient(GitHubClient):
+    forge = "forge"
+
     def __init__(self) -> None:
         self.close_calls = 0
 
@@ -114,6 +116,31 @@ async def test_registry_rejects_registering_same_client_instance_twice() -> None
     assert client.close_calls == 1
 
 
+async def test_registry_rejects_client_from_different_forge() -> None:
+    registry = VCSClientRegistry()
+
+    class GitHubTrackedClient(TrackedClient):
+        forge = "github.com"
+
+    client = GitHubTrackedClient()
+
+    def factory(auth: AuthContext) -> GitHubTrackedClient:
+        assert isinstance(auth, AuthContext)
+        return client
+
+    registry.register("gitlab.com", factory)
+
+    with pytest.raises(
+        ValueError,
+        match="VCS client forge mismatch",
+    ):
+        registry.create_client("gitlab.com", AuthContext())
+
+    # The rejected client remains owned by the registry and is closed.
+    await registry.dispose()
+    assert client.close_calls == 1
+
+
 def test_registry_rejects_duplicate_and_unknown_forges() -> None:
     registry = VCSClientRegistry()
 
@@ -169,6 +196,10 @@ async def test_registry_disposes_remaining_clients_after_failure() -> None:
     clients: list[TrackedClient] = []
 
     class FailingClient(TrackedClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.forge = "failing"
+
         async def close(self) -> None:
             self.close_calls += 1
             raise RuntimeError("close failed")
@@ -180,6 +211,7 @@ async def test_registry_disposes_remaining_clients_after_failure() -> None:
 
     def working_factory(auth: AuthContext) -> TrackedClient:
         client = TrackedClient()
+        client.forge = "working"
         clients.append(client)
         return client
 
@@ -208,21 +240,22 @@ async def test_registry_preserves_all_client_close_failures() -> None:
     clients: list[TrackedClient] = []
 
     class FailingClient(TrackedClient):
-        def __init__(self, message: str) -> None:
+        def __init__(self, message: str, forge: str) -> None:
             super().__init__()
             self.message = message
+            self.forge = forge
 
         async def close(self) -> None:
             self.close_calls += 1
             raise RuntimeError(self.message)
 
     def first_factory(auth: AuthContext) -> FailingClient:
-        client = FailingClient("first close failed")
+        client = FailingClient("first close failed", "first")
         clients.append(client)
         return client
 
     def second_factory(auth: AuthContext) -> FailingClient:
-        client = FailingClient("second close failed")
+        client = FailingClient("second close failed", "second")
         clients.append(client)
         return client
 

@@ -124,11 +124,6 @@ class CiStatus:
     updated_at: datetime | None = None
 
 
-WebhookEntity: TypeAlias = (
-    Repository | Issue | PullRequest | Review | Commit | CiCheck | CiStatus
-)
-
-
 def _immutable_string_tuple(
     values: tuple[str, ...] | list[str],
     field_name: str,
@@ -325,3 +320,19 @@ class RepositoryPermission:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "metadata", _readonly_metadata(self.metadata))
+
+
+WebhookEntity: TypeAlias = (
+    Repository
+    | Issue
+    | PullRequest
+    | Review
+    | Commit
+    | CiCheck
+    | CiStatus
+    | IssueComment
+    | TimelineEvent
+    | Label
+    | PullRequestFile
+    | CiCheckSuite
+)
