@@ -18,21 +18,40 @@ class VCSClientRegistry:
         self._factories: dict[str, VCSClientFactory] = {}
         self._clients: dict[int, VCSClient] = {}
 
+    @staticmethod
+    def _normalize_forge(forge: str) -> str:
+        if not isinstance(forge, str):
+            raise TypeError("forge must be a string")
+        if not forge or forge != forge.strip():
+            raise ValueError("forge must be non-empty and trimmed")
+
+        normalized = forge.casefold()
+
+        if any(char.isspace() for char in normalized):
+            raise ValueError("forge must not contain whitespace")
+        if any(char in normalized for char in ("/", "\\", ":")):
+            raise ValueError("forge must identify one instance")
+
+        return normalized
+
     def register(self, forge: str, factory: VCSClientFactory) -> None:
-        if not forge or forge != forge.strip() or ":" in forge:
-            raise ValueError("forge must be non-empty, trimmed, and omit ':'")
-        if forge in self._factories:
+        normalized_forge = self._normalize_forge(forge)
+
+        if normalized_forge in self._factories:
             raise ValueError(
-                f"A VCS client factory is already registered for {forge!r}"
+                f"A VCS client factory is already registered for {normalized_forge!r}"
             )
-        self._factories[forge] = factory
+
+        self._factories[normalized_forge] = factory
 
     def factory_for(self, forge: str) -> VCSClientFactory:
+        normalized_forge = self._normalize_forge(forge)
+
         try:
-            return self._factories[forge]
+            return self._factories[normalized_forge]
         except KeyError:
             raise VcsError(
-                f"No VCS client factory is registered for {forge!r}"
+                f"No VCS client factory is registered for {normalized_forge!r}"
             ) from None
 
     def create_client(self, forge: str, auth: AuthContext) -> VCSClient:
@@ -41,6 +60,15 @@ class VCSClientRegistry:
         return client
 
     async def dispose(self) -> None:
+        failures: list[Exception] = []
+
         for client_id, client in tuple(self._clients.items()):
-            await client.close()
-            del self._clients[client_id]
+            try:
+                await client.close()
+            except Exception as exc:
+                failures.append(exc)
+            else:
+                del self._clients[client_id]
+
+        if failures:
+            raise failures[0]
