@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import threading
-from typing import Protocol
+from typing import Protocol, cast
 
 from app.vcs.auth import AuthContext
 from app.vcs.errors import VcsError
@@ -14,12 +15,17 @@ class VCSClientFactory(Protocol):
     def __call__(self, auth: AuthContext) -> VCSClient: ...
 
 
+class _Closable(Protocol):
+    def close(self) -> object: ...
+
+
 class VCSClientRegistry:
     """Register forge client factories and manage their client lifecycle."""
 
     def __init__(self) -> None:
         self._factories: dict[str, VCSClientFactory] = {}
         self._clients: dict[int, VCSClient] = {}
+        self._rejected_clients: dict[int, object] = {}
         self._disposed = False
         self._state_lock = threading.RLock()
         self._dispose_lock = asyncio.Lock()
@@ -68,6 +74,19 @@ class VCSClientRegistry:
             client = self.factory_for(normalized_forge)(auth)
 
             if not isinstance(client, VCSClient):
+                close = getattr(client, "close", None)
+
+                # Retain resource-owning invalid results so dispose()
+                # can clean them up even though creation is rejected.
+                if callable(close):
+                    client_id = id(client)
+
+                    if (
+                        client_id not in self._clients
+                        and client_id not in self._rejected_clients
+                    ):
+                        self._rejected_clients[client_id] = client
+
                 raise TypeError(
                     "VCS client factory must return an object implementing VCSClient"
                 )
@@ -99,11 +118,12 @@ class VCSClientRegistry:
 
             return client
 
-    def _begin_disposal(self) -> tuple[tuple[int, VCSClient], ...]:
+    def _begin_disposal(self) -> tuple[tuple[int, object], ...]:
         """Atomically prevent new clients and snapshot owned clients."""
         with self._state_lock:
             self._disposed = True
-            return tuple(self._clients.items())
+
+            return (*self._clients.items(), *self._rejected_clients.items())
 
     async def dispose(self) -> None:
         # Serialize disposal so concurrent callers cannot close the same
@@ -115,12 +135,18 @@ class VCSClientRegistry:
 
             for client_id, client in clients:
                 try:
-                    await client.close()
+                    close = cast(_Closable, client).close
+                    result = close()
+
+                    if inspect.isawaitable(result):
+                        await result
+
                 except Exception as exc:
                     failures.append(exc)
                 else:
                     with self._state_lock:
                         self._clients.pop(client_id, None)
+                        self._rejected_clients.pop(client_id, None)
 
             if len(failures) == 1:
                 raise failures[0]

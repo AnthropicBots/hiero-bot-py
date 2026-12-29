@@ -560,3 +560,32 @@ def test_auth_context_rejects_naive_expiration() -> None:
 def test_auth_context_rejects_non_datetime_expiration() -> None:
     with pytest.raises(TypeError, match="expires_at must be a datetime or None"):
         AuthContext(expires_at="2027-01-01")  # type: ignore[arg-type]
+
+
+async def test_registry_cleans_up_invalid_factory_result() -> None:
+    registry = VCSClientRegistry()
+
+    class InvalidClosable:
+        def __init__(self) -> None:
+            self.close_calls = 0
+
+        async def close(self) -> None:
+            self.close_calls += 1
+
+    invalid_client = InvalidClosable()
+
+    def factory(auth: AuthContext) -> InvalidClosable:
+        assert isinstance(auth, AuthContext)
+        return invalid_client
+
+    registry.register("forge", factory)
+
+    with pytest.raises(
+        TypeError,
+        match="VCS client factory must return an object implementing VCSClient",
+    ):
+        registry.create_client("forge", AuthContext())
+
+    await registry.dispose()
+
+    assert invalid_client.close_calls == 1

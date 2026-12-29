@@ -293,6 +293,7 @@ class CiCheck:
     details_url: str | None = None
     started_at: datetime | None = None
     completed_at: datetime | None = None
+    repository: RepositoryRef | None = None
 
     def __post_init__(self) -> None:
         _require_non_empty_string(self.name, "name")
@@ -302,6 +303,7 @@ class CiCheck:
         _require_optional_string(self.details_url, "details_url")
         _require_optional_datetime(self.started_at, "started_at")
         _require_optional_datetime(self.completed_at, "completed_at")
+        _require_optional_repository_ref(self.repository, "repository")
 
 
 @dataclass(frozen=True)
@@ -312,6 +314,7 @@ class CiStatus:
     description: str | None = None
     target_url: str | None = None
     updated_at: datetime | None = None
+    repository: RepositoryRef | None = None
 
     def __post_init__(self) -> None:
         _require_non_empty_string(self.context, "context")
@@ -320,6 +323,7 @@ class CiStatus:
         _require_optional_string(self.description, "description")
         _require_optional_string(self.target_url, "target_url")
         _require_optional_datetime(self.updated_at, "updated_at")
+        _require_optional_repository_ref(self.repository, "repository")
 
 
 def _immutable_string_tuple(
@@ -411,7 +415,7 @@ class WebhookEvent:
         _require_optional_string(self.action, "action")
         _require_optional_datetime(self.occurred_at, "occurred_at")
 
-        if self.entity is None or self.repository is None:
+        if self.entity is None:
             return
 
         entity_repository = (
@@ -420,10 +424,14 @@ class WebhookEvent:
             else getattr(self.entity, "repository", None)
         )
 
-        if (
-            entity_repository is not None
-            and entity_repository != self.repository
-        ):
+        if entity_repository is None:
+            raise ValueError(
+                "webhook entity must include a repository reference"
+            )
+
+        if self.repository is None:
+            object.__setattr__(self, "repository", entity_repository)
+        elif entity_repository != self.repository:
             raise ValueError(
                 "webhook event repository must match the entity repository"
             )

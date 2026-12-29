@@ -8,6 +8,7 @@ from app.vcs.errors import (
     VcsError,
     require_capability,
     require_forge_match,
+    require_operation_capability,
 )
 from app.vcs.types import RepositoryRef, TeamRef
 
@@ -131,3 +132,73 @@ def test_require_capability_rejects_non_string_identifier() -> None:
             123,  # type: ignore[arg-type]
             forge="github",
         )
+
+
+def test_require_operation_capability_accepts_supported_operation() -> None:
+    require_operation_capability(
+        {VcsCapability.PULL_REQUESTS_READ},
+        "pull_requests.get_pull_request",
+        forge="github",
+    )
+
+
+def test_require_operation_capability_rejects_missing_write_capability() -> None:
+    repository = RepositoryRef(
+        forge="github",
+        owner="hiero",
+        name="bot",
+    )
+
+    with pytest.raises(UnsupportedOperationError) as raised:
+        require_operation_capability(
+            {VcsCapability.ISSUES_READ},
+            "issues.post_comment",
+            forge="github",
+            repository=repository,
+        )
+
+    assert raised.value.capability == VcsCapability.ISSUES_WRITE
+    assert raised.value.repo is repository
+
+
+def test_require_operation_capability_rejects_cross_forge_repository() -> None:
+    repository = RepositoryRef(
+        forge="gitlab.com",
+        owner="hiero",
+        name="bot",
+    )
+
+    with pytest.raises(ForgeMismatchError):
+        require_operation_capability(
+            {VcsCapability.ISSUES_READ},
+            "issues.get_issue",
+            forge="github.com",
+            repository=repository,
+        )
+
+
+def test_require_operation_capability_rejects_unknown_operation() -> None:
+    with pytest.raises(
+        ValueError,
+        match="No capability mapping exists for VCS operation",
+    ):
+        require_operation_capability(
+            {VcsCapability.ISSUES_READ},
+            "issues.unknown_operation",
+            forge="github",
+        )
+
+
+def test_require_operation_capability_supports_team_scope() -> None:
+    team = TeamRef(
+        forge="github.com",
+        organization="hiero",
+        team="maintainers",
+    )
+
+    require_operation_capability(
+        {VcsCapability.TEAMS_READ},
+        "teams.list_team_members",
+        forge="github.com",
+        team=team,
+    )

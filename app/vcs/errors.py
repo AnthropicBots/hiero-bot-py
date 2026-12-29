@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Collection
 
+from app.vcs.capabilities import VCS_OPERATION_CAPABILITIES
 from app.vcs.types import RepositoryRef, TeamRef, normalize_forge
 
 
@@ -101,3 +102,43 @@ def require_capability(
             capability=capability,
             repo=repo,
         )
+
+
+def require_operation_capability(
+    capabilities: Collection[str],
+    operation: str,
+    *,
+    forge: str,
+    repository: RepositoryRef | None = None,
+    team: TeamRef | None = None,
+) -> None:
+    """Enforce the canonical capability and forge scope for an operation."""
+    if not isinstance(operation, str):
+        raise TypeError("operation must be a string")
+
+    if not operation or operation != operation.strip():
+        raise ValueError("operation must be non-empty and trimmed")
+
+    if repository is not None and team is not None:
+        raise ValueError("provide repository or team, not both")
+
+    try:
+        required_capability = VCS_OPERATION_CAPABILITIES[operation]
+    except KeyError:
+        raise ValueError(
+            f"No capability mapping exists for VCS operation {operation!r}"
+        ) from None
+
+    normalized_forge = normalize_forge(forge)
+
+    if repository is not None:
+        require_forge_match(normalized_forge, repository)
+    elif team is not None:
+        require_forge_match(normalized_forge, team)
+
+    require_capability(
+        capabilities,
+        required_capability,
+        forge=normalized_forge,
+        repo=repository,
+    )

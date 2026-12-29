@@ -47,13 +47,18 @@ class CapabilityProvider(Protocol):
     capability identifiers defined by VcsCapability.
 
     Every public operation declared by an optional capability protocol
-    has an explicit required capability in VCS_OPERATION_CAPABILITIES.
-    Mapping keys use the ``resource.method_name`` convention, while
-    their values identify the required capability, such as
-    ``issues.read`` or ``pull_requests.write``.
+    must have an explicit required capability in
+    VCS_OPERATION_CAPABILITIES. Mapping keys use the
+    ``resource.method_name`` convention.
 
-    Implementations must enforce the mapped capability before issuing
-    the corresponding provider request using require_capability.
+    This protocol defines an implementation contract; it does not
+    enforce capability checks at runtime. Concrete normalized adapters
+    are responsible for enforcing every operation through
+    ``require_operation_capability`` before issuing provider requests.
+
+    The operation identifier must match the corresponding mapping key.
+    Repository and team references must be supplied to the helper so
+    cross-forge requests are rejected before reaching the provider.
 
     Broad resource names such as ``issues`` are not valid normalized
     capability identifiers.
@@ -67,13 +72,13 @@ class CapabilityProvider(Protocol):
 class IssuesCapability(CapabilityProvider, Protocol):
     """Normalized issue and issue-comment operations.
 
-    Implementations must advertise ``issues.read`` for read operations
-    and ``issues.write`` for mutations.
+    Implementations must enforce each operation using
+    require_operation_capability before issuing provider requests.
 
-    Before each provider request, implementations must enforce the
-    corresponding capability using require_capability and validate
-    the repository using
-    ``require_forge_match(owning_client.forge, repository)``.
+    Repository-scoped operations must supply the repository reference
+    and the owning client's forge identity to the helper.
+
+    Read operations use issues.read; mutations use issues.write.
     """
 
     async def count_assigned_open_issues(
@@ -176,10 +181,12 @@ class IssuesCapability(CapabilityProvider, Protocol):
 class PullRequestsCapability(CapabilityProvider, Protocol):
     """Normalized pull request operations.
 
-    All operations in this protocol are read operations. Implementations
-    must advertise and enforce ``pull_requests.read`` before provider
-    requests, and validate the repository using
-    ``require_forge_match(owning_client.forge, repository)``.
+    All operations are read operations and use pull_requests.read.
+
+    Implementations must enforce each operation using
+    require_operation_capability before issuing provider requests.
+    Repository-scoped operations must supply the repository reference
+    and owning client's forge identity to the helper.
     """
 
     async def get_pull_request(
@@ -218,14 +225,11 @@ class PullRequestsCapability(CapabilityProvider, Protocol):
 class ReviewsCapability(CapabilityProvider, Protocol):
     """Pull request review and reviewer-management operations.
 
-    Implementations must advertise ``reviews.read`` for review retrieval
-    and ``reviews.write`` for reviewer-management and review-comment
-    mutations.
+    Implementations must enforce each operation using
+    require_operation_capability before issuing provider requests.
 
-    Before each provider request, implementations must enforce the
-    corresponding capability using require_capability and validate
-    the repository using
-    ``require_forge_match(owning_client.forge, repository)``.
+    Review retrieval uses reviews.read. Reviewer management and review
+    comment mutations use reviews.write.
     """
 
     async def request_reviewers(
@@ -258,14 +262,12 @@ class ReviewsCapability(CapabilityProvider, Protocol):
 class CommitsContributorsCapability(CapabilityProvider, Protocol):
     """Commit, contributor and repository-permission operations.
 
-    Implementations must use the following operation-level identifiers:
-    ``commits.read``, ``contributors.read``,
-    ``repository_permissions.read``, and ``teams.read``.
+    Implementations must enforce each operation using
+    require_operation_capability before issuing provider requests.
 
-    Before each provider request, implementations must enforce the
-    corresponding capability using require_capability and validate
-    every RepositoryRef or TeamRef using
-    ``require_forge_match(owning_client.forge, reference)``.
+    Repository-scoped operations must supply the repository reference.
+    Team-scoped operations must supply the TeamRef. Both must be checked
+    against the owning client's forge identity.
     """
 
     async def list_commits(
@@ -300,9 +302,12 @@ class CommitsContributorsCapability(CapabilityProvider, Protocol):
 class ChecksCapability(CapabilityProvider, Protocol):
     """Normalized continuous-integration check operations.
 
-    Implementations must advertise and enforce ``checks.read`` before
-    provider requests, and validate the repository using
-    ``require_forge_match(owning_client.forge, repository)``.
+    All operations use checks.read.
+
+    Implementations must enforce each operation using
+    require_operation_capability before issuing provider requests.
+    Repository-scoped operations must supply the repository reference
+    and owning client's forge identity to the helper.
     """
 
     async def list_check_runs(
@@ -328,9 +333,12 @@ class ChecksCapability(CapabilityProvider, Protocol):
 class RepositoryFilesCapability(CapabilityProvider, Protocol):
     """Repository file-content operations.
 
-    Implementations must advertise and enforce ``repository_files.read``
-    before provider requests, and validate the repository using
-    ``require_forge_match(owning_client.forge, repository)``.
+    All operations use repository_files.read.
+
+    Implementations must enforce each operation using
+    require_operation_capability before issuing provider requests.
+    Repository-scoped operations must supply the repository reference
+    and owning client's forge identity to the helper.
     """
 
     async def get_file_content(
