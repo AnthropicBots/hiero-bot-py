@@ -1,4 +1,5 @@
 import asyncio
+import threading
 from datetime import UTC, datetime
 from types import MappingProxyType
 
@@ -265,6 +266,46 @@ async def test_registry_serializes_concurrent_disposal_calls() -> None:
 
     # The client must only have been closed once.
     assert client.close_calls == 1
+
+
+async def test_registry_disposal_waits_for_in_progress_client_creation() -> None:
+    registry = VCSClientRegistry()
+    factory_started = threading.Event()
+    allow_factory_to_finish = threading.Event()
+    client = TrackedClient()
+
+    def blocking_factory(auth: AuthContext) -> TrackedClient:
+        assert isinstance(auth, AuthContext)
+        factory_started.set()
+
+        if not allow_factory_to_finish.wait(timeout=5):
+            raise TimeoutError("test did not release the client factory")
+
+        return client
+
+    registry.register("forge", blocking_factory)
+
+    creation_task = asyncio.create_task(
+        asyncio.to_thread(registry.create_client, "forge", AuthContext())
+    )
+
+    assert await asyncio.to_thread(factory_started.wait, 5)
+
+    disposal_task = asyncio.create_task(registry.dispose())
+
+    # Allow disposal to begin while the factory still owns the state lock.
+    await asyncio.sleep(0)
+
+    allow_factory_to_finish.set()
+
+    created_client = await creation_task
+    await disposal_task
+
+    assert created_client is client
+    assert client.close_calls == 1
+
+    with pytest.raises(RuntimeError, match="has been disposed"):
+        registry.create_client("forge", AuthContext())
 
 
 async def test_registry_normalizes_forge_names() -> None:

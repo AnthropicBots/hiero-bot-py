@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from typing import Protocol
 
 from app.vcs.auth import AuthContext
@@ -20,6 +21,7 @@ class VCSClientRegistry:
         self._factories: dict[str, VCSClientFactory] = {}
         self._clients: dict[int, VCSClient] = {}
         self._disposed = False
+        self._state_lock = threading.RLock()
         self._dispose_lock = asyncio.Lock()
 
     def _require_active(self) -> None:
@@ -27,86 +29,98 @@ class VCSClientRegistry:
             raise RuntimeError("VCS client registry has been disposed")
 
     def register(self, forge: str, factory: VCSClientFactory) -> None:
-        self._require_active()
         normalized_forge = normalize_forge(forge)
 
         if not callable(factory):
             raise TypeError("VCS client factory must be callable")
 
-        if normalized_forge in self._factories:
-            raise ValueError(
-                f"A VCS client factory is already registered for {normalized_forge!r}"
-            )
+        with self._state_lock:
+            self._require_active()
 
-        self._factories[normalized_forge] = factory
+            if normalized_forge in self._factories:
+                raise ValueError(
+                    f"A VCS client factory is already registered for {normalized_forge!r}"
+                )
+
+            self._factories[normalized_forge] = factory
 
     def factory_for(self, forge: str) -> VCSClientFactory:
         normalized_forge = normalize_forge(forge)
 
-        try:
-            return self._factories[normalized_forge]
-        except KeyError:
-            raise VcsError(
-                f"No VCS client factory is registered for {normalized_forge!r}"
-            ) from None
+        with self._state_lock:
+            try:
+                return self._factories[normalized_forge]
+            except KeyError:
+                raise VcsError(
+                    f"No VCS client factory is registered for {normalized_forge!r}"
+                ) from None
 
     def create_client(self, forge: str, auth: AuthContext) -> VCSClient:
-        self._require_active()
-
         if not isinstance(auth, AuthContext):
             raise TypeError("auth must be an AuthContext")
 
         normalized_forge = normalize_forge(forge)
-        client = self.factory_for(normalized_forge)(auth)
 
-        if not isinstance(client, VCSClient):
-            raise TypeError(
-                "VCS client factory must return an object implementing VCSClient"
-            )
+        # Factory execution and ownership registration must be atomic
+        # with respect to disposal.
+        with self._state_lock:
+            self._require_active()
+            client = self.factory_for(normalized_forge)(auth)
 
-        if not callable(client.close):
-            raise TypeError("VCS client must expose a callable close method")
+            if not isinstance(client, VCSClient):
+                raise TypeError(
+                    "VCS client factory must return an object implementing VCSClient"
+                )
 
-        client_id = id(client)
+            if not callable(client.close):
+                raise TypeError("VCS client must expose a callable close method")
 
-        if client_id in self._clients:
-            raise ValueError(
-                "A VCS client instance cannot be registered more than once"
-            )
+            client_id = id(client)
 
-        # Retain ownership before forge validation so rejected clients
-        # can still be closed during disposal.
-        self._clients[client_id] = client
+            if client_id in self._clients:
+                raise ValueError(
+                    "A VCS client instance cannot be registered more than once"
+                )
 
-        client_forge = client.forge
-        if not isinstance(client_forge, str):
-            raise TypeError("VCS client must expose a string forge identity")
+            # Retain ownership before forge validation so rejected clients
+            # can still be closed during disposal.
+            self._clients[client_id] = client
 
-        normalized_client_forge = normalize_forge(client_forge)
-        if normalized_client_forge != normalized_forge:
-            raise ValueError(
-                f"VCS client forge mismatch: requested {normalized_forge!r}, "
-                f"received {normalized_client_forge!r}"
-            )
+            client_forge = client.forge
+            if not isinstance(client_forge, str):
+                raise TypeError("VCS client must expose a string forge identity")
 
-        return client
+            normalized_client_forge = normalize_forge(client_forge)
+            if normalized_client_forge != normalized_forge:
+                raise ValueError(
+                    f"VCS client forge mismatch: requested {normalized_forge!r}, "
+                    f"received {normalized_client_forge!r}"
+                )
+
+            return client
+
+    def _begin_disposal(self) -> tuple[tuple[int, VCSClient], ...]:
+        """Atomically prevent new clients and snapshot owned clients."""
+        with self._state_lock:
+            self._disposed = True
+            return tuple(self._clients.items())
 
     async def dispose(self) -> None:
         # Serialize disposal so concurrent callers cannot close the same
         # client instance more than once at the same time.
         async with self._dispose_lock:
-            # Disposal is terminal for new registrations and client creation.
-            # Failed closes remain owned and can be retried by calling dispose().
-            self._disposed = True
+            # Waiting for a synchronous factory must not block the event loop.
+            clients = await asyncio.to_thread(self._begin_disposal)
             failures: list[Exception] = []
 
-            for client_id, client in tuple(self._clients.items()):
+            for client_id, client in clients:
                 try:
                     await client.close()
                 except Exception as exc:
                     failures.append(exc)
                 else:
-                    del self._clients[client_id]
+                    with self._state_lock:
+                        self._clients.pop(client_id, None)
 
             if len(failures) == 1:
                 raise failures[0]
