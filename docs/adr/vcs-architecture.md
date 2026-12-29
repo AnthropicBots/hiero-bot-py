@@ -200,12 +200,15 @@ Provider adapters are responsible for verifying provider-specific webhook
 authentication and translating incoming payloads into normalized event
 representations before common workflow dispatch.
 
-The normalized event boundary must preserve the information required for:
+The normalized event boundary currently represents:
 
 - Event type and action.
 - Repository identity, when the event is repository-scoped.
 - Actor identity, when available.
 - Event occurrence time, when available.
+
+Future webhook integration must also account for:
+
 - Provider delivery identity and replay/deduplication context.
 - Provider-specific payload information needed by adapter-owned handling.
 
