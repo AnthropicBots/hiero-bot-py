@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Protocol, runtime_checkable
 
-from app.vcs.protocols import MAX_PAGES
+from app.vcs.constants import MAX_PAGES
 
 
 @runtime_checkable

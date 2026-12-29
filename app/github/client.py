@@ -14,7 +14,7 @@ import jwt
 
 from app.utils.logger import get_logger
 from app.utils.settings import settings
-from app.vcs.protocols import MAX_PAGES
+from app.vcs.constants import MAX_PAGES
 
 log = get_logger("github.client")
 

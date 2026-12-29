@@ -215,8 +215,16 @@ Future webhook integration must also account for:
 Events without a repository, such as provider installation lifecycle events,
 must remain representable.
 
-Provider-specific signature verification, installation identifiers, and
-delivery authentication must not leak into provider-neutral workflow logic.
+Until a normalized installation entity model is introduced, repository-less
+installation events may be represented with `entity=None`, while retaining
+their event type, action, actor, and occurrence time when available.
+
+Provider-specific installation payloads and identifiers remain the
+responsibility of provider adapters. They must not leak into
+provider-neutral workflow logic.
+
+A future normalized installation model may be introduced when common
+application workflows require typed installation event payloads.
 
 The event model is an architectural boundary; it does not imply that all
 existing webhook handlers have already migrated to normalized dispatch.

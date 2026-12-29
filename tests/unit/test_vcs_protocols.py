@@ -3,11 +3,13 @@ from typing import get_type_hints
 
 import pytest
 
-from app.github.client import MAX_PAGES, GitHubClient
+from app.github.client import MAX_PAGES as GITHUB_MAX_PAGES
+from app.github.client import GitHubClient
 from app.vcs.capabilities import (
     VCS_OPERATION_CAPABILITIES,
     VcsCapability,
 )
+from app.vcs.constants import MAX_PAGES
 from app.vcs.errors import UnsupportedOperationError, require_capability
 from app.vcs.models import (
     CiCheck,
@@ -109,9 +111,9 @@ def test_optional_capabilities_are_independent() -> None:
 
 
 def test_pagination_limit_remains_consistent() -> None:
-    from app.vcs.protocols import MAX_PAGES as VCS_MAX_PAGES
+    from app.vcs.provider_protocols import MAX_PAGES as PROVIDER_MAX_PAGES
 
-    assert MAX_PAGES == VCS_MAX_PAGES == 50
+    assert MAX_PAGES == GITHUB_MAX_PAGES == PROVIDER_MAX_PAGES == 50
 
 
 @pytest.mark.parametrize(
@@ -207,10 +209,12 @@ def test_repository_operations_use_repository_ref(
 
 def test_require_capability_accepts_supported_capability() -> None:
     require_capability(
-        frozenset({
-            VcsCapability.ISSUES_READ,
-            VcsCapability.PULL_REQUESTS_READ,
-        }),
+        frozenset(
+            {
+                VcsCapability.ISSUES_READ,
+                VcsCapability.PULL_REQUESTS_READ,
+            }
+        ),
         VcsCapability.ISSUES_READ,
         forge="github.com",
     )
@@ -273,23 +277,18 @@ def test_every_vcs_operation_has_an_explicit_capability_mapping() -> None:
         "issues.get_issue": VcsCapability.ISSUES_READ,
         "issues.close_issue": VcsCapability.ISSUES_WRITE,
         "issues.list_issues": VcsCapability.ISSUES_READ,
-
         # PullRequestsCapability
         "pull_requests.get_pull_request": VcsCapability.PULL_REQUESTS_READ,
-        "pull_requests.list_open_pull_requests": (
-            VcsCapability.PULL_REQUESTS_READ
-        ),
+        "pull_requests.list_open_pull_requests": (VcsCapability.PULL_REQUESTS_READ),
         "pull_requests.list_pr_files": VcsCapability.PULL_REQUESTS_READ,
         "pull_requests.list_pr_commits": VcsCapability.PULL_REQUESTS_READ,
         "pull_requests.list_pull_requests_for_commit": (
             VcsCapability.PULL_REQUESTS_READ
         ),
-
         # ReviewsCapability
         "reviews.request_reviewers": VcsCapability.REVIEWS_WRITE,
         "reviews.list_pr_reviews": VcsCapability.REVIEWS_READ,
         "reviews.create_pr_review_comment": VcsCapability.REVIEWS_WRITE,
-
         # CommitsContributorsCapability
         "commits.list_commits": VcsCapability.COMMITS_READ,
         "contributors.get_user": VcsCapability.CONTRIBUTORS_READ,
@@ -300,16 +299,12 @@ def test_every_vcs_operation_has_an_explicit_capability_mapping() -> None:
             VcsCapability.REPOSITORY_PERMISSIONS_READ
         ),
         "teams.list_team_members": VcsCapability.TEAMS_READ,
-
         # ChecksCapability
         "checks.list_check_runs": VcsCapability.CHECKS_READ,
         "checks.list_check_suites": VcsCapability.CHECKS_READ,
         "checks.get_combined_status": VcsCapability.CHECKS_READ,
-
         # RepositoryFilesCapability
-        "repository_files.get_file_content": (
-            VcsCapability.REPOSITORY_FILES_READ
-        ),
+        "repository_files.get_file_content": (VcsCapability.REPOSITORY_FILES_READ),
     }
 
     assert dict(VCS_OPERATION_CAPABILITIES) == expected
@@ -318,6 +313,4 @@ def test_every_vcs_operation_has_an_explicit_capability_mapping() -> None:
 
 def test_vcs_operation_capability_mapping_is_immutable() -> None:
     with pytest.raises(TypeError):
-        VCS_OPERATION_CAPABILITIES["issues.get_issue"] = (
-            VcsCapability.ISSUES_WRITE
-        )
+        VCS_OPERATION_CAPABILITIES["issues.get_issue"] = VcsCapability.ISSUES_WRITE

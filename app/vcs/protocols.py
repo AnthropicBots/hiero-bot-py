@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
+from app.vcs.constants import MAX_PAGES
 from app.vcs.models import (
     CiCheck,
     CiCheckSuite,
@@ -19,8 +20,6 @@ from app.vcs.models import (
     TimelineEvent,
 )
 from app.vcs.types import RepositoryRef, TeamRef
-
-MAX_PAGES = 50
 
 
 @runtime_checkable

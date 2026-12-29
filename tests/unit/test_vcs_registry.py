@@ -233,6 +233,40 @@ async def test_registry_can_retry_disposal_after_failed_close() -> None:
     assert client.close_calls == 2
 
 
+async def test_registry_can_retry_disposal_after_cancelled_close() -> None:
+    registry = VCSClientRegistry()
+    close_started = asyncio.Event()
+
+    class CancelledCloseClient(TrackedClient):
+        async def close(self) -> None:
+            self.close_calls += 1
+
+            if self.close_calls == 1:
+                close_started.set()
+                await asyncio.Event().wait()
+
+    client = CancelledCloseClient()
+    registry.register("forge", lambda auth: client)
+    registry.create_client("forge", AuthContext())
+
+    disposal_task = asyncio.create_task(registry.dispose())
+
+    await close_started.wait()
+
+    disposal_task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await disposal_task
+
+    assert client.close_calls == 1
+
+    # Cancellation must not discard ownership of the client.
+    # A subsequent disposal retries the failed cleanup.
+    await registry.dispose()
+
+    assert client.close_calls == 2
+
+
 async def test_registry_serializes_concurrent_disposal_calls() -> None:
     registry = VCSClientRegistry()
     close_started = asyncio.Event()

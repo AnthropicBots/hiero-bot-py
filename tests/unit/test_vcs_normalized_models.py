@@ -697,8 +697,8 @@ def test_ci_status_rejects_non_string_required_fields(
         CiStatus(**values)
 
 
-
 # WebhookEvent validation
+
 
 @pytest.mark.parametrize("event_type", ["", " "])
 def test_webhook_event_rejects_empty_or_untrimmed_event_type(
@@ -766,6 +766,7 @@ def test_webhook_event_rejects_unsupported_entity() -> None:
 
 # IssueComment validation
 
+
 @pytest.mark.parametrize("number", [0, -1])
 def test_issue_comment_rejects_non_positive_issue_number(
     repository: RepositoryRef,
@@ -830,6 +831,7 @@ def test_issue_comment_rejects_non_string_comment_id(
 
 # TimelineEvent validation
 
+
 @pytest.mark.parametrize("number", [0, -1])
 def test_timeline_event_rejects_non_positive_issue_number(
     repository: RepositoryRef,
@@ -890,6 +892,7 @@ def test_timeline_event_rejects_non_string_event_type(
 
 # Label validation
 
+
 @pytest.mark.parametrize("name", ["", " "])
 def test_label_rejects_empty_or_untrimmed_name(
     repository: RepositoryRef,
@@ -912,6 +915,7 @@ def test_label_rejects_non_string_name(
 
 
 # PullRequestFile validation
+
 
 @pytest.mark.parametrize("number", [0, -1])
 def test_pull_request_file_rejects_non_positive_number(
@@ -1041,6 +1045,7 @@ def test_pull_request_file_allows_none_counters(
 
 # CiCheckSuite validation
 
+
 @pytest.mark.parametrize("suite_id", ["", " "])
 def test_ci_check_suite_rejects_empty_or_untrimmed_suite_id(
     repository: RepositoryRef,
@@ -1147,6 +1152,7 @@ def test_ci_check_suite_allows_none_checks_count(
 
 # RepositoryPermission validation
 
+
 @pytest.mark.parametrize("permission", ["", " "])
 def test_repository_permission_rejects_empty_or_untrimmed_permission(
     repository: RepositoryRef,
@@ -1174,7 +1180,6 @@ def test_repository_permission_rejects_non_string_permission(
             contributor=Contributor(username="contributor"),
             permission=permission,  # type: ignore[arg-type]
         )
-
 
 
 def test_normalized_models_freeze_nested_metadata(
@@ -1282,7 +1287,6 @@ def test_normalized_models_reject_cyclic_metadata(
         )
 
 
-
 # WebhookEvent repository consistency validation
 
 
@@ -1358,7 +1362,7 @@ def test_webhook_event_accepts_missing_event_repository() -> None:
         entity=issue,
     )
 
-    assert event.repository is None
+    assert event.repository == repository
 
 
 def test_webhook_event_rejects_mismatched_repository_entity() -> None:
