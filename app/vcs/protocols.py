@@ -56,7 +56,7 @@ class CapabilityProvider(Protocol):
 
 
 @runtime_checkable
-class IssuesCapability(Protocol):
+class IssuesCapability(CapabilityProvider, Protocol):
     """Normalized issue and issue-comment operations.
 
     Implementations must advertise ``issues.read`` for read operations
@@ -165,7 +165,7 @@ class IssuesCapability(Protocol):
 
 
 @runtime_checkable
-class PullRequestsCapability(Protocol):
+class PullRequestsCapability(CapabilityProvider, Protocol):
     """Normalized pull request operations.
 
     All operations in this protocol are read operations. Implementations
@@ -207,7 +207,7 @@ class PullRequestsCapability(Protocol):
 
 
 @runtime_checkable
-class ReviewsCapability(Protocol):
+class ReviewsCapability(CapabilityProvider, Protocol):
     """Pull request review and reviewer-management operations.
 
     Implementations must advertise ``reviews.read`` for review retrieval
@@ -247,7 +247,7 @@ class ReviewsCapability(Protocol):
 
 
 @runtime_checkable
-class CommitsContributorsCapability(Protocol):
+class CommitsContributorsCapability(CapabilityProvider, Protocol):
     """Commit, contributor and repository-permission operations.
 
     Implementations must use the following operation-level identifiers:
@@ -289,7 +289,7 @@ class CommitsContributorsCapability(Protocol):
 
 
 @runtime_checkable
-class ChecksCapability(Protocol):
+class ChecksCapability(CapabilityProvider, Protocol):
     """Normalized continuous-integration check operations.
 
     Implementations must advertise and enforce ``checks.read`` before
@@ -317,7 +317,7 @@ class ChecksCapability(Protocol):
 
 
 @runtime_checkable
-class RepositoryFilesCapability(Protocol):
+class RepositoryFilesCapability(CapabilityProvider, Protocol):
     """Repository file-content operations.
 
     Implementations must advertise and enforce ``repository_files.read``

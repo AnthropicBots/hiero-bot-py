@@ -157,6 +157,81 @@ def test_registry_rejects_duplicate_and_unknown_forges() -> None:
         registry.factory_for("unknown")
 
 
+def test_registry_rejects_non_callable_factory() -> None:
+    registry = VCSClientRegistry()
+
+    with pytest.raises(
+        TypeError,
+        match="VCS client factory must be callable",
+    ):
+        registry.register("github.com", None)  # type: ignore[arg-type]
+
+    with pytest.raises(
+        VcsError,
+        match="No VCS client factory",
+    ):
+        registry.factory_for("github.com")
+
+
+def test_registry_rejects_invalid_auth_context() -> None:
+    registry = VCSClientRegistry()
+
+    registry.register("forge", lambda auth: TrackedClient())
+
+    with pytest.raises(TypeError, match="auth must be an AuthContext"):
+        registry.create_client("forge", None)  # type: ignore[arg-type]
+
+
+async def test_registry_rejects_registration_after_disposal() -> None:
+    registry = VCSClientRegistry()
+
+    await registry.dispose()
+
+    with pytest.raises(RuntimeError, match="has been disposed"):
+        registry.register("forge", lambda auth: TrackedClient())
+
+
+async def test_registry_rejects_client_creation_after_disposal() -> None:
+    registry = VCSClientRegistry()
+    registry.register("forge", lambda auth: TrackedClient())
+
+    await registry.dispose()
+
+    with pytest.raises(RuntimeError, match="has been disposed"):
+        registry.create_client("forge", AuthContext())
+
+
+async def test_registry_can_retry_disposal_after_failed_close() -> None:
+    registry = VCSClientRegistry()
+
+    class RetryClient(TrackedClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail_first_close = True
+
+        async def close(self) -> None:
+            self.close_calls += 1
+            if self.fail_first_close:
+                self.fail_first_close = False
+                raise RuntimeError("temporary close failure")
+
+    client = RetryClient()
+    registry.register("forge", lambda auth: client)
+    registry.create_client("forge", AuthContext())
+
+    with pytest.raises(RuntimeError, match="temporary close failure"):
+        await registry.dispose()
+
+    # The registry is terminal, but disposal can retry failed cleanup.
+    with pytest.raises(RuntimeError, match="has been disposed"):
+        registry.create_client("forge", AuthContext())
+
+    await registry.dispose()
+
+    assert client.close_calls == 2
+
+
+
 async def test_registry_normalizes_forge_names() -> None:
     registry = VCSClientRegistry()
 

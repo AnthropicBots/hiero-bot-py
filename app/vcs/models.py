@@ -79,6 +79,30 @@ def _require_non_empty_string(value: object, field_name: str) -> None:
         raise ValueError(f"{field_name} must be non-empty and trimmed")
 
 
+def _require_repository_ref(value: object, field_name: str) -> None:
+    """Require a repository reference."""
+    if not isinstance(value, RepositoryRef):
+        raise TypeError(f"{field_name} must be a RepositoryRef")
+
+
+def _require_optional_repository_ref(value: object, field_name: str) -> None:
+    """Require a repository reference or None."""
+    if value is not None:
+        _require_repository_ref(value, field_name)
+
+
+def _require_contributor(value: object, field_name: str) -> None:
+    """Require a contributor instance."""
+    if not isinstance(value, Contributor):
+        raise TypeError(f"{field_name} must be a Contributor")
+
+
+def _require_optional_contributor(value: object, field_name: str) -> None:
+    """Require a contributor instance or None."""
+    if value is not None:
+        _require_contributor(value, field_name)
+
+
 def _require_positive_int(value: object, field_name: str) -> None:
     """Require a positive integer, excluding booleans."""
     if isinstance(value, bool) or not isinstance(value, int):
@@ -112,6 +136,9 @@ class Repository:
     default_branch: str | None = None
     archived: bool | None = None
 
+    def __post_init__(self) -> None:
+        _require_repository_ref(self.ref, "ref")
+
 
 @dataclass(frozen=True)
 class Issue:
@@ -128,6 +155,8 @@ class Issue:
     web_url: str | None = None
 
     def __post_init__(self) -> None:
+        _require_repository_ref(self.repository, "repository")
+        _require_optional_contributor(self.author, "author")
         _require_positive_int(self.number, "number")
         _require_non_empty_string(self.title, "title")
         _require_non_empty_string(self.state, "state")
@@ -159,6 +188,8 @@ class PullRequest:
     web_url: str | None = None
 
     def __post_init__(self) -> None:
+        _require_repository_ref(self.repository, "repository")
+        _require_optional_contributor(self.author, "author")
         _require_positive_int(self.number, "number")
         _require_non_empty_string(self.title, "title")
         _require_non_empty_string(self.state, "state")
@@ -180,6 +211,8 @@ class Review:
     web_url: str | None = None
 
     def __post_init__(self) -> None:
+        _require_repository_ref(self.repository, "repository")
+        _require_optional_contributor(self.reviewer, "reviewer")
         _require_positive_int(self.pull_request_number, "pull_request_number")
         _require_non_empty_string(self.state, "state")
 
@@ -194,6 +227,8 @@ class Commit:
     web_url: str | None = None
 
     def __post_init__(self) -> None:
+        _require_optional_repository_ref(self.repository, "repository")
+        _require_optional_contributor(self.author, "author")
         _require_non_empty_string(self.revision, "revision")
         if not isinstance(self.message, str):
             raise TypeError("message must be a string")
@@ -254,6 +289,8 @@ class CombinedCiStatus:
     updated_at: datetime | None = None
 
     def __post_init__(self) -> None:
+        _require_repository_ref(self.repository, "repository")
+
         if not isinstance(self.revision, str):
             raise TypeError("revision must be a string")
         if not self.revision or self.revision != self.revision.strip():
@@ -300,6 +337,25 @@ class WebhookEvent:
 
     def __post_init__(self) -> None:
         _require_non_empty_string(self.event_type, "event_type")
+        _require_optional_repository_ref(self.repository, "repository")
+        _require_optional_contributor(self.actor, "actor")
+
+        if self.entity is None or self.repository is None:
+            return
+
+        entity_repository = (
+            self.entity.ref
+            if isinstance(self.entity, Repository)
+            else getattr(self.entity, "repository", None)
+        )
+
+        if (
+            entity_repository is not None
+            and entity_repository != self.repository
+        ):
+            raise ValueError(
+                "webhook event repository must match the entity repository"
+            )
 
 
 @dataclass(frozen=True)
@@ -321,6 +377,8 @@ class IssueComment:
     )
 
     def __post_init__(self) -> None:
+        _require_repository_ref(self.repository, "repository")
+        _require_optional_contributor(self.author, "author")
         _require_positive_int(self.issue_number, "issue_number")
         _require_non_empty_string(self.comment_id, "comment_id")
         object.__setattr__(self, "metadata", _readonly_metadata(self.metadata))
@@ -344,6 +402,8 @@ class TimelineEvent:
     )
 
     def __post_init__(self) -> None:
+        _require_repository_ref(self.repository, "repository")
+        _require_optional_contributor(self.actor, "actor")
         _require_positive_int(self.issue_number, "issue_number")
         _require_non_empty_string(self.event_type, "event_type")
         object.__setattr__(self, "metadata", _readonly_metadata(self.metadata))
@@ -365,6 +425,7 @@ class Label:
     )
 
     def __post_init__(self) -> None:
+        _require_repository_ref(self.repository, "repository")
         _require_non_empty_string(self.name, "name")
         object.__setattr__(self, "metadata", _readonly_metadata(self.metadata))
 
@@ -390,6 +451,7 @@ class PullRequestFile:
     )
 
     def __post_init__(self) -> None:
+        _require_repository_ref(self.repository, "repository")
         _require_positive_int(self.pull_request_number, "pull_request_number")
         _require_non_empty_string(self.path, "path")
 
@@ -423,6 +485,7 @@ class CiCheckSuite:
     )
 
     def __post_init__(self) -> None:
+        _require_repository_ref(self.repository, "repository")
         _require_non_empty_string(self.suite_id, "suite_id")
         _require_non_empty_string(self.revision, "revision")
 
@@ -447,6 +510,8 @@ class RepositoryPermission:
     )
 
     def __post_init__(self) -> None:
+        _require_repository_ref(self.repository, "repository")
+        _require_contributor(self.contributor, "contributor")
         _require_non_empty_string(self.permission, "permission")
         object.__setattr__(self, "metadata", _readonly_metadata(self.metadata))
 

@@ -14,9 +14,11 @@ from app.vcs.models import (
     Label,
     PullRequest,
     PullRequestFile,
+    Repository,
     RepositoryPermission,
     Review,
     TimelineEvent,
+    WebhookEvent,
 )
 from app.vcs.types import RepositoryRef
 
@@ -647,8 +649,6 @@ def test_ci_status_rejects_non_string_required_fields(
 def test_webhook_event_rejects_empty_or_untrimmed_event_type(
     event_type: str,
 ) -> None:
-    from app.vcs.models import WebhookEvent
-
     with pytest.raises(
         ValueError,
         match="event_type must be non-empty and trimmed",
@@ -660,8 +660,6 @@ def test_webhook_event_rejects_empty_or_untrimmed_event_type(
 def test_webhook_event_rejects_non_string_event_type(
     event_type: object,
 ) -> None:
-    from app.vcs.models import WebhookEvent
-
     with pytest.raises(TypeError, match="event_type must be a string"):
         WebhookEvent(event_type=event_type)  # type: ignore[arg-type]
 
@@ -1181,4 +1179,108 @@ def test_normalized_models_reject_cyclic_metadata(
             repository=repository,
             name="bug",
             metadata=cyclic_metadata,
+        )
+
+
+
+# WebhookEvent repository consistency validation
+
+
+def test_webhook_event_rejects_mismatched_issue_repository() -> None:
+    repository_a = RepositoryRef(
+        forge="github.com",
+        owner="owner",
+        name="repo-a",
+    )
+    repository_b = RepositoryRef(
+        forge="github.com",
+        owner="owner",
+        name="repo-b",
+    )
+
+    issue = Issue(
+        repository=repository_b,
+        number=1,
+        title="Test issue",
+        state="open",
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="webhook event repository must match",
+    ):
+        WebhookEvent(
+            event_type="issues",
+            repository=repository_a,
+            entity=issue,
+        )
+
+
+def test_webhook_event_accepts_matching_repository() -> None:
+    repository = RepositoryRef(
+        forge="github.com",
+        owner="owner",
+        name="repo",
+    )
+
+    issue = Issue(
+        repository=repository,
+        number=1,
+        title="Test issue",
+        state="open",
+    )
+
+    event = WebhookEvent(
+        event_type="issues",
+        repository=repository,
+        entity=issue,
+    )
+
+    assert event.repository == issue.repository
+
+
+def test_webhook_event_accepts_missing_event_repository() -> None:
+    repository = RepositoryRef(
+        forge="github.com",
+        owner="owner",
+        name="repo",
+    )
+
+    issue = Issue(
+        repository=repository,
+        number=1,
+        title="Test issue",
+        state="open",
+    )
+
+    event = WebhookEvent(
+        event_type="issues",
+        entity=issue,
+    )
+
+    assert event.repository is None
+
+
+def test_webhook_event_rejects_mismatched_repository_entity() -> None:
+    repository_a = RepositoryRef(
+        forge="github.com",
+        owner="owner",
+        name="repo-a",
+    )
+    repository_b = RepositoryRef(
+        forge="github.com",
+        owner="owner",
+        name="repo-b",
+    )
+
+    entity = Repository(ref=repository_b)
+
+    with pytest.raises(
+        ValueError,
+        match="webhook event repository must match",
+    ):
+        WebhookEvent(
+            event_type="repository",
+            repository=repository_a,
+            entity=entity,
         )

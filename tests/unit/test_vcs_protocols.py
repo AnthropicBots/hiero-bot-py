@@ -68,6 +68,23 @@ def test_capability_provider_is_independent_of_vcs_client() -> None:
     assert client.capabilities == frozenset({VcsCapability.ISSUES_READ})
 
 
+@pytest.mark.parametrize(
+    "capability",
+    [
+        IssuesCapability,
+        PullRequestsCapability,
+        ReviewsCapability,
+        CommitsContributorsCapability,
+        ChecksCapability,
+        RepositoryFilesCapability,
+    ],
+)
+def test_optional_capabilities_require_capability_provider(
+    capability: type,
+) -> None:
+    assert CapabilityProvider in capability.__mro__
+
+
 def test_github_client_satisfies_minimal_lifecycle_contract() -> None:
     client = object.__new__(GitHubClient)
 
