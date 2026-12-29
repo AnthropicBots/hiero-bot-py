@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime
 from types import MappingProxyType
 
@@ -230,6 +231,40 @@ async def test_registry_can_retry_disposal_after_failed_close() -> None:
 
     assert client.close_calls == 2
 
+
+async def test_registry_serializes_concurrent_disposal_calls() -> None:
+    registry = VCSClientRegistry()
+    close_started = asyncio.Event()
+    allow_close = asyncio.Event()
+
+    class BlockingClient(TrackedClient):
+        async def close(self) -> None:
+            self.close_calls += 1
+            close_started.set()
+            await allow_close.wait()
+
+    client = BlockingClient()
+    registry.register("forge", lambda auth: client)
+    registry.create_client("forge", AuthContext())
+
+    first_disposal = asyncio.create_task(registry.dispose())
+
+    await close_started.wait()
+
+    second_disposal = asyncio.create_task(registry.dispose())
+
+    # Give the second disposal task an opportunity to start.
+    await asyncio.sleep(0)
+
+    # The second call must wait for the first call to finish.
+    assert client.close_calls == 1
+
+    allow_close.set()
+
+    await asyncio.gather(first_disposal, second_disposal)
+
+    # The client must only have been closed once.
+    assert client.close_calls == 1
 
 
 async def test_registry_normalizes_forge_names() -> None:

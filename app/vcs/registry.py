@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from typing import Protocol
 
 from app.vcs.auth import AuthContext
@@ -19,6 +20,7 @@ class VCSClientRegistry:
         self._factories: dict[str, VCSClientFactory] = {}
         self._clients: dict[int, VCSClient] = {}
         self._disposed = False
+        self._dispose_lock = asyncio.Lock()
 
     def _require_active(self) -> None:
         if self._disposed:
@@ -90,24 +92,27 @@ class VCSClientRegistry:
         return client
 
     async def dispose(self) -> None:
-        # Disposal is terminal for new registrations and client creation.
-        # Failed closes remain owned and can be retried by calling dispose().
-        self._disposed = True
-        failures: list[Exception] = []
+        # Serialize disposal so concurrent callers cannot close the same
+        # client instance more than once at the same time.
+        async with self._dispose_lock:
+            # Disposal is terminal for new registrations and client creation.
+            # Failed closes remain owned and can be retried by calling dispose().
+            self._disposed = True
+            failures: list[Exception] = []
 
-        for client_id, client in tuple(self._clients.items()):
-            try:
-                await client.close()
-            except Exception as exc:
-                failures.append(exc)
-            else:
-                del self._clients[client_id]
+            for client_id, client in tuple(self._clients.items()):
+                try:
+                    await client.close()
+                except Exception as exc:
+                    failures.append(exc)
+                else:
+                    del self._clients[client_id]
 
-        if len(failures) == 1:
-            raise failures[0]
+            if len(failures) == 1:
+                raise failures[0]
 
-        if failures:
-            raise ExceptionGroup(
-                "Multiple VCS clients failed to close",
-                failures,
-            )
+            if failures:
+                raise ExceptionGroup(
+                    "Multiple VCS clients failed to close",
+                    failures,
+                )

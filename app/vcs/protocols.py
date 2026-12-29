@@ -44,11 +44,19 @@ class CapabilityProvider(Protocol):
     supported operations.
 
     The capabilities property must return a frozenset of canonical
-    operation-level identifiers defined by VcsCapability.
+    capability identifiers defined by VcsCapability.
 
-    Identifiers follow the ``resource.operation`` convention, such as
-    ``issues.read`` and ``pull_requests.write``. Broad resource names
-    such as ``issues`` are not valid normalized capability identifiers.
+    Every public operation declared by an optional capability protocol
+    has an explicit required capability in VCS_OPERATION_CAPABILITIES.
+    Mapping keys use the ``resource.method_name`` convention, while
+    their values identify the required capability, such as
+    ``issues.read`` or ``pull_requests.write``.
+
+    Implementations must enforce the mapped capability before issuing
+    the corresponding provider request using require_capability.
+
+    Broad resource names such as ``issues`` are not valid normalized
+    capability identifiers.
     """
 
     @property

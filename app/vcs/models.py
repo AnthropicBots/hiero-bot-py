@@ -79,6 +79,24 @@ def _require_non_empty_string(value: object, field_name: str) -> None:
         raise ValueError(f"{field_name} must be non-empty and trimmed")
 
 
+def _require_optional_string(value: object, field_name: str) -> None:
+    """Require a string or None."""
+    if value is not None and not isinstance(value, str):
+        raise TypeError(f"{field_name} must be a string or None")
+
+
+def _require_optional_datetime(value: object, field_name: str) -> None:
+    """Require a datetime or None."""
+    if value is not None and not isinstance(value, datetime):
+        raise TypeError(f"{field_name} must be a datetime or None")
+
+
+def _require_optional_bool(value: object, field_name: str) -> None:
+    """Require a boolean or None."""
+    if value is not None and not isinstance(value, bool):
+        raise TypeError(f"{field_name} must be a bool or None")
+
+
 def _require_repository_ref(value: object, field_name: str) -> None:
     """Require a repository reference."""
     if not isinstance(value, RepositoryRef):
@@ -127,6 +145,13 @@ class Contributor:
     email: str | None = None
     web_url: str | None = None
 
+    def __post_init__(self) -> None:
+        _require_optional_string(self.id, "id")
+        _require_optional_string(self.name, "name")
+        _require_optional_string(self.username, "username")
+        _require_optional_string(self.email, "email")
+        _require_optional_string(self.web_url, "web_url")
+
 
 @dataclass(frozen=True)
 class Repository:
@@ -138,6 +163,10 @@ class Repository:
 
     def __post_init__(self) -> None:
         _require_repository_ref(self.ref, "ref")
+        _require_optional_string(self.description, "description")
+        _require_optional_string(self.web_url, "web_url")
+        _require_optional_string(self.default_branch, "default_branch")
+        _require_optional_bool(self.archived, "archived")
 
 
 @dataclass(frozen=True)
@@ -160,6 +189,11 @@ class Issue:
         _require_positive_int(self.number, "number")
         _require_non_empty_string(self.title, "title")
         _require_non_empty_string(self.state, "state")
+        _require_optional_string(self.body, "body")
+        _require_optional_string(self.web_url, "web_url")
+        _require_optional_datetime(self.created_at, "created_at")
+        _require_optional_datetime(self.updated_at, "updated_at")
+        _require_optional_datetime(self.closed_at, "closed_at")
         object.__setattr__(
             self,
             "labels",
@@ -193,6 +227,17 @@ class PullRequest:
         _require_positive_int(self.number, "number")
         _require_non_empty_string(self.title, "title")
         _require_non_empty_string(self.state, "state")
+        _require_optional_string(self.body, "body")
+        _require_optional_string(self.base_branch, "base_branch")
+        _require_optional_string(self.head_branch, "head_branch")
+        _require_optional_string(self.head_revision, "head_revision")
+        _require_optional_string(self.web_url, "web_url")
+        _require_optional_bool(self.draft, "draft")
+        _require_optional_bool(self.merged, "merged")
+        _require_optional_datetime(self.created_at, "created_at")
+        _require_optional_datetime(self.updated_at, "updated_at")
+        _require_optional_datetime(self.closed_at, "closed_at")
+        _require_optional_datetime(self.merged_at, "merged_at")
         object.__setattr__(
             self,
             "labels",
@@ -215,6 +260,9 @@ class Review:
         _require_optional_contributor(self.reviewer, "reviewer")
         _require_positive_int(self.pull_request_number, "pull_request_number")
         _require_non_empty_string(self.state, "state")
+        _require_optional_string(self.body, "body")
+        _require_optional_string(self.web_url, "web_url")
+        _require_optional_datetime(self.submitted_at, "submitted_at")
 
 
 @dataclass(frozen=True)
@@ -232,6 +280,8 @@ class Commit:
         _require_non_empty_string(self.revision, "revision")
         if not isinstance(self.message, str):
             raise TypeError("message must be a string")
+        _require_optional_datetime(self.committed_at, "committed_at")
+        _require_optional_string(self.web_url, "web_url")
 
 
 @dataclass(frozen=True)
@@ -247,6 +297,11 @@ class CiCheck:
     def __post_init__(self) -> None:
         _require_non_empty_string(self.name, "name")
         _require_non_empty_string(self.status, "status")
+        _require_optional_string(self.revision, "revision")
+        _require_optional_string(self.conclusion, "conclusion")
+        _require_optional_string(self.details_url, "details_url")
+        _require_optional_datetime(self.started_at, "started_at")
+        _require_optional_datetime(self.completed_at, "completed_at")
 
 
 @dataclass(frozen=True)
@@ -261,6 +316,10 @@ class CiStatus:
     def __post_init__(self) -> None:
         _require_non_empty_string(self.context, "context")
         _require_non_empty_string(self.state, "state")
+        _require_optional_string(self.revision, "revision")
+        _require_optional_string(self.description, "description")
+        _require_optional_string(self.target_url, "target_url")
+        _require_optional_datetime(self.updated_at, "updated_at")
 
 
 def _immutable_string_tuple(
@@ -290,6 +349,7 @@ class CombinedCiStatus:
 
     def __post_init__(self) -> None:
         _require_repository_ref(self.repository, "repository")
+        _require_optional_datetime(self.updated_at, "updated_at")
 
         if not isinstance(self.revision, str):
             raise TypeError("revision must be a string")
@@ -337,8 +397,19 @@ class WebhookEvent:
 
     def __post_init__(self) -> None:
         _require_non_empty_string(self.event_type, "event_type")
+
+        if self.entity is not None and not isinstance(
+            self.entity,
+            WebhookEntity,
+        ):
+            raise TypeError(
+                "entity must be a supported WebhookEntity or None"
+            )
+
         _require_optional_repository_ref(self.repository, "repository")
         _require_optional_contributor(self.actor, "actor")
+        _require_optional_string(self.action, "action")
+        _require_optional_datetime(self.occurred_at, "occurred_at")
 
         if self.entity is None or self.repository is None:
             return
@@ -381,6 +452,11 @@ class IssueComment:
         _require_optional_contributor(self.author, "author")
         _require_positive_int(self.issue_number, "issue_number")
         _require_non_empty_string(self.comment_id, "comment_id")
+        if not isinstance(self.body, str):
+            raise TypeError("body must be a string")
+        _require_optional_datetime(self.created_at, "created_at")
+        _require_optional_datetime(self.updated_at, "updated_at")
+        _require_optional_string(self.web_url, "web_url")
         object.__setattr__(self, "metadata", _readonly_metadata(self.metadata))
 
 
@@ -406,6 +482,9 @@ class TimelineEvent:
         _require_optional_contributor(self.actor, "actor")
         _require_positive_int(self.issue_number, "issue_number")
         _require_non_empty_string(self.event_type, "event_type")
+        _require_optional_string(self.event_id, "event_id")
+        _require_optional_string(self.subject, "subject")
+        _require_optional_datetime(self.occurred_at, "occurred_at")
         object.__setattr__(self, "metadata", _readonly_metadata(self.metadata))
 
 
@@ -427,6 +506,9 @@ class Label:
     def __post_init__(self) -> None:
         _require_repository_ref(self.repository, "repository")
         _require_non_empty_string(self.name, "name")
+        _require_optional_string(self.label_id, "label_id")
+        _require_optional_string(self.description, "description")
+        _require_optional_string(self.color, "color")
         object.__setattr__(self, "metadata", _readonly_metadata(self.metadata))
 
 
@@ -454,6 +536,10 @@ class PullRequestFile:
         _require_repository_ref(self.repository, "repository")
         _require_positive_int(self.pull_request_number, "pull_request_number")
         _require_non_empty_string(self.path, "path")
+        _require_optional_string(self.status, "status")
+        _require_optional_string(self.previous_path, "previous_path")
+        _require_optional_string(self.patch, "patch")
+        _require_optional_string(self.web_url, "web_url")
 
         if self.additions is not None:
             _require_non_negative_int(self.additions, "additions")
@@ -488,6 +574,11 @@ class CiCheckSuite:
         _require_repository_ref(self.repository, "repository")
         _require_non_empty_string(self.suite_id, "suite_id")
         _require_non_empty_string(self.revision, "revision")
+        _require_optional_string(self.status, "status")
+        _require_optional_string(self.conclusion, "conclusion")
+        _require_optional_string(self.details_url, "details_url")
+        _require_optional_datetime(self.created_at, "created_at")
+        _require_optional_datetime(self.completed_at, "completed_at")
 
         if self.checks_count is not None:
             _require_non_negative_int(self.checks_count, "checks_count")
@@ -513,6 +604,7 @@ class RepositoryPermission:
         _require_repository_ref(self.repository, "repository")
         _require_contributor(self.contributor, "contributor")
         _require_non_empty_string(self.permission, "permission")
+        _require_optional_string(self.role, "role")
         object.__setattr__(self, "metadata", _readonly_metadata(self.metadata))
 
 

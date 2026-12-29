@@ -18,6 +18,7 @@ from app.vcs.models import (
     RepositoryPermission,
     Review,
     TimelineEvent,
+    WebhookEntity,
     WebhookEvent,
 )
 from app.vcs.types import RepositoryRef
@@ -79,6 +80,60 @@ def build_models(
             metadata=metadata,
         ),
     ]
+
+
+# Contributor validation
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["id", "name", "username", "email", "web_url"],
+)
+@pytest.mark.parametrize("value", [123, True, object()])
+def test_contributor_rejects_non_string_optional_fields(
+    field: str,
+    value: object,
+) -> None:
+    values: dict[str, object] = {
+        "id": None,
+        "name": None,
+        "username": None,
+        "email": None,
+        "web_url": None,
+    }
+    values[field] = value
+
+    with pytest.raises(
+        TypeError,
+        match=f"{field} must be a string or None",
+    ):
+        Contributor(**values)  # type: ignore[arg-type]
+
+
+def test_contributor_accepts_optional_string_fields() -> None:
+    contributor = Contributor(
+        id="user-1",
+        name="Example User",
+        username="example",
+        email="example@example.com",
+        web_url="https://example.com/users/example",
+    )
+
+    assert contributor.id == "user-1"
+    assert contributor.name == "Example User"
+    assert contributor.username == "example"
+    assert contributor.email == "example@example.com"
+    assert contributor.web_url == "https://example.com/users/example"
+
+
+def test_contributor_accepts_none_for_optional_fields() -> None:
+    contributor = Contributor()
+
+    assert contributor.id is None
+    assert contributor.name is None
+    assert contributor.username is None
+    assert contributor.email is None
+    assert contributor.web_url is None
 
 
 def test_normalized_models_preserve_metadata_snapshot(
@@ -662,6 +717,51 @@ def test_webhook_event_rejects_non_string_event_type(
 ) -> None:
     with pytest.raises(TypeError, match="event_type must be a string"):
         WebhookEvent(event_type=event_type)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "entity",
+    [
+        None,
+        Repository(
+            ref=RepositoryRef(
+                forge="github.com",
+                owner="owner",
+                name="repo",
+            )
+        ),
+        Issue(
+            repository=RepositoryRef(
+                forge="github.com",
+                owner="owner",
+                name="repo",
+            ),
+            number=1,
+            title="Test issue",
+            state="open",
+        ),
+    ],
+)
+def test_webhook_event_accepts_supported_entity_types(
+    entity: WebhookEntity | None,
+) -> None:
+    event = WebhookEvent(
+        event_type="issues",
+        entity=entity,
+    )
+
+    assert event.entity is entity
+
+
+def test_webhook_event_rejects_unsupported_entity() -> None:
+    with pytest.raises(
+        TypeError,
+        match="entity must be a supported WebhookEntity or None",
+    ):
+        WebhookEvent(
+            event_type="issues",
+            entity=object(),  # type: ignore[arg-type]
+        )
 
 
 # IssueComment validation

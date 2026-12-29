@@ -4,7 +4,10 @@ from typing import get_type_hints
 import pytest
 
 from app.github.client import MAX_PAGES, GitHubClient
-from app.vcs.capabilities import VcsCapability
+from app.vcs.capabilities import (
+    VCS_OPERATION_CAPABILITIES,
+    VcsCapability,
+)
 from app.vcs.errors import UnsupportedOperationError, require_capability
 from app.vcs.models import (
     CiCheck,
@@ -251,4 +254,70 @@ def test_require_capability_rejects_legacy_broad_identifier() -> None:
             {"issues"},
             VcsCapability.ISSUES_READ,
             forge="github.com",
+        )
+
+
+def test_every_vcs_operation_has_an_explicit_capability_mapping() -> None:
+    expected = {
+        # IssuesCapability
+        "issues.count_assigned_open_issues": VcsCapability.ISSUES_READ,
+        "issues.post_comment": VcsCapability.ISSUES_WRITE,
+        "issues.list_issue_comments": VcsCapability.ISSUES_READ,
+        "issues.list_issue_timeline": VcsCapability.ISSUES_READ,
+        "issues.update_comment": VcsCapability.ISSUES_WRITE,
+        "issues.list_labels": VcsCapability.ISSUES_READ,
+        "issues.add_label": VcsCapability.ISSUES_WRITE,
+        "issues.remove_label": VcsCapability.ISSUES_WRITE,
+        "issues.add_assignees": VcsCapability.ISSUES_WRITE,
+        "issues.remove_assignees": VcsCapability.ISSUES_WRITE,
+        "issues.get_issue": VcsCapability.ISSUES_READ,
+        "issues.close_issue": VcsCapability.ISSUES_WRITE,
+        "issues.list_issues": VcsCapability.ISSUES_READ,
+
+        # PullRequestsCapability
+        "pull_requests.get_pull_request": VcsCapability.PULL_REQUESTS_READ,
+        "pull_requests.list_open_pull_requests": (
+            VcsCapability.PULL_REQUESTS_READ
+        ),
+        "pull_requests.list_pr_files": VcsCapability.PULL_REQUESTS_READ,
+        "pull_requests.list_pr_commits": VcsCapability.PULL_REQUESTS_READ,
+        "pull_requests.list_pull_requests_for_commit": (
+            VcsCapability.PULL_REQUESTS_READ
+        ),
+
+        # ReviewsCapability
+        "reviews.request_reviewers": VcsCapability.REVIEWS_WRITE,
+        "reviews.list_pr_reviews": VcsCapability.REVIEWS_READ,
+        "reviews.create_pr_review_comment": VcsCapability.REVIEWS_WRITE,
+
+        # CommitsContributorsCapability
+        "commits.list_commits": VcsCapability.COMMITS_READ,
+        "contributors.get_user": VcsCapability.CONTRIBUTORS_READ,
+        "repository_permissions.get_collaborator_permission": (
+            VcsCapability.REPOSITORY_PERMISSIONS_READ
+        ),
+        "repository_permissions.get_collaborator_role": (
+            VcsCapability.REPOSITORY_PERMISSIONS_READ
+        ),
+        "teams.list_team_members": VcsCapability.TEAMS_READ,
+
+        # ChecksCapability
+        "checks.list_check_runs": VcsCapability.CHECKS_READ,
+        "checks.list_check_suites": VcsCapability.CHECKS_READ,
+        "checks.get_combined_status": VcsCapability.CHECKS_READ,
+
+        # RepositoryFilesCapability
+        "repository_files.get_file_content": (
+            VcsCapability.REPOSITORY_FILES_READ
+        ),
+    }
+
+    assert dict(VCS_OPERATION_CAPABILITIES) == expected
+    assert len(VCS_OPERATION_CAPABILITIES) == 30
+
+
+def test_vcs_operation_capability_mapping_is_immutable() -> None:
+    with pytest.raises(TypeError):
+        VCS_OPERATION_CAPABILITIES["issues.get_issue"] = (
+            VcsCapability.ISSUES_WRITE
         )
