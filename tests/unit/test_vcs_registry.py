@@ -70,7 +70,7 @@ def test_contributor_identity_rejects_invalid_forge(forge: str) -> None:
 
 
 def test_contributor_identity_rejects_non_string_account_id() -> None:
-    with pytest.raises(ValueError, match="account_id must be non-empty and trimmed"):
+    with pytest.raises(TypeError, match="account_id must be a string"):
         ContributorIdentity(
             forge="github.com",
             account_id=123,  # type: ignore[arg-type]
@@ -142,6 +142,70 @@ async def test_registry_rejects_client_from_different_forge() -> None:
     # The rejected client remains owned by the registry and is closed.
     await registry.dispose()
     assert client.close_calls == 1
+
+
+async def test_registry_recovers_after_rejected_forge_client() -> None:
+    registry = VCSClientRegistry()
+
+    class GitHubTrackedClient(TrackedClient):
+        forge = "github.com"
+
+    class GitLabTrackedClient(TrackedClient):
+        forge = "gitlab.com"
+
+    rejected_client = GitHubTrackedClient()
+    accepted_client = GitLabTrackedClient()
+    clients: list[TrackedClient] = [rejected_client, accepted_client]
+
+    def factory(auth: AuthContext) -> TrackedClient:
+        assert isinstance(auth, AuthContext)
+        return clients.pop(0)
+
+    registry.register("gitlab.com", factory)
+
+    with pytest.raises(
+        ValueError,
+        match="VCS client forge mismatch",
+    ):
+        registry.create_client("gitlab.com", AuthContext())
+
+    assert registry.create_client("gitlab.com", AuthContext()) is accepted_client
+
+    await registry.dispose()
+
+    assert rejected_client.close_calls == 1
+    assert accepted_client.close_calls == 1
+
+
+async def test_registry_rejects_reusing_rejected_client_instance() -> None:
+    registry = VCSClientRegistry()
+
+    class GitHubTrackedClient(TrackedClient):
+        forge = "github.com"
+
+    rejected_client = GitHubTrackedClient()
+
+    def factory(auth: AuthContext) -> GitHubTrackedClient:
+        assert isinstance(auth, AuthContext)
+        return rejected_client
+
+    registry.register("gitlab.com", factory)
+
+    with pytest.raises(
+        ValueError,
+        match="VCS client forge mismatch",
+    ):
+        registry.create_client("gitlab.com", AuthContext())
+
+    with pytest.raises(
+        ValueError,
+        match="A VCS client instance cannot be registered more than once",
+    ):
+        registry.create_client("gitlab.com", AuthContext())
+
+    await registry.dispose()
+
+    assert rejected_client.close_calls == 1
 
 
 def test_registry_rejects_duplicate_and_unknown_forges() -> None:

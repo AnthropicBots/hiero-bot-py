@@ -29,7 +29,13 @@ def _require_optional_non_empty_string(
 
 @dataclass(frozen=True)
 class AuthContext:
-    """Opaque immutable credentials and caller context supplied to a VCS client factory."""
+    """Opaque immutable credentials and caller context for a VCS client.
+
+    Credential values must be immutable scalars. Provider-specific structured
+    configuration must be serialized by the authentication layer before it
+    is placed in this context. The context stores a read-only snapshot and
+    does not interpret or transform credential values.
+    """
 
     credentials: Mapping[str, CredentialValue] = field(
         default_factory=dict,
@@ -100,11 +106,10 @@ class ContributorIdentity:
     def __post_init__(self) -> None:
         normalized_forge = normalize_forge(self.forge)
 
-        if (
-            not isinstance(self.account_id, str)
-            or not self.account_id
-            or self.account_id != self.account_id.strip()
-        ):
+        if not isinstance(self.account_id, str):
+            raise TypeError("account_id must be a string")
+
+        if not self.account_id or self.account_id != self.account_id.strip():
             raise ValueError("account_id must be non-empty and trimmed")
 
         _require_optional_non_empty_string(self.username, "username")

@@ -96,14 +96,17 @@ class VCSClientRegistry:
 
             client_id = id(client)
 
-            if client_id in self._clients:
+            if (
+                client_id in self._clients
+                or client_id in self._rejected_clients
+            ):
                 raise ValueError(
                     "A VCS client instance cannot be registered more than once"
                 )
 
             # Retain ownership before forge validation so rejected clients
             # can still be closed during disposal.
-            self._clients[client_id] = client
+            self._rejected_clients[client_id] = client
 
             client_forge = client.forge
             if not isinstance(client_forge, str):
@@ -115,6 +118,11 @@ class VCSClientRegistry:
                     f"VCS client forge mismatch: requested {normalized_forge!r}, "
                     f"received {normalized_client_forge!r}"
                 )
+
+            # The client is valid. Move it from rejected ownership
+            # into the active client registry.
+            self._rejected_clients.pop(client_id)
+            self._clients[client_id] = client
 
             return client
 

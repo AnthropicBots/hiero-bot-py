@@ -204,6 +204,13 @@ class Issue:
 
 @dataclass(frozen=True)
 class PullRequest:
+    """Normalized pull request data.
+
+    ``state`` preserves the provider's normalized lifecycle state, while
+    ``merged`` represents the separate merge outcome. They are intentionally
+    independent because forge APIs may expose different state vocabularies.
+    """
+
     repository: RepositoryRef
     number: int
     title: str
@@ -287,6 +294,13 @@ class Commit:
 
 @dataclass(frozen=True)
 class CiCheck:
+    """Normalized CI check data.
+
+    ``status`` describes execution state and ``conclusion`` describes the
+    resulting outcome. Their values are kept provider-neutral rather than
+    constrained to one forge's status vocabulary.
+    """
+
     name: str
     status: str
     revision: str | None = None
@@ -569,7 +583,11 @@ class PullRequestFile:
 
 @dataclass(frozen=True)
 class CiCheckSuite:
-    """Normalized CI check suite associated with a commit."""
+    """Normalized CI check-suite data.
+
+    Status and conclusion values retain provider-neutral semantics.
+    Provider-specific state transitions are handled by adapters.
+    """
 
     repository: RepositoryRef
     suite_id: str
