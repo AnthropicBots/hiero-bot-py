@@ -93,6 +93,19 @@ def require_capability(
             "capabilities must be a collection of capability identifiers, not a string"
         )
 
+    if not isinstance(capabilities, Collection):
+        raise TypeError("capabilities must be a collection of capability identifiers")
+
+    for advertised_capability in capabilities:
+        if not isinstance(advertised_capability, str):
+            raise TypeError("capability identifiers must be strings")
+
+        if (
+            not advertised_capability
+            or advertised_capability != advertised_capability.strip()
+        ):
+            raise ValueError("capability identifiers must be non-empty and trimmed")
+
     if not isinstance(capability, str):
         raise TypeError("capability must be a string")
 

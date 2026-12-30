@@ -134,6 +134,66 @@ def test_require_capability_rejects_non_string_identifier() -> None:
         )
 
 
+@pytest.mark.parametrize("capabilities", [None, 123])
+def test_require_capability_rejects_non_collection(
+    capabilities: object,
+) -> None:
+    with pytest.raises(
+        TypeError,
+        match="capabilities must be a collection",
+    ):
+        require_capability(
+            capabilities,  # type: ignore[arg-type]
+            VcsCapability.ISSUES_READ,
+            forge="github",
+        )
+
+
+@pytest.mark.parametrize("capabilities", [[123], [None]])
+def test_require_capability_rejects_non_string_collection_entries(
+    capabilities: list[object],
+) -> None:
+    with pytest.raises(
+        TypeError,
+        match="capability identifiers must be strings",
+    ):
+        require_capability(
+            capabilities,  # type: ignore[arg-type]
+            VcsCapability.ISSUES_READ,
+            forge="github",
+        )
+
+
+@pytest.mark.parametrize("capabilities", [{"issues.read "}, {""}])
+def test_require_capability_rejects_invalid_collection_entries(
+    capabilities: set[str],
+) -> None:
+    with pytest.raises(
+        ValueError,
+        match="capability identifiers must be non-empty and trimmed",
+    ):
+        require_capability(
+            capabilities,
+            VcsCapability.ISSUES_READ,
+            forge="github",
+        )
+
+
+@pytest.mark.parametrize("capabilities", [None, 123, [123]])
+def test_require_operation_capability_rejects_malformed_capabilities(
+    capabilities: object,
+) -> None:
+    with pytest.raises(
+        (TypeError, ValueError),
+        match="capabilit",
+    ):
+        require_operation_capability(
+            capabilities,  # type: ignore[arg-type]
+            "contributors.get_user",
+            forge="github",
+        )
+
+
 def test_require_operation_capability_accepts_supported_operation() -> None:
     repository = RepositoryRef(
         forge="github",
