@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Collection
 
-from app.vcs.capabilities import VCS_OPERATION_CAPABILITIES
+from app.vcs.capabilities import (
+    VCS_OPERATION_CAPABILITIES,
+    VCS_OPERATION_SCOPES,
+)
 from app.vcs.types import RepositoryRef, TeamRef, normalize_forge
 
 
@@ -124,6 +127,7 @@ def require_operation_capability(
 
     try:
         required_capability = VCS_OPERATION_CAPABILITIES[operation]
+        required_scope = VCS_OPERATION_SCOPES[operation]
     except KeyError:
         raise ValueError(
             f"No capability mapping exists for VCS operation {operation!r}"
@@ -131,10 +135,27 @@ def require_operation_capability(
 
     normalized_forge = normalize_forge(forge)
 
-    if repository is not None:
+    if required_scope == "repository":
+        if repository is None or team is not None:
+            raise ValueError(f"Operation {operation!r} requires a repository reference")
         require_forge_match(normalized_forge, repository)
-    elif team is not None:
+
+    elif required_scope == "team":
+        if team is None or repository is not None:
+            raise ValueError(f"Operation {operation!r} requires a team reference")
         require_forge_match(normalized_forge, team)
+
+    elif required_scope == "global":
+        if repository is not None or team is not None:
+            raise ValueError(
+                f"Global operation {operation!r} must not receive "
+                "a repository or team reference"
+            )
+
+    else:
+        raise ValueError(
+            f"Invalid scope {required_scope!r} for operation {operation!r}"
+        )
 
     require_capability(
         capabilities,

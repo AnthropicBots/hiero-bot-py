@@ -7,6 +7,7 @@ from app.github.client import MAX_PAGES as GITHUB_MAX_PAGES
 from app.github.client import GitHubClient
 from app.vcs.capabilities import (
     VCS_OPERATION_CAPABILITIES,
+    VCS_OPERATION_SCOPES,
     VcsCapability,
 )
 from app.vcs.constants import MAX_PAGES
@@ -309,6 +310,24 @@ def test_every_vcs_operation_has_an_explicit_capability_mapping() -> None:
 
     assert dict(VCS_OPERATION_CAPABILITIES) == expected
     assert len(VCS_OPERATION_CAPABILITIES) == 30
+
+
+def test_every_vcs_operation_has_an_explicit_scope_mapping() -> None:
+    assert set(VCS_OPERATION_SCOPES) == set(VCS_OPERATION_CAPABILITIES)
+    assert len(VCS_OPERATION_SCOPES) == 30
+
+    assert VCS_OPERATION_SCOPES["teams.list_team_members"] == "team"
+    assert VCS_OPERATION_SCOPES["contributors.get_user"] == "global"
+
+    assert all(
+        scope == "repository"
+        for operation, scope in VCS_OPERATION_SCOPES.items()
+        if operation
+        not in {
+            "teams.list_team_members",
+            "contributors.get_user",
+        }
+    )
 
 
 def test_vcs_operation_capability_mapping_is_immutable() -> None:

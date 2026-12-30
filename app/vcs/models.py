@@ -43,19 +43,14 @@ def _freeze_metadata_value(
 
         active_ids.add(object_id)
         try:
-            return tuple(
-                _freeze_metadata_value(item, active_ids)
-                for item in value
-            )
+            return tuple(_freeze_metadata_value(item, active_ids) for item in value)
         finally:
             active_ids.remove(object_id)
 
     if isinstance(value, (str, int, float, bool, bytes, type(None))):
         return value
 
-    raise TypeError(
-        f"unsupported metadata value type: {type(value).__name__}"
-    )
+    raise TypeError(f"unsupported metadata value type: {type(value).__name__}")
 
 
 def _readonly_metadata(metadata: Mapping[str, object]) -> Mapping[str, object]:
@@ -86,9 +81,15 @@ def _require_optional_string(value: object, field_name: str) -> None:
 
 
 def _require_optional_datetime(value: object, field_name: str) -> None:
-    """Require a datetime or None."""
-    if value is not None and not isinstance(value, datetime):
+    """Require a timezone-aware datetime or None."""
+    if value is None:
+        return
+
+    if not isinstance(value, datetime):
         raise TypeError(f"{field_name} must be a datetime or None")
+
+    if value.utcoffset() is None:
+        raise ValueError(f"{field_name} must be timezone-aware")
 
 
 def _require_optional_bool(value: object, field_name: str) -> None:
@@ -373,6 +374,17 @@ class CombinedCiStatus:
         if any(not isinstance(status, CiStatus) for status in self.statuses):
             raise TypeError("statuses must contain only CiStatus instances")
 
+        for status in self.statuses:
+            if status.repository is not None and status.repository != self.repository:
+                raise ValueError(
+                    "CI status repository must match the combined status repository"
+                )
+
+            if status.revision is not None and status.revision != self.revision:
+                raise ValueError(
+                    "CI status revision must match the combined status revision"
+                )
+
         object.__setattr__(self, "statuses", tuple(self.statuses))
 
         if self.total_count is not None:
@@ -406,9 +418,7 @@ class WebhookEvent:
             self.entity,
             WebhookEntity,
         ):
-            raise TypeError(
-                "entity must be a supported WebhookEntity or None"
-            )
+            raise TypeError("entity must be a supported WebhookEntity or None")
 
         _require_optional_repository_ref(self.repository, "repository")
         _require_optional_contributor(self.actor, "actor")
@@ -425,9 +435,7 @@ class WebhookEvent:
         )
 
         if entity_repository is None:
-            raise ValueError(
-                "webhook entity must include a repository reference"
-            )
+            raise ValueError("webhook entity must include a repository reference")
 
         if self.repository is None:
             object.__setattr__(self, "repository", entity_repository)

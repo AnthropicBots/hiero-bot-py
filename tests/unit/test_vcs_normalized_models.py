@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from datetime import UTC, datetime
 
 import pytest
 
@@ -1388,3 +1389,37 @@ def test_webhook_event_rejects_mismatched_repository_entity() -> None:
             repository=repository_a,
             entity=entity,
         )
+
+
+def test_normalized_models_reject_naive_datetimes(
+    repository: RepositoryRef,
+) -> None:
+    value = datetime(2026, 12, 30)
+
+    with pytest.raises(
+        ValueError,
+        match="created_at must be timezone-aware",
+    ):
+        Issue(
+            repository=repository,
+            number=1,
+            title="Issue",
+            state="open",
+            created_at=value,
+        )
+
+
+def test_normalized_models_accept_timezone_aware_datetimes(
+    repository: RepositoryRef,
+) -> None:
+    value = datetime(2026, 12, 30, tzinfo=UTC)
+
+    issue = Issue(
+        repository=repository,
+        number=1,
+        title="Issue",
+        state="open",
+        created_at=value,
+    )
+
+    assert issue.created_at == value

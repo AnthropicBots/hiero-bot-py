@@ -135,10 +135,17 @@ def test_require_capability_rejects_non_string_identifier() -> None:
 
 
 def test_require_operation_capability_accepts_supported_operation() -> None:
+    repository = RepositoryRef(
+        forge="github",
+        owner="hiero",
+        name="bot",
+    )
+
     require_operation_capability(
         {VcsCapability.PULL_REQUESTS_READ},
         "pull_requests.get_pull_request",
         forge="github",
+        repository=repository,
     )
 
 
@@ -202,3 +209,77 @@ def test_require_operation_capability_supports_team_scope() -> None:
         forge="github.com",
         team=team,
     )
+
+
+def test_require_operation_capability_rejects_missing_repository_scope() -> None:
+    with pytest.raises(ValueError, match="requires a repository reference"):
+        require_operation_capability(
+            {VcsCapability.ISSUES_READ},
+            "issues.get_issue",
+            forge="github",
+        )
+
+
+def test_require_operation_capability_rejects_missing_team_scope() -> None:
+    with pytest.raises(ValueError, match="requires a team reference"):
+        require_operation_capability(
+            {VcsCapability.TEAMS_READ},
+            "teams.list_team_members",
+            forge="github",
+        )
+
+
+def test_require_operation_capability_rejects_repository_for_team_operation() -> None:
+    repository = RepositoryRef(
+        forge="github",
+        owner="hiero",
+        name="bot",
+    )
+
+    with pytest.raises(ValueError, match="requires a team reference"):
+        require_operation_capability(
+            {VcsCapability.TEAMS_READ},
+            "teams.list_team_members",
+            forge="github",
+            repository=repository,
+        )
+
+
+def test_require_operation_capability_rejects_team_for_repository_operation() -> None:
+    team = TeamRef(
+        forge="github",
+        organization="hiero",
+        team="maintainers",
+    )
+
+    with pytest.raises(ValueError, match="requires a repository reference"):
+        require_operation_capability(
+            {VcsCapability.ISSUES_READ},
+            "issues.get_issue",
+            forge="github",
+            team=team,
+        )
+
+
+def test_require_operation_capability_accepts_global_operation() -> None:
+    require_operation_capability(
+        {VcsCapability.CONTRIBUTORS_READ},
+        "contributors.get_user",
+        forge="github",
+    )
+
+
+def test_require_operation_capability_rejects_scope_for_global_operation() -> None:
+    repository = RepositoryRef(
+        forge="github",
+        owner="hiero",
+        name="bot",
+    )
+
+    with pytest.raises(ValueError, match="Global operation"):
+        require_operation_capability(
+            {VcsCapability.CONTRIBUTORS_READ},
+            "contributors.get_user",
+            forge="github",
+            repository=repository,
+        )

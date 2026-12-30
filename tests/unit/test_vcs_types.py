@@ -221,7 +221,6 @@ def test_team_ref_rejects_non_string_values(
         TeamRef(**parts)
 
 
-
 @pytest.mark.parametrize(
     "segment",
     [

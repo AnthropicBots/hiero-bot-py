@@ -43,9 +43,7 @@ def _validate_path_segment(value: str, field_name: str) -> None:
         raise ValueError(f"{field_name} must not be a traversal segment")
 
     if any(
-        char.isspace()
-        or category(char).startswith("C")
-        or char in "\\?#%:"
+        char.isspace() or category(char).startswith("C") or char in "\\?#%:"
         for char in value
     ):
         raise ValueError(f"{field_name} contains unsafe path characters")
