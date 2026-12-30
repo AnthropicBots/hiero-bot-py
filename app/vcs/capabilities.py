@@ -86,16 +86,44 @@ VCS_OPERATION_CAPABILITIES: Final[Mapping[str, str]] = MappingProxyType(
 #
 # Repository operations require a RepositoryRef.
 # Team operations require a TeamRef.
-# Global operations must not receive either reference.
+# Global operations require no repository or team reference.
 VCS_OPERATION_SCOPES: Final[Mapping[str, str]] = MappingProxyType(
     {
-        **{
-            operation: "repository"
-            for operation in VCS_OPERATION_CAPABILITIES
-            if operation != "contributors.get_user"
-            and operation != "teams.list_team_members"
-        },
-        "teams.list_team_members": "team",
+        # IssuesCapability
+        "issues.count_assigned_open_issues": "repository",
+        "issues.post_comment": "repository",
+        "issues.list_issue_comments": "repository",
+        "issues.list_issue_timeline": "repository",
+        "issues.update_comment": "repository",
+        "issues.list_labels": "repository",
+        "issues.add_label": "repository",
+        "issues.remove_label": "repository",
+        "issues.add_assignees": "repository",
+        "issues.remove_assignees": "repository",
+        "issues.get_issue": "repository",
+        "issues.close_issue": "repository",
+        "issues.list_issues": "repository",
+        # PullRequestsCapability
+        "pull_requests.get_pull_request": "repository",
+        "pull_requests.list_open_pull_requests": "repository",
+        "pull_requests.list_pr_files": "repository",
+        "pull_requests.list_pr_commits": "repository",
+        "pull_requests.list_pull_requests_for_commit": "repository",
+        # ReviewsCapability
+        "reviews.request_reviewers": "repository",
+        "reviews.list_pr_reviews": "repository",
+        "reviews.create_pr_review_comment": "repository",
+        # CommitsContributorsCapability
+        "commits.list_commits": "repository",
         "contributors.get_user": "global",
+        "repository_permissions.get_collaborator_permission": "repository",
+        "repository_permissions.get_collaborator_role": "repository",
+        "teams.list_team_members": "team",
+        # ChecksCapability
+        "checks.list_check_runs": "repository",
+        "checks.list_check_suites": "repository",
+        "checks.get_combined_status": "repository",
+        # RepositoryFilesCapability
+        "repository_files.get_file_content": "repository",
     }
 )

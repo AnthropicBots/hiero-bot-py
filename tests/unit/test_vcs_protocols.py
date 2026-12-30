@@ -5,6 +5,7 @@ import pytest
 
 from app.github.client import MAX_PAGES as GITHUB_MAX_PAGES
 from app.github.client import GitHubClient
+from app.vcs.auth import AuthContext, AuthProvider
 from app.vcs.capabilities import (
     VCS_OPERATION_CAPABILITIES,
     VCS_OPERATION_SCOPES,
@@ -42,7 +43,7 @@ from app.vcs.provider_protocols import (
     PaginationCapability,
     RawApiCapability,
 )
-from app.vcs.types import RepositoryRef
+from app.vcs.types import RepositoryRef, TeamRef
 
 
 class MinimalVCSClient:
@@ -64,6 +65,25 @@ def test_vcs_client_requires_only_lifecycle() -> None:
     assert isinstance(client, VCSClient)
     assert not isinstance(client, CapabilityProvider)
     assert not isinstance(client, IssuesCapability)
+
+
+def test_auth_provider_supports_repository_team_and_global_scopes() -> None:
+    method = AuthProvider.get_auth_context
+    signature = inspect.signature(method)
+    hints = get_type_hints(method)
+
+    assert "scope" in signature.parameters
+    assert signature.parameters["scope"].default is inspect.Parameter.empty
+    assert hints["scope"] == RepositoryRef | TeamRef | None
+    assert hints["return"] is AuthContext
+
+
+def test_auth_provider_scope_is_a_single_argument() -> None:
+    signature = inspect.signature(AuthProvider.get_auth_context)
+
+    parameters = set(signature.parameters)
+
+    assert parameters == {"self", "scope"}
 
 
 def test_capability_provider_is_independent_of_vcs_client() -> None:
@@ -313,21 +333,48 @@ def test_every_vcs_operation_has_an_explicit_capability_mapping() -> None:
 
 
 def test_every_vcs_operation_has_an_explicit_scope_mapping() -> None:
+    expected = {
+        # IssuesCapability
+        "issues.count_assigned_open_issues": "repository",
+        "issues.post_comment": "repository",
+        "issues.list_issue_comments": "repository",
+        "issues.list_issue_timeline": "repository",
+        "issues.update_comment": "repository",
+        "issues.list_labels": "repository",
+        "issues.add_label": "repository",
+        "issues.remove_label": "repository",
+        "issues.add_assignees": "repository",
+        "issues.remove_assignees": "repository",
+        "issues.get_issue": "repository",
+        "issues.close_issue": "repository",
+        "issues.list_issues": "repository",
+        # PullRequestsCapability
+        "pull_requests.get_pull_request": "repository",
+        "pull_requests.list_open_pull_requests": "repository",
+        "pull_requests.list_pr_files": "repository",
+        "pull_requests.list_pr_commits": "repository",
+        "pull_requests.list_pull_requests_for_commit": "repository",
+        # ReviewsCapability
+        "reviews.request_reviewers": "repository",
+        "reviews.list_pr_reviews": "repository",
+        "reviews.create_pr_review_comment": "repository",
+        # CommitsContributorsCapability
+        "commits.list_commits": "repository",
+        "contributors.get_user": "global",
+        "repository_permissions.get_collaborator_permission": "repository",
+        "repository_permissions.get_collaborator_role": "repository",
+        "teams.list_team_members": "team",
+        # ChecksCapability
+        "checks.list_check_runs": "repository",
+        "checks.list_check_suites": "repository",
+        "checks.get_combined_status": "repository",
+        # RepositoryFilesCapability
+        "repository_files.get_file_content": "repository",
+    }
+
+    assert dict(VCS_OPERATION_SCOPES) == expected
     assert set(VCS_OPERATION_SCOPES) == set(VCS_OPERATION_CAPABILITIES)
     assert len(VCS_OPERATION_SCOPES) == 30
-
-    assert VCS_OPERATION_SCOPES["teams.list_team_members"] == "team"
-    assert VCS_OPERATION_SCOPES["contributors.get_user"] == "global"
-
-    assert all(
-        scope == "repository"
-        for operation, scope in VCS_OPERATION_SCOPES.items()
-        if operation
-        not in {
-            "teams.list_team_members",
-            "contributors.get_user",
-        }
-    )
 
 
 def test_vcs_operation_capability_mapping_is_immutable() -> None:

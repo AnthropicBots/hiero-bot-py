@@ -7,7 +7,7 @@ from types import MappingProxyType
 from typing import Protocol
 
 from app.vcs.models import Contributor
-from app.vcs.types import RepositoryRef, normalize_forge
+from app.vcs.types import RepositoryRef, TeamRef, normalize_forge
 
 CredentialValue = str | int | float | bool | bytes | None
 
@@ -73,7 +73,20 @@ class AuthContext:
 
 
 class AuthProvider(Protocol):
-    async def get_auth_context(self, repository: RepositoryRef) -> AuthContext: ...
+    """Resolve authentication for repository, team, or global operations.
+
+    Pass a RepositoryRef for repository-scoped authentication.
+    Pass a TeamRef for team-scoped authentication.
+    Pass None for global authentication.
+
+    A single scope argument prevents repository and team references
+    from being supplied simultaneously.
+    """
+
+    async def get_auth_context(
+        self,
+        scope: RepositoryRef | TeamRef | None,
+    ) -> AuthContext: ...
 
 
 @dataclass(frozen=True)
