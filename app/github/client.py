@@ -14,6 +14,7 @@ import jwt
 
 from app.utils.logger import get_logger
 from app.utils.settings import settings
+from app.vcs.constants import MAX_PAGES
 
 log = get_logger("github.client")
 
@@ -22,7 +23,6 @@ GITHUB_API = "https://api.github.com"
 # Safety valve for paginated endpoints: 100 items/page × 50 pages = 5000 items.
 # Large enough for any realistic repository, small enough that a runaway loop
 # can't burn an installation's whole rate-limit budget.
-MAX_PAGES = 50
 MAX_RETRY_WAIT_SECONDS = 3600.0
 STANDARD_REPOSITORY_ROLES = frozenset({"admin", "maintain", "write", "triage", "read", "none"})
 
@@ -86,6 +86,8 @@ def _normalize_private_key(raw: str) -> str:
 
 class GitHubClient:
     """Async GitHub App client. Generates installation tokens on demand."""
+
+    forge = "github.com"
 
     def __init__(self) -> None:
         self._installation_tokens: dict[int, tuple[str, float]] = {}
