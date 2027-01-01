@@ -14,6 +14,8 @@ import jwt
 
 from app.utils.logger import get_logger
 from app.utils.settings import settings
+from app.vcs.auth import AuthContext
+from app.vcs.constants import MAX_PAGES
 
 log = get_logger("github.client")
 
@@ -22,7 +24,6 @@ GITHUB_API = "https://api.github.com"
 # Safety valve for paginated endpoints: 100 items/page × 50 pages = 5000 items.
 # Large enough for any realistic repository, small enough that a runaway loop
 # can't burn an installation's whole rate-limit budget.
-MAX_PAGES = 50
 MAX_RETRY_WAIT_SECONDS = 3600.0
 STANDARD_REPOSITORY_ROLES = frozenset(
     {"admin", "maintain", "write", "triage", "read", "none"}
@@ -84,7 +85,11 @@ def _normalize_private_key(raw: str) -> str:
 class GitHubClient:
     """Async GitHub App client. Generates installation tokens on demand."""
 
-    def __init__(self) -> None:
+    def __init__(self, auth: AuthContext | None = None) -> None:
+        if auth is not None and not isinstance(auth, AuthContext):
+            raise TypeError("auth must be an AuthContext or None")
+
+        self._auth = auth
         self._installation_tokens: dict[int, tuple[str, float]] = {}
         # Per-installation asyncio locks to prevent thundering herd / race conditions
         self._refresh_locks: dict[int, asyncio.Lock] = {}
@@ -97,18 +102,33 @@ class GitHubClient:
             timeout=20.0,
         )
 
+    @property
+    def forge(self) -> str:
+        return "github.com"
+
     # Auth
 
     def _make_jwt(self) -> str:
         now = int(time.time())
+        credentials = self._auth.credentials if self._auth is not None else {}
+        app_id = credentials.get("github_app_id", settings.github_app_id)
+        private_key = credentials.get(
+            "github_private_key",
+            settings.github_private_key,
+        )
+
+        if isinstance(app_id, bool) or not isinstance(app_id, (str, int)):
+            raise TypeError("github_app_id must be a string or integer")
+        if not isinstance(private_key, str):
+            raise TypeError("github_private_key must be a string")
 
         payload = {
             "iat": now - 60,
             "exp": now + 600,
-            "iss": settings.github_app_id,
+            "iss": app_id,
         }
 
-        private_key = _normalize_private_key(settings.github_private_key)
+        private_key = _normalize_private_key(private_key)
 
         return jwt.encode(
             payload,

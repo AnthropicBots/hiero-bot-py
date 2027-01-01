@@ -96,10 +96,7 @@ class VCSClientRegistry:
 
             client_id = id(client)
 
-            if (
-                client_id in self._clients
-                or client_id in self._rejected_clients
-            ):
+            if client_id in self._clients or client_id in self._rejected_clients:
                 raise ValueError(
                     "A VCS client instance cannot be registered more than once"
                 )

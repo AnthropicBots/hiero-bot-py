@@ -1,3 +1,10 @@
 from app.vcs.github.client import GitHubClient
+from app.vcs.registry import VCSClientRegistry
 
-__all__ = ["GitHubClient"]
+
+def register_github_client(registry: VCSClientRegistry) -> None:
+    """Register the GitHub adapter with a VCS client registry."""
+    registry.register("github.com", GitHubClient)
+
+
+__all__ = ["GitHubClient", "register_github_client"]
