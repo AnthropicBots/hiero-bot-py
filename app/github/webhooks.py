@@ -695,12 +695,6 @@ class WebhookRouter:
             ):
                 failed_steps.append("conflict labeling")
 
-        elif action == "edited" and not pr.get("draft") and "body" in (payload.get("changes") or {}):
-            if not await self._run_step(
-                "health scoring", self._schedule_health_score(ctx, payload), ctx
-            ):
-                failed_steps.append("health scoring")
-
         elif action == "closed" and pr.get("merged"):
             await wf_prog.handle_merged_pr(ctx, payload)
 
