@@ -5,6 +5,7 @@ import asyncio
 import math
 import time
 import urllib.parse
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, Literal
@@ -325,8 +326,35 @@ class GitHubClient:
         installation_id: int,
         **kwargs: Any,
     ) -> Any:
-        method = method.upper()
         headers = await self._inst_headers(installation_id)
+
+        async def refresh(failed: dict[str, str]) -> dict[str, str]:
+            await self._invalidate_installation_token(
+                installation_id, self._token_from_headers(failed)
+            )
+            return await self._inst_headers(installation_id)
+
+        return await self._send(method, path, headers, refresh, **kwargs)
+
+    async def request_as_app(self, method: str, path: str, **kwargs: Any) -> Any:
+        """Call an endpoint as the GitHub App, with the same retry policy."""
+
+        async def refresh(failed: dict[str, str]) -> dict[str, str]:
+            # A long rate-limit wait can outlive the previous JWT.
+            return self._app_headers()
+
+        return await self._send(method, path, self._app_headers(), refresh, **kwargs)
+
+    async def _send(
+        self,
+        method: str,
+        path: str,
+        headers: dict[str, str],
+        refresh: Callable[[dict[str, str]], Awaitable[dict[str, str]]],
+        **kwargs: Any,
+    ) -> Any:
+        """Send a request, refreshing credentials once and retrying failures."""
+        method = method.upper()
         max_retries = 3
         backoff = 1.0
         total_retry_wait = 0.0
@@ -344,11 +372,7 @@ class GitHubClient:
                     )
 
                 if resp.status_code == 401 and not token_refresh_attempted:
-                    failed_token = self._token_from_headers(headers)
-                    await self._invalidate_installation_token(
-                        installation_id, failed_token
-                    )
-                    headers = await self._inst_headers(installation_id)
+                    headers = await refresh(headers)
                     token_refresh_attempted = True
                     continue
 

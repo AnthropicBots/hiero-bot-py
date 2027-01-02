@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import urllib.parse
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -81,6 +82,27 @@ def _path(value: str, name: str) -> str:
     return urllib.parse.quote(value, safe="/")
 
 
+def _text(value: str, name: str) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string")
+    if not value.strip():
+        raise ValueError(f"{name} must not be blank")
+    return value
+
+
+def _label(value: str) -> str:
+    # "." and "" collapse the label URL into the one that removes every label.
+    if _text(value, "label") in {".", ".."}:
+        raise ValueError("label must not be a dot segment")
+    return value
+
+
+def _names(values: list[str], name: str) -> list[str]:
+    if not isinstance(values, (list, tuple)):
+        raise TypeError(f"{name} must be a list of names")
+    return [_text(value, name) for value in values]
+
+
 def _positive(value: int, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise TypeError(f"{name} must be an integer")
@@ -120,7 +142,8 @@ class GitHubAdapter:
 
     The installation is taken from the ``github_installation_id`` credential
     when present. Otherwise it is looked up from the repository or team and
-    cached. ``get_user`` has no scope to look up, so it needs the credential.
+    cached. ``get_user`` has no scope to look up, so ``contributors.read`` is
+    advertised only when the credential is present.
     """
 
     forge = "github.com"
@@ -135,9 +158,12 @@ class GitHubAdapter:
             raise ValueError("provide auth or client, not both")
         self._client = client if client is not None else GitHubClient(auth)
         self._installation_ids: dict[str, int] = {}
+        self._installation_locks: dict[str, asyncio.Lock] = {}
 
     @property
     def capabilities(self) -> frozenset[str]:
+        if self._client.installation_id is None:
+            return _CAPABILITIES - {VcsCapability.CONTRIBUTORS_READ}
         return _CAPABILITIES
 
     @property
@@ -212,13 +238,12 @@ class GitHubAdapter:
             )
 
         key = path.casefold()
-        if key not in self._installation_ids:
-            response = await self._client._http.get(
-                path, headers=self._client._app_headers()
-            )
-            response.raise_for_status()
-            self._installation_ids[key] = int(response.json()["id"])
-        return self._installation_ids[key]
+        # One lookup per scope, however many callers arrive together.
+        async with self._installation_locks.setdefault(key, asyncio.Lock()):
+            if key not in self._installation_ids:
+                data = await self._client.request_as_app("GET", path)
+                self._installation_ids[key] = int(data["id"])
+            return self._installation_ids[key]
 
     async def _collect(
         self,
@@ -277,6 +302,7 @@ class GitHubAdapter:
     ) -> None:
         self._repo("issues.post_comment", repository)
         _positive(issue_number, "issue_number")
+        _text(body, "body")
         with self._errors():
             await self._client.post_comment(
                 repository.owner,
@@ -329,6 +355,7 @@ class GitHubAdapter:
             raise TypeError("comment_id must be a string")
         if not (comment_id.isascii() and comment_id.isdigit()):
             raise ValueError("comment_id must be a numeric GitHub identifier")
+        _text(body, "body")
         with self._errors():
             await self._client.update_comment(
                 repository.owner,
@@ -356,6 +383,7 @@ class GitHubAdapter:
     ) -> bool:
         base = self._repo("issues.add_label", repository)
         _positive(issue_number, "issue_number")
+        _label(label)
         with self._errors():
             inst = await self._installation(repository)
             args = (repository.owner, repository.name, issue_number, label, inst)
@@ -380,6 +408,7 @@ class GitHubAdapter:
     ) -> None:
         self._repo("issues.remove_label", repository)
         _positive(issue_number, "issue_number")
+        _label(label)
         with self._errors():
             await self._client.remove_label(
                 repository.owner,
@@ -394,6 +423,7 @@ class GitHubAdapter:
     ) -> None:
         self._repo("issues.add_assignees", repository)
         _positive(issue_number, "issue_number")
+        assignees = _names(assignees, "assignees")
         with self._errors():
             await self._client.add_assignees(
                 repository.owner,
@@ -408,6 +438,7 @@ class GitHubAdapter:
     ) -> None:
         self._repo("issues.remove_assignees", repository)
         _positive(issue_number, "issue_number")
+        assignees = _names(assignees, "assignees")
         with self._errors():
             await self._client.remove_assignees(
                 repository.owner,
@@ -512,6 +543,8 @@ class GitHubAdapter:
         params = {"state": "open"}
         if base is not None:
             params["base"] = base
+        if base is not None:
+            _path(base, "base")
         with self._errors():
             items = await self._collect(
                 f"{root}/pulls",
@@ -573,6 +606,7 @@ class GitHubAdapter:
     ) -> None:
         self._repo("reviews.request_reviewers", repository)
         _positive(pull_request_number, "pull_request_number")
+        reviewers = _names(reviewers, "reviewers")
         if not reviewers:
             return
         with self._errors():
@@ -618,6 +652,9 @@ class GitHubAdapter:
         base = self._repo("reviews.create_pr_review_comment", repository)
         _positive(pull_request_number, "pull_request_number")
         _positive(line, "line")
+        _text(body, "body")
+        _path(_text(path, "path"), "path")
+        _path(_text(revision, "revision"), "revision")
         with self._errors():
             await self._client.post(
                 f"{base}/pulls/{pull_request_number}/comments",
@@ -643,6 +680,8 @@ class GitHubAdapter:
         base = self._repo("commits.list_commits", repository)
         _positive(limit, "limit")
         params = {"path": path} if path else None
+        if path is not None:
+            _path(path, "path")
         with self._errors():
             items = await self._collect(
                 f"{base}/commits",
@@ -653,6 +692,7 @@ class GitHubAdapter:
             return [mapping.commit(repository, item) for item in items]
 
     async def get_user(self, login: str) -> Contributor:
+        """Fetch a user. Requires the ``github_installation_id`` credential."""
         self._require("contributors.get_user")
         _segment(login, "login")
         with self._errors():

@@ -342,8 +342,11 @@ retries, rate limits, and existing API behavior.
   does not use the registry yet.
 - Protocol methods take no installation identifier. The adapter uses the
   `github_installation_id` credential if present, and otherwise looks the
-  installation up from the repository or team. `get_user` requires the
-  credential.
+  installation up from the repository or team, with the transport's retry
+  policy and one lookup per scope. `get_user` has no scope, so the adapter
+  advertises `contributors.read` only when the credential is present. It does
+  not borrow another repository's installation.
+- `get_file_content` returns base64 for every forge.
 - Normalized operations raise `VcsError` subclasses. Provider-specific
   installation, pagination and raw API methods raise transport errors.
 - OAuth sign-in and account sync (`app/auth/`) keep calling GitHub directly.

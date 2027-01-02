@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 from datetime import UTC, datetime, timedelta
@@ -272,7 +273,7 @@ async def test_installation_is_looked_up_once_per_repository() -> None:
     await adapter.get_issue(REPO, 1)
 
     assert paths.count("/repos/hiero/sdk/installation") == 1
-    with pytest.raises(VcsAuthenticationError):
+    with pytest.raises(UnsupportedOperationError):
         await adapter.get_user("alice")
     await adapter.close()
 
@@ -463,4 +464,191 @@ async def test_missing_file_is_none_but_traversal_is_rejected() -> None:
         await adapter.get_file_content(REPO, "../secrets")
 
     assert len(seen) == 1
+    await adapter.close()
+
+
+async def test_concurrent_first_calls_share_one_installation_lookup() -> None:
+    paths: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        await asyncio.sleep(0.01)
+        if request.url.path.endswith("/installation"):
+            return httpx.Response(200, json={"id": 7})
+        return httpx.Response(200, json=_issue())
+
+    adapter = await _adapter(handler, installation_id=None)
+    await asyncio.gather(*(adapter.get_issue(REPO, 1) for _ in range(5)))
+
+    assert paths.count("/repos/hiero/sdk/installation") == 1
+    await adapter.close()
+
+
+@pytest.mark.parametrize("first", ["network", 502, 429, 401])
+async def test_installation_lookup_uses_the_retry_policy(monkeypatch, first) -> None:
+    lookups = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal lookups
+        if not request.url.path.endswith("/installation"):
+            return httpx.Response(200, json=_issue())
+        lookups += 1
+        if lookups > 1:
+            return httpx.Response(200, json={"id": 7})
+        if first == "network":
+            raise httpx.ConnectError("down", request=request)
+        return httpx.Response(first, json={}, headers={"Retry-After": "1"})
+
+    async def no_sleep(seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr("app.vcs.github.client.asyncio.sleep", no_sleep)
+    adapter = await _adapter(handler, installation_id=None)
+
+    assert (await adapter.get_issue(REPO, 1)).number == 1
+    assert lookups == 2
+    await adapter.close()
+
+
+async def test_failed_lookup_is_not_cached() -> None:
+    answers = [httpx.Response(404, json={}), httpx.Response(200, json={"id": 7})]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/installation"):
+            return answers.pop(0)
+        return httpx.Response(200, json=_issue())
+
+    adapter = await _adapter(handler, installation_id=None)
+    with pytest.raises(VcsNotFoundError):
+        await adapter.get_issue(REPO, 1)
+    assert (await adapter.get_issue(REPO, 1)).number == 1
+    await adapter.close()
+
+
+async def test_concurrent_401s_refresh_the_token_once() -> None:
+    mints = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal mints
+        await asyncio.sleep(0.01)
+        if request.url.path.endswith("/access_tokens"):
+            mints += 1
+            return httpx.Response(201, json={"token": "fresh"})
+        if request.headers["Authorization"] == "Bearer token":
+            return httpx.Response(401, json={})
+        return httpx.Response(200, json=_issue())
+
+    adapter = await _adapter(handler)
+    adapter.client._make_jwt = lambda: "app-jwt"
+    await asyncio.gather(*(adapter.get_issue(REPO, 1) for _ in range(5)))
+
+    assert mints == 1
+    await adapter.close()
+
+
+async def test_collection_spans_pages_in_order() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        page = int(request.url.params["page"])
+        size = 100 if page == 1 else 3
+        return httpx.Response(200, json=[{"name": f"{page}-{i}"} for i in range(size)])
+
+    adapter = await _adapter(handler)
+    labels = await adapter.list_labels(REPO)
+
+    assert len(labels) == 103
+    assert labels[-1].name == "2-2"
+    await adapter.close()
+
+
+@pytest.mark.parametrize(
+    "method, args, verb, path, body",
+    [
+        ("post_comment", (REPO, 1, "hi"), "POST", "issues/1/comments", {"body": "hi"}),
+        (
+            "update_comment",
+            (REPO, "9", "hi"),
+            "PATCH",
+            "issues/comments/9",
+            {"body": "hi"},
+        ),
+        (
+            "add_assignees",
+            (REPO, 1, ["a"]),
+            "POST",
+            "issues/1/assignees",
+            {"assignees": ["a"]},
+        ),
+        (
+            "remove_assignees",
+            (REPO, 1, ["a"]),
+            "DELETE",
+            "issues/1/assignees",
+            {"assignees": ["a"]},
+        ),
+        ("remove_label", (REPO, 1, "x y"), "DELETE", "issues/1/labels/x y", None),
+        (
+            "close_issue",
+            (REPO, 1),
+            "PATCH",
+            "issues/1",
+            {"state": "closed", "state_reason": "not_planned"},
+        ),
+        (
+            "request_reviewers",
+            (REPO, 1, ["a"]),
+            "POST",
+            "pulls/1/requested_reviewers",
+            {"reviewers": ["a"]},
+        ),
+        (
+            "create_pr_review_comment",
+            (REPO, 1, "b", "src/a.py", 3, "abc"),
+            "POST",
+            "pulls/1/comments",
+            {
+                "body": "b",
+                "path": "src/a.py",
+                "line": 3,
+                "side": "RIGHT",
+                "commit_id": "abc",
+            },
+        ),
+    ],
+)
+async def test_mutation_sends_the_expected_request(
+    method, args, verb, path, body
+) -> None:
+    handler, seen = _respond({})
+    adapter = await _adapter(handler)
+    await getattr(adapter, method)(*args)
+
+    [request] = seen
+    assert (request.method, request.url.path) == (verb, f"/repos/hiero/sdk/{path}")
+    assert (json.loads(request.content) if request.content else None) == body
+    await adapter.close()
+
+
+@pytest.mark.parametrize(
+    "method, args",
+    [
+        ("remove_label", (REPO, 1, ".")),
+        ("remove_label", (REPO, 1, "..")),
+        ("remove_label", (REPO, 1, "")),
+        ("add_label", (REPO, 1, " ")),
+        ("post_comment", (REPO, 1, "")),
+        ("add_assignees", (REPO, 1, "alice")),
+        ("request_reviewers", (REPO, 1, [""])),
+        ("create_pr_review_comment", (REPO, 1, "b", "", 1, "abc")),
+        ("create_pr_review_comment", (REPO, 1, "b", "../a", 1, "abc")),
+        ("create_pr_review_comment", (REPO, 1, "b", "a.py", 1, " ")),
+    ],
+)
+async def test_invalid_input_never_reaches_github(method, args) -> None:
+    handler, seen = _respond({})
+    adapter = await _adapter(handler)
+
+    with pytest.raises((TypeError, ValueError)):
+        await getattr(adapter, method)(*args)
+
+    assert seen == []
     await adapter.close()

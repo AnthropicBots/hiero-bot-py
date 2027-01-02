@@ -346,4 +346,10 @@ class RepositoryFilesCapability(CapabilityProvider, Protocol):
         path: str,
         *,
         revision: str | None = None,
-    ) -> str | None: ...
+    ) -> str | None:
+        """Return the file's bytes as a base64 string, or None if absent.
+
+        Every adapter must return base64, whatever its forge sends, so that
+        consumers decode one representation and binary files survive.
+        """
+        ...
