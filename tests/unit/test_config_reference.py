@@ -144,6 +144,48 @@ def test_nested_model_lists_render_and_round_trip():
     assert round_tripped.model_dump(mode="json") == cfg.model_dump(mode="json")
 
 
+def test_first_list_item_field_comment_is_adjacent_to_its_field():
+    """issue #236 PR #278 review finding 1: a round-trip check can't catch a
+    misplaced comment, since YAML parsers discard comments — so this asserts
+    the exact rendered text. The first field's doc comment must sit directly
+    above its own `- key: value` line (at the list-marker's indent), not
+    float above the list as a whole at the mapping indent one level deeper."""
+    cfg = RepoConfig.model_validate(
+        {
+            "repo": EXAMPLE_REPO,
+            "workflows": {
+                "issue_management": {
+                    "label_escalation_rules": [
+                        {"label": "security", "notify_team": "security-team"},
+                        {"label": "urgent", "notify_team": "on-call"},
+                    ]
+                },
+            },
+        }
+    )
+    rendered = render_yaml(cfg)
+
+    expected_first_item = (
+        "      # The GitHub label that triggers this escalation rule.\n"
+        "      - label: security\n"
+        "\n"
+        "        # Team to notify (mentioned in a comment) when `label` is applied.\n"
+        "        notify_team: security-team\n"
+    )
+    assert expected_first_item in rendered
+
+    # And the second entry gets its own copy of the same comment, directly
+    # above its own `- label:` line, not just the first.
+    expected_second_item_start = (
+        "      # The GitHub label that triggers this escalation rule.\n"
+        "      - label: urgent\n"
+    )
+    assert expected_second_item_start in rendered
+
+    round_tripped = RepoConfig.model_validate(yaml.safe_load(rendered))
+    assert round_tripped.model_dump(mode="json") == cfg.model_dump(mode="json")
+
+
 def test_every_config_field_has_a_documentation_decision():
     """issue #236 finding 5: a new field in app/config/schema.py must force an
     explicit documentation decision — either a real comment in FIELD_DOCS, or

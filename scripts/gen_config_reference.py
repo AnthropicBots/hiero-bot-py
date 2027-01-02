@@ -155,10 +155,13 @@ FIELD_DOCS: dict[str, str] = {
         "contributors recognize them), but every threshold under each role\n"
         "is. A contributor is eligible for the highest role whose merged-PR,\n"
         "review, and active-day thresholds are all met. `min_active_days` is\n"
-        "measured over a rolling 1-year window each time it's checked, but\n"
-        "the highest count ever observed is persisted per contributor and\n"
-        "used from then on — so once a threshold is met it stays met, even\n"
-        "if the rolling window's own count later drops from inactivity."
+        "measured over a rolling 1-year window, recomputed each time a\n"
+        "contributor's progression is evaluated (on their merged PRs) — the\n"
+        "highest count observed at any such evaluation is persisted and used\n"
+        "for every eligibility check after that. So a threshold, once met at\n"
+        "some evaluation, stays met even if the rolling window's own count\n"
+        "later drops from inactivity; it does not update continuously as\n"
+        "activity happens between evaluations."
     ),
     "workflows.progression.milestone_thresholds": (
         "Merge counts that fire a default congratulatory comment (uses the\n"
@@ -456,18 +459,28 @@ def _render_model_item(
     """
     item_lines: list[str] = []
     _render_model(model, instance, path, indent + "    ", item_lines)
-    # Skip blank separator lines *and* any doc comment the first field may
-    # now carry (field_path is canonical, so FIELD_DOCS entries for item
-    # fields do attach) to find the actual first `key: value` line to
-    # prefix with the list marker; comments stay above it, at their
-    # already-rendered indent.
+
+    # The first field may carry a doc comment (field_path is canonical, so
+    # FIELD_DOCS entries for item fields do attach) rendered as a leading
+    # blank separator line plus one or more "# ..." lines, all at the
+    # mapping indent (indent+4) used for every field in this item. Left
+    # there, the comment reads as floating above the whole list, detached
+    # from the `- key: value` line it actually documents. Re-indent that
+    # leading block to the list marker's own indent (indent+2) and drop the
+    # separator blank line, so the comment sits immediately above its field:
+    #   # The GitHub label that triggers this escalation rule.
+    #   - label: security
+    #     notify_team: security-team
     first = next(
         i
         for i, line in enumerate(item_lines)
         if line.strip() and not line.strip().startswith("#")
     )
+    leading = [line for line in item_lines[:first] if line.strip()]
+    leading = [f"{indent}  {line.strip()}" for line in leading]
+
     item_lines[first] = indent + "  - " + item_lines[first][len(indent) + 4 :]
-    return item_lines
+    return leading + item_lines[first:]
 
 
 def _render_model(

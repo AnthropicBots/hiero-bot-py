@@ -131,10 +131,13 @@ workflows:
     # contributors recognize them), but every threshold under each role
     # is. A contributor is eligible for the highest role whose merged-PR,
     # review, and active-day thresholds are all met. `min_active_days` is
-    # measured over a rolling 1-year window each time it's checked, but
-    # the highest count ever observed is persisted per contributor and
-    # used from then on — so once a threshold is met it stays met, even
-    # if the rolling window's own count later drops from inactivity.
+    # measured over a rolling 1-year window, recomputed each time a
+    # contributor's progression is evaluated (on their merged PRs) — the
+    # highest count observed at any such evaluation is persisted and used
+    # for every eligibility check after that. So a threshold, once met at
+    # some evaluation, stays met even if the rolling window's own count
+    # later drops from inactivity; it does not update continuously as
+    # activity happens between evaluations.
     roles:
       triager:
         min_merged_prs: 50
