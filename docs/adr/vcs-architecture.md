@@ -49,7 +49,7 @@ The VCS foundation is organized under `app/vcs/`.
 | `errors.py` | Typed VCS errors and capability/forge validation helpers |
 | `auth.py` | Authentication context and contributor identity boundaries |
 | `registry.py` | Provider factory registration, client creation, and lifecycle |
-| `providers/` | Provider adapter implementations |
+| `github/` | GitHub transport client, payload mapping and adapter |
 
 Provider-specific operations belong behind provider adapters. Common workflows
 should not depend on raw provider API payloads.
@@ -332,6 +332,46 @@ architecture documentation.
 Move the existing GitHub implementation behind the provider contracts.
 Preserve GitHub App authentication, OAuth, token handling, pagination,
 retries, rate limits, and existing API behavior.
+
+#### Phase 2 implementation notes
+
+- `GitHubClient` is the GitHub transport and keeps the existing behavior.
+  `app/github/client.py` re-exports it until Phase 4.
+- `GitHubAdapter` implements the capability and provider-specific protocols
+  on top of the transport and is what the registry creates. Application
+  startup creates it through the registry, which also closes it. Workflows
+  still use the adapter's transport.
+- A config's `repo` accepts an optional `github:` prefix. `ConfigLoader`
+  takes a forge when loading or invalidating, and caches each forge
+  separately.
+- The running application is GitHub only. Webhooks, the scheduler and PR
+  health load configuration with the default forge. A load's forge comes from
+  where the event came from, not from the config file, which is read from that
+  forge. Adding a second adapter includes passing it through those callers.
+- A config provider may report a missing file as `None` or
+  `VcsNotFoundError`. `RepoConfig.repo` accepts one namespace level; nested
+  namespaces come with the first forge that has them.
+- A looked-up installation is cached for five minutes and dropped when GitHub
+  refuses a request. Files over 1 MB are read through the Git blob API.
+- List operations return complete results or raise, including at GitHub's
+  limits of 3000 files and 250 commits per pull request.
+- Protocol methods take no installation identifier. The adapter uses the
+  `github_installation_id` credential if present, and otherwise looks the
+  installation up from the repository or team, with the transport's retry
+  policy and one lookup per scope. `get_user` has no scope, so the adapter
+  advertises `contributors.read` only when the credential is present. It does
+  not borrow another repository's installation.
+- `get_file_content` returns base64 for every forge.
+- Normalized operations raise `VcsError` subclasses. Provider-specific
+  installation, pagination and raw API methods raise transport errors.
+- OAuth sign-in and account sync (`app/auth/`) keep calling GitHub directly.
+  They authenticate users rather than the App, so moving them is deferred.
+
+Phase 3 must resolve these differences before migrating workflows:
+
+- `Contributor` has no account type; `PullRequest` has no mergeability fields.
+- `list_issues` has no sort order and excludes pull requests.
+- Webhook dispatch does not yet identify the sending forge.
 
 ### Phase 3 — Application and data migration
 

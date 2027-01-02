@@ -7,6 +7,7 @@ import base64
 import binascii
 import time
 from collections import OrderedDict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -14,11 +15,19 @@ import httpx
 import yaml
 from pydantic import ValidationError
 
-from app.config.schema import RepoConfig, find_unknown_keys
+from app.config.schema import (
+    CONFIG_FORGES,
+    DEFAULT_FORGE,
+    RepoConfig,
+    find_unknown_keys,
+)
 from app.utils.logger import get_logger
+from app.vcs.errors import VcsError, VcsNotFoundError
+from app.vcs.types import RepositoryRef, normalize_forge
 
 if TYPE_CHECKING:
     from app.github.client import GitHubClient
+    from app.vcs.protocols import RepositoryFilesCapability
 
 
 log = get_logger("config.loader")
@@ -73,8 +82,28 @@ class _InFlight:
 
 
 class ConfigLoader:
-    def __init__(self, github_client: GitHubClient) -> None:
+    """Load and cache repository configs.
+
+    The application currently loads GitHub configs only; ``providers`` and
+    ``forge`` are the extension point for the next adapter. At least one of
+    ``github_client`` and ``providers`` is required.
+    """
+
+    def __init__(
+        self,
+        github_client: GitHubClient | None = None,
+        providers: Mapping[str, RepositoryFilesCapability] | None = None,
+    ) -> None:
         self._client = github_client
+        # File readers for forges other than GitHub, keyed by forge.
+        self._providers = {
+            normalize_forge(forge): provider
+            for forge, provider in (providers or {}).items()
+        }
+        if DEFAULT_FORGE in self._providers:
+            raise ValueError("github.com is served by github_client")
+        if github_client is None and not self._providers:
+            raise ValueError("ConfigLoader needs github_client or providers")
         self._cache: OrderedDict[str, _CacheEntry] = OrderedDict()
         self._in_flight: dict[str, _InFlight] = {}
         # How many fetches for this key have not finished yet, including ones
@@ -94,6 +123,8 @@ class ConfigLoader:
         owner: str,
         repo: str,
         installation_id: int = 0,
+        *,
+        forge: str = DEFAULT_FORGE,
     ) -> RepoConfig | None:
         """
         Load a repository's config, using the cache when fresh.
@@ -107,8 +138,11 @@ class ConfigLoader:
             ConfigInvalid: If the config exists but cannot be parsed or
                 validated.
             httpx.HTTPStatusError: For unexpected GitHub API failures.
+            VcsError: If no provider is configured for ``forge``, or a
+                non-GitHub provider fails.
         """
-        key = f"{owner}/{repo}"
+        forge = self._resolve_forge(forge)
+        key = self._key(forge, owner, repo)
 
         hit, config = self._read_cache(key)
         if hit:
@@ -126,7 +160,7 @@ class ConfigLoader:
             try:
                 self._misses += 1
                 config = await self._fetch(
-                    owner, repo, installation_id, key, generation
+                    forge, owner, repo, installation_id, key, generation
                 )
                 flight.result = config
                 completed = True
@@ -146,6 +180,24 @@ class ConfigLoader:
             raise flight.error
         return flight.result
 
+    def _resolve_forge(self, forge: str) -> str:
+        normalized = normalize_forge(forge)
+        normalized = CONFIG_FORGES.get(normalized, normalized)
+        configured = (
+            self._client is not None
+            if normalized == DEFAULT_FORGE
+            else normalized in self._providers
+        )
+        if not configured:
+            raise VcsError(f"No config provider for forge {normalized!r}")
+        return normalized
+
+    @staticmethod
+    def _key(forge: str, owner: str, repo: str) -> str:
+        # GitHub keys stay unprefixed so existing cache behavior is unchanged.
+        name = f"{owner}/{repo}"
+        return name if forge == DEFAULT_FORGE else f"{forge}:{name}"
+
     def _read_cache(self, key: str) -> tuple[bool, RepoConfig | None]:
         entry = self._cache.get(key)
         if entry is None or not entry.fresh:
@@ -160,6 +212,7 @@ class ConfigLoader:
 
     async def _fetch(
         self,
+        forge: str,
         owner: str,
         repo: str,
         installation_id: int,
@@ -167,12 +220,18 @@ class ConfigLoader:
         generation: int,
     ) -> RepoConfig | None:
         try:
-            raw_b64 = await self._client.get_file_content(
-                owner,
-                repo,
-                _CONFIG_PATH,
-                installation_id,
-            )
+            if forge == DEFAULT_FORGE:
+                assert self._client is not None  # checked by _resolve_forge
+                raw_b64 = await self._client.get_file_content(
+                    owner,
+                    repo,
+                    _CONFIG_PATH,
+                    installation_id,
+                )
+            else:
+                raw_b64 = await self._providers[forge].get_file_content(
+                    RepositoryRef(forge, owner, repo), _CONFIG_PATH
+                )
         except httpx.HTTPStatusError as exc:
             # get_file_content normally converts 404 into None, but handle
             # a 404 defensively in case another layer lets it through.
@@ -183,6 +242,10 @@ class ConfigLoader:
 
             log.error("Failed loading config for %s: %s", key, exc)
             raise
+        except VcsNotFoundError:
+            # Providers report a missing resource with the normalized error.
+            # Other VcsError subclasses are real failures and propagate.
+            raw_b64 = None
 
         if raw_b64 is None:
             log.debug("No config for %s — bot disabled", key)
@@ -333,9 +396,11 @@ class ConfigLoader:
             self._live.pop(key, None)
             self._generation.pop(key, None)
 
-    def invalidate(self, owner: str, repo: str) -> None:
+    def invalidate(
+        self, owner: str, repo: str, *, forge: str = DEFAULT_FORGE
+    ) -> None:
         """Invalidate one repository's cached configuration."""
-        key = f"{owner}/{repo}"
+        key = self._key(self._resolve_forge(forge), owner, repo)
         self._cache.pop(key, None)
         self._bump(key)
         self._forget_generation_if_idle(key)

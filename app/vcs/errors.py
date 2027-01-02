@@ -13,6 +13,45 @@ class VcsError(Exception):
     """Base class for version-control integration errors."""
 
 
+class VcsProviderError(VcsError):
+    """A provider request failed or returned something unusable."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        forge: str,
+        status_code: int | None = None,
+    ) -> None:
+        self.forge = forge
+        self.status_code = status_code
+        super().__init__(message)
+
+
+class VcsAuthenticationError(VcsProviderError):
+    """Credentials are missing, invalid, expired or rejected."""
+
+
+class VcsPermissionError(VcsProviderError):
+    """The authenticated identity may not perform the operation."""
+
+
+class VcsNotFoundError(VcsProviderError):
+    """The resource does not exist or is hidden from this identity."""
+
+
+class VcsRateLimitError(VcsProviderError):
+    """The provider rate limit was hit and retries did not recover."""
+
+
+class VcsTransportError(VcsProviderError):
+    """The provider could not be reached."""
+
+
+class VcsResponseError(VcsProviderError):
+    """The provider returned an unexpected or incomplete response."""
+
+
 class ForgeMismatchError(VcsError):
     """A repository or team reference belongs to a different forge."""
 

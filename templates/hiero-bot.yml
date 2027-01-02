@@ -5,6 +5,7 @@
 # Every workflow section is optional; omit what you don't need.
 #
 
+# "github:your-org/your-repo" also works; GitHub is the default.
 repo: "your-org/your-repo"
 
 branding:

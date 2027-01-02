@@ -35,7 +35,7 @@ async def test_scheduler_starts_in_development_when_enabled(monkeypatch):
 
     with (
         patch.object(main_module, "init_db", new=AsyncMock()),
-        patch.object(main_module, "GitHubClient", return_value=MagicMock(close=AsyncMock())),
+        patch("app.vcs.github.adapter.GitHubClient", return_value=MagicMock(close=AsyncMock())),
         patch.object(main_module, "ConfigLoader", return_value=MagicMock()),
         patch.object(main_module, "BotScheduler", return_value=mock_scheduler),
     ):
@@ -59,7 +59,7 @@ async def test_scheduler_does_not_start_when_disabled(monkeypatch):
 
     with (
         patch.object(main_module, "init_db", new=AsyncMock()),
-        patch.object(main_module, "GitHubClient", return_value=MagicMock(close=AsyncMock())),
+        patch("app.vcs.github.adapter.GitHubClient", return_value=MagicMock(close=AsyncMock())),
         patch.object(main_module, "ConfigLoader", return_value=MagicMock()),
         patch.object(main_module, "BotScheduler", return_value=mock_scheduler),
     ):
@@ -67,3 +67,22 @@ async def test_scheduler_does_not_start_when_disabled(monkeypatch):
             pass
 
     mock_scheduler.start.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["ConfigLoader", "BotScheduler"])
+async def test_failed_startup_still_closes_the_client(failing):
+    client = MagicMock(close=AsyncMock())
+
+    with (
+        patch.object(main_module, "init_db", new=AsyncMock()),
+        patch("app.vcs.github.adapter.GitHubClient", return_value=client),
+        patch.object(main_module, "ConfigLoader", return_value=MagicMock()),
+        patch.object(main_module, "BotScheduler", return_value=MagicMock()),
+        patch.object(main_module, failing, side_effect=RuntimeError("boom")),
+        pytest.raises(RuntimeError, match="boom"),
+    ):
+        async with main_module.lifespan(MagicMock()):
+            pass
+
+    client.close.assert_awaited_once()

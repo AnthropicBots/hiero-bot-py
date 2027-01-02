@@ -23,6 +23,9 @@ from app.scheduler.jobs import BotScheduler
 from app.utils.logger import get_logger, setup_logging
 from app.utils.ratelimit import RateLimitMiddleware
 from app.utils.settings import settings
+from app.vcs.auth import AuthContext
+from app.vcs.github import GitHubAdapter, register_github_client
+from app.vcs.registry import VCSClientRegistry
 
 setup_logging(level=settings.log_level, log_format=settings.log_format)
 log = get_logger("main")
@@ -52,20 +55,28 @@ async def lifespan(app: FastAPI):
     log.info("Starting Hydra Maintainer")
     await init_db()
 
-    _gh = GitHubClient()
-    _config_loader = ConfigLoader(_gh)
-    _scheduler = BotScheduler(_gh, _config_loader)
+    # The registry owns the client. Workflows use the adapter's transport
+    # until they move to the normalized interface.
+    registry = VCSClientRegistry()
+    register_github_client(registry)
+    scheduler: BotScheduler | None = None
+    try:
+        adapter = registry.create_client("github.com", AuthContext())
+        assert isinstance(adapter, GitHubAdapter)
+        _gh = adapter.client
+        _config_loader = ConfigLoader(_gh)
+        _scheduler = scheduler = BotScheduler(_gh, _config_loader)
 
-    if settings.enable_scheduler:
-        _scheduler.start()
+        if settings.enable_scheduler:
+            scheduler.start()
 
-    log.info("Bot ready on port %d", settings.port)
-    yield
-
-    if _scheduler:
-        _scheduler.shutdown()
-    if _gh:
-        await _gh.close()
+        log.info("Bot ready on port %d", settings.port)
+        yield
+    finally:
+        # Also runs when startup fails part-way.
+        if scheduler:
+            scheduler.shutdown()
+        await registry.dispose()
     log.info("Bot shut down cleanly")
 
 

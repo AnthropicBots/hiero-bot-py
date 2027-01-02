@@ -8,6 +8,8 @@ import pytest
 from app.github.client import GitHubClient
 from app.vcs.auth import AuthContext, ContributorIdentity
 from app.vcs.errors import VcsError
+from app.vcs.github import GitHubAdapter, register_github_client
+from app.vcs.protocols import VCSClient
 from app.vcs.registry import VCSClientRegistry
 
 
@@ -19,6 +21,19 @@ class TrackedClient(GitHubClient):
 
     async def close(self) -> None:
         self.close_calls += 1
+
+
+async def test_github_adapter_registers_with_phase_one_registry() -> None:
+    registry = VCSClientRegistry()
+    register_github_client(registry)
+
+    client = registry.create_client("github.com", AuthContext())
+
+    assert isinstance(client, GitHubAdapter)
+    assert isinstance(client, VCSClient)
+    assert client.forge == "github.com"
+
+    await registry.dispose()
 
 
 def test_auth_context_hides_and_freezes_credentials() -> None:
