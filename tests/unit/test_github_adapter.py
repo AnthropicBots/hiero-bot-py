@@ -807,3 +807,30 @@ async def test_cached_installation_expires(monkeypatch) -> None:
 
     assert calls.count("/repos/hiero/sdk/installation") == 2
     await adapter.close()
+
+
+@pytest.mark.parametrize(
+    "refused_path, kept",
+    [
+        ("/repos/Hiero/SDK/issues/1", {"other", "team"}),
+        ("/orgs/hiero/teams/core/members", {"sdk", "other"}),
+        ("/app/installations/7/access_tokens", {"other"}),
+        ("/users/alice", {"sdk", "other", "team"}),
+    ],
+)
+async def test_refusal_only_drops_the_affected_installations(
+    refused_path, kept
+) -> None:
+    adapter = GitHubAdapter()
+    keys = {
+        "sdk": "/repos/hiero/sdk/installation",
+        "other": "/repos/hiero/other/installation",
+        "team": "/orgs/hiero/installation",
+    }
+    ids = {"sdk": 7, "other": 8, "team": 7}
+    adapter._installation_ids = {keys[n]: (ids[n], 9e12) for n in keys}
+
+    adapter._forget_installations(refused_path)
+
+    assert set(adapter._installation_ids) == {keys[name] for name in kept}
+    await adapter.close()

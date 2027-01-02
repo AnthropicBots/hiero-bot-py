@@ -348,6 +348,9 @@ retries, rate limits, and existing API behavior.
   health load configuration with the default forge. A load's forge comes from
   where the event came from, not from the config file, which is read from that
   forge. Adding a second adapter includes passing it through those callers.
+- A config provider may report a missing file as `None` or
+  `VcsNotFoundError`. `RepoConfig.repo` accepts one namespace level; nested
+  namespaces come with the first forge that has them.
 - A looked-up installation is cached for five minutes and dropped when GitHub
   refuses a request. Files over 1 MB are read through the Git blob API.
 - List operations return complete results or raise, including at GitHub's

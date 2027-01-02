@@ -22,7 +22,7 @@ from app.config.schema import (
     find_unknown_keys,
 )
 from app.utils.logger import get_logger
-from app.vcs.errors import VcsError
+from app.vcs.errors import VcsError, VcsNotFoundError
 from app.vcs.types import RepositoryRef, normalize_forge
 
 if TYPE_CHECKING:
@@ -85,12 +85,13 @@ class ConfigLoader:
     """Load and cache repository configs.
 
     The application currently loads GitHub configs only; ``providers`` and
-    ``forge`` are the extension point for the next adapter.
+    ``forge`` are the extension point for the next adapter. At least one of
+    ``github_client`` and ``providers`` is required.
     """
 
     def __init__(
         self,
-        github_client: GitHubClient,
+        github_client: GitHubClient | None = None,
         providers: Mapping[str, RepositoryFilesCapability] | None = None,
     ) -> None:
         self._client = github_client
@@ -101,6 +102,8 @@ class ConfigLoader:
         }
         if DEFAULT_FORGE in self._providers:
             raise ValueError("github.com is served by github_client")
+        if github_client is None and not self._providers:
+            raise ValueError("ConfigLoader needs github_client or providers")
         self._cache: OrderedDict[str, _CacheEntry] = OrderedDict()
         self._in_flight: dict[str, _InFlight] = {}
         # How many fetches for this key have not finished yet, including ones
@@ -180,7 +183,12 @@ class ConfigLoader:
     def _resolve_forge(self, forge: str) -> str:
         normalized = normalize_forge(forge)
         normalized = CONFIG_FORGES.get(normalized, normalized)
-        if normalized != DEFAULT_FORGE and normalized not in self._providers:
+        configured = (
+            self._client is not None
+            if normalized == DEFAULT_FORGE
+            else normalized in self._providers
+        )
+        if not configured:
             raise VcsError(f"No config provider for forge {normalized!r}")
         return normalized
 
@@ -213,6 +221,7 @@ class ConfigLoader:
     ) -> RepoConfig | None:
         try:
             if forge == DEFAULT_FORGE:
+                assert self._client is not None  # checked by _resolve_forge
                 raw_b64 = await self._client.get_file_content(
                     owner,
                     repo,
@@ -233,6 +242,10 @@ class ConfigLoader:
 
             log.error("Failed loading config for %s: %s", key, exc)
             raise
+        except VcsNotFoundError:
+            # Providers report a missing resource with the normalized error.
+            # Other VcsError subclasses are real failures and propagate.
+            raw_b64 = None
 
         if raw_b64 is None:
             log.debug("No config for %s — bot disabled", key)

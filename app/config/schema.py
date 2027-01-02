@@ -570,6 +570,8 @@ CONFIG_FORGES = {"github": DEFAULT_FORGE, "github.com": DEFAULT_FORGE}
 
 class RepoConfig(BaseModel):
     # "owner/repository", optionally prefixed with a forge: "github:owner/repo".
+    # GitHub has no nested namespaces. Allow them here, as RepositoryRef does,
+    # when a forge that has them is added to CONFIG_FORGES.
     repo: str = Field(
         pattern=r"^(?:[a-zA-Z0-9.\-]+:)?[a-zA-Z0-9_.\-]+/[a-zA-Z0-9_.\-]+$"
     )

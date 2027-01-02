@@ -150,7 +150,7 @@ class GitHubAdapter:
 
     The installation is taken from the ``github_installation_id`` credential
     when present. Otherwise it is looked up from the repository or team and
-    cached for five minutes, or until GitHub refuses a request. ``get_user`` has no scope to look up, so ``contributors.read`` is
+    cached for five minutes, or until GitHub refuses a request for it. ``get_user`` has no scope to look up, so ``contributors.read`` is
     advertised only when the credential is present.
     """
 
@@ -216,12 +216,12 @@ class GitHubAdapter:
         except httpx.HTTPStatusError as exc:
             error = _status_error(exc, self.forge)
             # A refusal can mean the app was reinstalled or the repository
-            # moved, so look installations up again next time.
+            # moved, so look that installation up again next time.
             if isinstance(
                 error,
                 (VcsAuthenticationError, VcsPermissionError, VcsNotFoundError),
             ):
-                self._installation_ids.clear()
+                self._forget_installations(exc.request.url.path)
             raise error from exc
         except httpx.RequestError as exc:
             raise VcsTransportError(
@@ -236,6 +236,23 @@ class GitHubAdapter:
                 f"Unexpected or incomplete GitHub response: {exc}",
                 forge=self.forge,
             ) from exc
+
+    def _forget_installations(self, request_path: str) -> None:
+        """Drop only the cached lookups that a refused request relied on."""
+        parts = request_path.casefold().strip("/").split("/")
+        if parts[0] == "repos" and len(parts) >= 3:
+            self._installation_ids.pop(
+                f"/repos/{parts[1]}/{parts[2]}/installation", None
+            )
+        elif parts[0] == "orgs" and len(parts) >= 2:
+            self._installation_ids.pop(f"/orgs/{parts[1]}/installation", None)
+        elif parts[:2] == ["app", "installations"] and parts[-1] == "access_tokens":
+            # The installation itself is gone, for every scope that used it.
+            self._installation_ids = {
+                key: value
+                for key, value in self._installation_ids.items()
+                if str(value[0]) != parts[2]
+            }
 
     def _installation_path(self, scope: RepositoryRef | TeamRef | None) -> str:
         if isinstance(scope, RepositoryRef):

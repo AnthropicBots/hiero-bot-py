@@ -12,7 +12,13 @@ from pydantic import ValidationError
 from app.config.loader import ConfigLoader
 from app.config.schema import RepoConfig
 from app.github.client import GitHubClient
-from app.vcs.errors import VcsError
+from app.vcs.errors import (
+    VcsAuthenticationError,
+    VcsError,
+    VcsNotFoundError,
+    VcsPermissionError,
+    VcsTransportError,
+)
 from app.vcs.types import RepositoryRef
 
 
@@ -108,3 +114,53 @@ async def test_legacy_helpers_keep_their_tolerant_error_behavior() -> None:
             is None
         )
     await client.close()
+
+
+def _loader_raising(error: Exception) -> tuple[ConfigLoader, AsyncMock]:
+    provider = AsyncMock()
+    provider.get_file_content.side_effect = error
+    return ConfigLoader(providers={"example.org": provider}), provider
+
+
+async def test_provider_not_found_means_no_config_and_is_cached() -> None:
+    loader, provider = _loader_raising(
+        VcsNotFoundError("missing", forge="example.org", status_code=404)
+    )
+
+    assert await loader.load("hiero", "sdk", forge="example.org") is None
+    assert await loader.load("hiero", "sdk", forge="example.org") is None
+    provider.get_file_content.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "error", [VcsAuthenticationError, VcsPermissionError, VcsTransportError]
+)
+async def test_other_provider_failures_propagate_uncached(error) -> None:
+    loader, provider = _loader_raising(error("no", forge="example.org"))
+
+    for _ in range(2):
+        with pytest.raises(error):
+            await loader.load("hiero", "sdk", forge="example.org")
+    assert provider.get_file_content.await_count == 2
+
+
+async def test_loader_works_without_a_github_client() -> None:
+    provider = AsyncMock()
+    provider.get_file_content.return_value = _encoded("hiero/sdk")
+    loader = ConfigLoader(providers={"example.org": provider})
+
+    config = await loader.load("hiero", "sdk", forge="example.org")
+
+    assert config is not None and config.repo == "hiero/sdk"
+    with pytest.raises(VcsError):
+        await loader.load("hiero", "sdk")
+
+
+def test_loader_needs_some_provider() -> None:
+    with pytest.raises(ValueError):
+        ConfigLoader()
+
+
+def test_nested_namespace_is_not_yet_accepted() -> None:
+    with pytest.raises(ValidationError):
+        RepoConfig.model_validate({"repo": "group/subgroup/repo"})
