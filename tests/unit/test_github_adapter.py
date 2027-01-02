@@ -1,0 +1,466 @@
+"""Contract, authentication, mapping and error tests for the GitHub adapter."""
+
+from __future__ import annotations
+
+import inspect
+import json
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import jwt
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+from app.github.client import GitHubClient as LegacyGitHubClient
+from app.utils.settings import settings
+from app.vcs import protocols, provider_protocols
+from app.vcs.auth import AuthContext
+from app.vcs.errors import (
+    ForgeMismatchError,
+    UnsupportedOperationError,
+    VcsAuthenticationError,
+    VcsNotFoundError,
+    VcsPermissionError,
+    VcsRateLimitError,
+    VcsResponseError,
+    VcsTransportError,
+)
+from app.vcs.github import GitHubAdapter, GitHubClient
+from app.vcs.types import RepositoryRef, TeamRef
+
+REPO = RepositoryRef("github.com", "hiero", "sdk")
+TEAM = TeamRef("github.com", "hiero", "core")
+NOW = "2027-01-01T00:00:00Z"
+
+CAPABILITY_PROTOCOLS = [
+    protocols.IssuesCapability,
+    protocols.PullRequestsCapability,
+    protocols.ReviewsCapability,
+    protocols.CommitsContributorsCapability,
+    protocols.ChecksCapability,
+    protocols.RepositoryFilesCapability,
+]
+
+
+@pytest.fixture(scope="module")
+def pem() -> str:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode()
+
+
+async def _adapter(handler, *, installation_id: int | None = 7) -> GitHubAdapter:
+    """Return an adapter whose HTTP traffic is served by ``handler``."""
+    credentials = {}
+    if installation_id is not None:
+        credentials["github_installation_id"] = installation_id
+    adapter = GitHubAdapter(AuthContext(credentials=credentials))
+    client = adapter.client
+    await client._http.aclose()
+    client._http = httpx.AsyncClient(
+        base_url="https://api.github.com", transport=httpx.MockTransport(handler)
+    )
+    client._installation_tokens[7] = ("token", 9e12)
+    client._app_headers = lambda: {"Authorization": "Bearer app"}
+    return adapter
+
+
+def _respond(payload, status: int = 200, headers: dict | None = None):
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(status, json=payload, headers=headers)
+
+    return handler, seen
+
+
+def _issue(number: int = 1, **extra) -> dict:
+    return {
+        "number": number,
+        "title": "Bug",
+        "state": "open",
+        "updated_at": NOW,
+        **extra,
+    }
+
+
+def test_legacy_import_path_is_the_same_class() -> None:
+    assert LegacyGitHubClient is GitHubClient
+    assert GitHubClient.forge == "github.com"
+
+
+@pytest.mark.parametrize(
+    "protocol",
+    [
+        protocols.VCSClient,
+        protocols.CapabilityProvider,
+        provider_protocols.InstallationsCapability,
+        provider_protocols.PaginationCapability,
+        provider_protocols.RawApiCapability,
+        *CAPABILITY_PROTOCOLS,
+    ],
+)
+async def test_adapter_satisfies_protocol(protocol) -> None:
+    adapter = GitHubAdapter()
+    assert isinstance(adapter, protocol)
+    await adapter.close()
+
+
+@pytest.mark.parametrize("protocol", CAPABILITY_PROTOCOLS)
+def test_adapter_signatures_match_protocol(protocol) -> None:
+    # runtime_checkable only compares names, so compare signatures as well.
+    def shape(function):
+        return [
+            (p.name, p.kind, p.default)
+            for p in inspect.signature(function).parameters.values()
+        ]
+
+    for name, method in vars(protocol).items():
+        if name.startswith("_") or not inspect.isfunction(method):
+            continue
+        assert shape(getattr(GitHubAdapter, name)) == shape(method), name
+
+
+async def test_cross_forge_reference_is_rejected_before_any_request() -> None:
+    handler, seen = _respond({})
+    adapter = await _adapter(handler)
+
+    with pytest.raises(ForgeMismatchError):
+        await adapter.get_issue(RepositoryRef("gitlab.com", "a", "b"), 1)
+    with pytest.raises(ForgeMismatchError):
+        await adapter.list_team_members(TeamRef("gitlab.com", "a", "b"))
+
+    assert seen == []
+    await adapter.close()
+
+
+async def test_missing_capability_is_rejected_before_any_request(monkeypatch) -> None:
+    handler, seen = _respond({})
+    adapter = await _adapter(handler)
+    monkeypatch.setattr(
+        GitHubAdapter, "capabilities", property(lambda self: frozenset())
+    )
+
+    with pytest.raises(UnsupportedOperationError):
+        await adapter.list_labels(REPO)
+
+    assert seen == []
+    await adapter.close()
+
+
+@pytest.mark.parametrize(
+    "credentials, error",
+    [
+        ({"app_id": "1", "private_key": "x"}, ValueError),
+        ({"github_app_id": "1"}, ValueError),
+        ({"github_private_key": "x"}, ValueError),
+        ({"github_app_id": "", "github_private_key": "x"}, ValueError),
+        ({"github_app_id": True, "github_private_key": "x"}, TypeError),
+        ({"github_app_id": "1", "github_private_key": b"x"}, TypeError),
+        ({"github_app_id": "1", "github_private_key": "junk"}, RuntimeError),
+        ({"github_installation_id": -1}, ValueError),
+    ],
+)
+def test_bad_credentials_fail_at_construction(credentials, error) -> None:
+    with pytest.raises(error):
+        GitHubClient(AuthContext(credentials=credentials))
+
+
+async def test_integer_app_id_signs_a_jwt(pem) -> None:
+    client = GitHubClient(
+        AuthContext(credentials={"github_app_id": 111, "github_private_key": pem})
+    )
+    claims = jwt.decode(client._make_jwt(), options={"verify_signature": False})
+    assert claims["iss"] == "111"
+    await client.close()
+
+
+async def test_context_without_credentials_uses_settings(monkeypatch, pem) -> None:
+    monkeypatch.setattr(settings, "github_app_id", "42")
+    monkeypatch.setattr(settings, "github_private_key", pem)
+    client = GitHubClient(AuthContext())
+    claims = jwt.decode(client._make_jwt(), options={"verify_signature": False})
+    assert claims["iss"] == "42"
+    await client.close()
+
+
+async def test_expired_context_is_rejected_even_with_a_cached_token() -> None:
+    expired = datetime.now(UTC) - timedelta(seconds=1)
+    adapter = GitHubAdapter(
+        AuthContext(credentials={"github_installation_id": 7}, expires_at=expired)
+    )
+    adapter.client._installation_tokens[7] = ("token", 9e12)
+
+    with pytest.raises(VcsAuthenticationError):
+        await adapter.get_issue(REPO, 1)
+    await adapter.close()
+
+
+@pytest.mark.parametrize(
+    "status, headers, error",
+    [
+        (401, None, VcsAuthenticationError),
+        (403, None, VcsPermissionError),
+        (404, None, VcsNotFoundError),
+        (429, {"Retry-After": "999999"}, VcsRateLimitError),
+    ],
+)
+async def test_http_failures_become_vcs_errors(status, headers, error) -> None:
+    handler, _ = _respond({"message": "no"}, status, headers)
+    adapter = await _adapter(handler)
+    # A 401 triggers one token refresh, which must not reach real signing.
+    adapter.client._invalidate_installation_token = _noop
+
+    with pytest.raises(error):
+        await adapter.get_issue(REPO, 1)
+    await adapter.close()
+
+
+async def _noop(*args) -> None:
+    return None
+
+
+async def test_network_failure_becomes_transport_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down", request=request)
+
+    adapter = await _adapter(handler)
+    with pytest.raises(VcsTransportError):
+        await adapter.post_comment(REPO, 1, "hi")
+    await adapter.close()
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda a: a.list_team_members(TEAM),
+        lambda a: a.create_pr_review_comment(REPO, 1, "b", "a.py", 1, "sha"),
+    ],
+)
+async def test_failures_are_not_reported_as_success(call) -> None:
+    handler, _ = _respond({"message": "no"}, 403)
+    adapter = await _adapter(handler)
+    with pytest.raises(VcsPermissionError):
+        await call(adapter)
+    await adapter.close()
+
+
+async def test_malformed_payload_becomes_response_error() -> None:
+    handler, _ = _respond({"unexpected": True})
+    adapter = await _adapter(handler)
+    with pytest.raises(VcsResponseError):
+        await adapter.get_issue(REPO, 1)
+    await adapter.close()
+
+
+async def test_installation_is_looked_up_once_per_repository() -> None:
+    paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path.endswith("/installation"):
+            return httpx.Response(200, json={"id": 7})
+        return httpx.Response(200, json=_issue())
+
+    adapter = await _adapter(handler, installation_id=None)
+    await adapter.get_issue(REPO, 1)
+    await adapter.get_issue(REPO, 1)
+
+    assert paths.count("/repos/hiero/sdk/installation") == 1
+    with pytest.raises(VcsAuthenticationError):
+        await adapter.get_user("alice")
+    await adapter.close()
+
+
+async def test_list_issues_encodes_filters_and_excludes_pull_requests() -> None:
+    handler, seen = _respond(
+        [_issue(1, pull_request={}), _issue(2), _issue(3), _issue(4)]
+    )
+    adapter = await _adapter(handler)
+    since = datetime(2026, 1, 1, tzinfo=UTC)
+
+    issues = await adapter.list_issues(REPO, labels=("bug", "ui"), since=since, limit=2)
+
+    assert [item.number for item in issues] == [2, 3]
+    params = seen[0].url.params
+    assert params["labels"] == "bug,ui"
+    assert params["since"] == "2026-01-01T00:00:00+00:00"
+    assert "limit" not in params
+    assert await adapter.list_issues(REPO, until=since) == []
+    await adapter.close()
+
+
+async def test_truncated_collection_raises(monkeypatch) -> None:
+    monkeypatch.setattr("app.vcs.github.adapter.MAX_PAGES", 2)
+    handler, _ = _respond([{"login": str(i)} for i in range(100)])
+    adapter = await _adapter(handler)
+    with pytest.raises(VcsResponseError):
+        await adapter.list_team_members(TEAM)
+    await adapter.close()
+
+
+async def test_add_label_can_create_a_missing_label() -> None:
+    created: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200 if created else 404, json={})
+        if request.url.path == "/repos/hiero/sdk/labels":
+            created.append(json.loads(request.content))
+        return httpx.Response(200, json={})
+
+    adapter = await _adapter(handler)
+    assert await adapter.add_label(REPO, 1, "new") is False
+    assert await adapter.add_label(REPO, 1, "new", create_if_missing=True) is True
+    assert created == [{"name": "new", "color": "ededed"}]
+    await adapter.close()
+
+
+async def test_pull_request_mapping_handles_list_payloads() -> None:
+    handler, _ = _respond(
+        [
+            {
+                "number": 5,
+                "title": "Change ",
+                "state": "closed",
+                "user": None,
+                "draft": False,
+                "merged_at": NOW,
+                "base": {"ref": "main"},
+                "head": {"ref": "topic", "sha": "abc"},
+                "labels": [{"name": "ready"}],
+            }
+        ]
+    )
+    adapter = await _adapter(handler)
+
+    [pull] = await adapter.list_open_pull_requests(REPO)
+
+    assert (pull.title, pull.merged, pull.author) == ("Change", True, None)
+    assert (pull.base_branch, pull.head_revision, pull.labels) == (
+        "main",
+        "abc",
+        ("ready",),
+    )
+    await adapter.close()
+
+
+@pytest.mark.parametrize(
+    "method, args, payload, check",
+    [
+        (
+            "list_issue_comments",
+            (REPO, 1),
+            [{"id": 9, "body": None, "user": {"id": 1, "type": "Bot"}}],
+            lambda r: r[0].comment_id == "9" and r[0].metadata["author_type"] == "Bot",
+        ),
+        (
+            "list_issue_timeline",
+            (REPO, 1),
+            [{"event": "labeled", "label": {"name": "x"}, "created_at": NOW}],
+            lambda r: r[0].subject == "x",
+        ),
+        ("list_labels", (REPO,), [{"name": "x"}], lambda r: r[0].name == "x"),
+        (
+            "list_pr_files",
+            (REPO, 1),
+            [{"filename": "a.py", "additions": 2}],
+            lambda r: r[0].path == "a.py",
+        ),
+        (
+            "list_commits",
+            (REPO,),
+            [{"sha": "abc", "commit": {"message": "m", "author": {"name": "n"}}}],
+            lambda r: r[0].author.name == "n",
+        ),
+        (
+            "list_pr_reviews",
+            (REPO, 1),
+            [{"state": "APPROVED", "user": {"login": "a"}}],
+            lambda r: r[0].state == "approved",
+        ),
+        (
+            "get_collaborator_permission",
+            (REPO, "a"),
+            {"permission": "write", "role_name": "maintain"},
+            lambda r: (r.permission, r.role) == ("write", "maintain"),
+        ),
+        (
+            "get_user",
+            ("a",),
+            {"id": 1, "login": "a"},
+            lambda r: r.username == "a",
+        ),
+        (
+            "list_check_runs",
+            (REPO, "abc"),
+            {"check_runs": [{"name": "ci", "status": "queued"}]},
+            lambda r: r[0].revision == "abc",
+        ),
+        (
+            "list_check_suites",
+            (REPO, "abc"),
+            {"check_suites": [{"id": 3, "status": "completed", "updated_at": NOW}]},
+            lambda r: r[0].suite_id == "3" and r[0].completed_at is not None,
+        ),
+        (
+            "get_combined_status",
+            (REPO, "abc"),
+            {
+                "state": "success",
+                "total_count": 1,
+                "statuses": [{"context": "ci", "state": "success"}],
+            },
+            lambda r: r.state == "success" and r.statuses[0].revision == "abc",
+        ),
+        (
+            "get_file_content",
+            (REPO, "a.py"),
+            {"encoding": "base64", "content": "eA=="},
+            lambda r: r == "eA==",
+        ),
+    ],
+)
+async def test_operations_return_normalized_results(
+    method, args, payload, check
+) -> None:
+    handler, _ = _respond(payload)
+    adapter = await _adapter(handler)
+    assert check(await getattr(adapter, method)(*args))
+    await adapter.close()
+
+
+@pytest.mark.parametrize(
+    "method, args",
+    [
+        ("add_assignees", (REPO, 1, ["a"])),
+        ("remove_assignees", (REPO, 1, ["a"])),
+        ("remove_label", (REPO, 1, "x")),
+        ("close_issue", (REPO, 1)),
+        ("update_comment", (REPO, "9", "b")),
+        ("request_reviewers", (REPO, 1, ["a"])),
+    ],
+)
+async def test_mutations_reach_github(method, args) -> None:
+    handler, seen = _respond({})
+    adapter = await _adapter(handler)
+    await getattr(adapter, method)(*args)
+    assert seen[0].url.path.startswith("/repos/hiero/sdk/")
+    await adapter.close()
+
+
+async def test_missing_file_is_none_but_traversal_is_rejected() -> None:
+    handler, seen = _respond({}, 404)
+    adapter = await _adapter(handler)
+
+    assert await adapter.get_file_content(REPO, "a.py") is None
+    with pytest.raises(ValueError):
+        await adapter.get_file_content(REPO, "../secrets")
+
+    assert len(seen) == 1
+    await adapter.close()

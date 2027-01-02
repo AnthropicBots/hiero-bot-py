@@ -1,0 +1,838 @@
+"""Normalized VCS adapter for GitHub, built on the GitHub transport client."""
+
+from __future__ import annotations
+
+import urllib.parse
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import datetime
+from typing import Any
+
+import httpx
+import jwt
+
+from app.vcs.auth import AuthContext
+from app.vcs.capabilities import VcsCapability
+from app.vcs.constants import MAX_PAGES
+from app.vcs.errors import (
+    VcsAuthenticationError,
+    VcsError,
+    VcsNotFoundError,
+    VcsPermissionError,
+    VcsProviderError,
+    VcsRateLimitError,
+    VcsResponseError,
+    VcsTransportError,
+    require_operation_capability,
+)
+from app.vcs.github import mapping
+from app.vcs.github.client import GitHubClient, GitHubPrivateKeyError
+from app.vcs.models import (
+    CiCheck,
+    CiCheckSuite,
+    CombinedCiStatus,
+    Commit,
+    Contributor,
+    Issue,
+    IssueComment,
+    Label,
+    PullRequest,
+    PullRequestFile,
+    RepositoryPermission,
+    Review,
+    TimelineEvent,
+)
+from app.vcs.types import RepositoryRef, TeamRef
+
+_NEW_LABEL_COLOR = "ededed"
+
+_CAPABILITIES = frozenset(
+    {
+        VcsCapability.ISSUES_READ,
+        VcsCapability.ISSUES_WRITE,
+        VcsCapability.PULL_REQUESTS_READ,
+        VcsCapability.REVIEWS_READ,
+        VcsCapability.REVIEWS_WRITE,
+        VcsCapability.COMMITS_READ,
+        VcsCapability.CONTRIBUTORS_READ,
+        VcsCapability.REPOSITORY_PERMISSIONS_READ,
+        VcsCapability.TEAMS_READ,
+        VcsCapability.CHECKS_READ,
+        VcsCapability.REPOSITORY_FILES_READ,
+    }
+)
+
+
+def _segment(value: str, name: str) -> str:
+    """Reject values that would change which URL a request reaches."""
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string")
+    if value in {"", ".", ".."} or any(c.isspace() or c in "/\\?#%" for c in value):
+        raise ValueError(f"{name} is not a valid path segment")
+    return value
+
+
+def _path(value: str, name: str) -> str:
+    """Validate a slash-separated path or revision and URL-encode it."""
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string")
+    if any(part in {"", ".", ".."} for part in value.split("/")):
+        raise ValueError(f"{name} contains an empty or traversal segment")
+    return urllib.parse.quote(value, safe="/")
+
+
+def _positive(value: int, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be an integer")
+    if value <= 0:
+        raise ValueError(f"{name} must be positive")
+    return value
+
+
+def _status_error(exc: httpx.HTTPStatusError, forge: str) -> VcsProviderError:
+    response = exc.response
+    status = response.status_code
+    error: type[VcsProviderError] = VcsProviderError
+    if status == 429 or (
+        status == 403
+        and (
+            "Retry-After" in response.headers
+            or response.headers.get("X-RateLimit-Remaining") == "0"
+            or "secondary rate limit" in response.text.lower()
+        )
+    ):
+        error = VcsRateLimitError
+    elif status == 401:
+        error = VcsAuthenticationError
+    elif status == 403:
+        error = VcsPermissionError
+    elif status == 404:
+        error = VcsNotFoundError
+    return error(
+        f"GitHub request failed with status {status}",
+        forge=forge,
+        status_code=status,
+    )
+
+
+class GitHubAdapter:
+    """Implements the VCS capability protocols for github.com.
+
+    The installation is taken from the ``github_installation_id`` credential
+    when present. Otherwise it is looked up from the repository or team and
+    cached. ``get_user`` has no scope to look up, so it needs the credential.
+    """
+
+    forge = "github.com"
+
+    def __init__(
+        self,
+        auth: AuthContext | None = None,
+        *,
+        client: GitHubClient | None = None,
+    ) -> None:
+        if auth is not None and client is not None:
+            raise ValueError("provide auth or client, not both")
+        self._client = client if client is not None else GitHubClient(auth)
+        self._installation_ids: dict[str, int] = {}
+
+    @property
+    def capabilities(self) -> frozenset[str]:
+        return _CAPABILITIES
+
+    @property
+    def client(self) -> GitHubClient:
+        """The provider-specific transport, for GitHub-only infrastructure."""
+        return self._client
+
+    async def close(self) -> None:
+        await self._client.close()
+
+    # Internals
+
+    def _require(
+        self,
+        operation: str,
+        *,
+        repository: RepositoryRef | None = None,
+        team: TeamRef | None = None,
+    ) -> None:
+        require_operation_capability(
+            self.capabilities,
+            operation,
+            forge=self.forge,
+            repository=repository,
+            team=team,
+        )
+
+    def _repo(self, operation: str, repository: RepositoryRef) -> str:
+        """Check capability and scope, then return the repository API path."""
+        self._require(operation, repository=repository)
+        _segment(repository.owner, "owner")
+        return f"/repos/{repository.owner}/{repository.name}"
+
+    @contextmanager
+    def _errors(self) -> Iterator[None]:
+        """Translate provider failures into the VCS error hierarchy."""
+        try:
+            yield
+        except VcsError:
+            raise
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404 and exc.request.url.path.endswith(
+                "/access_tokens"
+            ):
+                self._installation_ids.clear()
+            raise _status_error(exc, self.forge) from exc
+        except httpx.RequestError as exc:
+            raise VcsTransportError(
+                "GitHub could not be reached", forge=self.forge
+            ) from exc
+        except (jwt.PyJWTError, GitHubPrivateKeyError) as exc:
+            raise VcsAuthenticationError(
+                "GitHub App credentials are unusable", forge=self.forge
+            ) from exc
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise VcsResponseError(
+                f"Unexpected or incomplete GitHub response: {exc}",
+                forge=self.forge,
+            ) from exc
+
+    async def _installation(self, scope: RepositoryRef | TeamRef | None) -> int:
+        if self._client.installation_id is not None:
+            return self._client.installation_id
+        if isinstance(scope, RepositoryRef):
+            path = f"/repos/{scope.owner}/{scope.name}/installation"
+        elif isinstance(scope, TeamRef):
+            path = f"/orgs/{scope.organization}/installation"
+        else:
+            raise VcsAuthenticationError(
+                "This operation requires the github_installation_id credential",
+                forge=self.forge,
+            )
+
+        key = path.casefold()
+        if key not in self._installation_ids:
+            response = await self._client._http.get(
+                path, headers=self._client._app_headers()
+            )
+            response.raise_for_status()
+            self._installation_ids[key] = int(response.json()["id"])
+        return self._installation_ids[key]
+
+    async def _collect(
+        self,
+        path: str,
+        installation_id: int,
+        *,
+        params: dict[str, Any] | None = None,
+        limit: int | None = None,
+        keep: Callable[[dict[str, Any]], bool] = lambda item: True,
+    ) -> list[dict[str, Any]]:
+        """Page through a list, stopping at ``limit`` matches.
+
+        Raises instead of returning a silently truncated result.
+        """
+        per_page = 100
+        items: list[dict[str, Any]] = []
+        for page in range(1, MAX_PAGES + 1):
+            batch = await self._client.get(
+                path,
+                installation_id,
+                params={**(params or {}), "per_page": per_page, "page": page},
+            )
+            if not isinstance(batch, list):
+                raise TypeError(f"expected a list from {path}")
+            items.extend(item for item in batch if keep(item))
+            if limit is not None and len(items) >= limit:
+                return items[:limit]
+            if len(batch) < per_page:
+                return items
+        raise ValueError(f"pagination exceeded the page limit for {path}")
+
+    # IssuesCapability
+
+    async def count_assigned_open_issues(
+        self,
+        repository: RepositoryRef,
+        login: str,
+        *,
+        max_pages: int = MAX_PAGES,
+    ) -> int:
+        base = self._repo("issues.count_assigned_open_issues", repository)
+        _segment(login, "login")
+        _positive(max_pages, "max_pages")
+        with self._errors():
+            items = await self._client.paginate(
+                f"{base}/issues",
+                await self._installation(repository),
+                params={"assignee": login, "state": "open"},
+                max_pages=max_pages,
+                require_complete=True,
+            )
+            return sum(1 for item in items if "pull_request" not in item)
+
+    async def post_comment(
+        self, repository: RepositoryRef, issue_number: int, body: str
+    ) -> None:
+        self._repo("issues.post_comment", repository)
+        _positive(issue_number, "issue_number")
+        with self._errors():
+            await self._client.post_comment(
+                repository.owner,
+                repository.name,
+                issue_number,
+                body,
+                await self._installation(repository),
+            )
+
+    async def list_issue_comments(
+        self,
+        repository: RepositoryRef,
+        issue_number: int,
+        *,
+        require_complete: bool = False,
+    ) -> list[IssueComment]:
+        self._repo("issues.list_issue_comments", repository)
+        _positive(issue_number, "issue_number")
+        with self._errors():
+            items = await self._client.list_issue_comments(
+                repository.owner,
+                repository.name,
+                issue_number,
+                await self._installation(repository),
+                require_complete=require_complete,
+            )
+            return [
+                mapping.issue_comment(repository, issue_number, item) for item in items
+            ]
+
+    async def list_issue_timeline(
+        self, repository: RepositoryRef, issue_number: int
+    ) -> list[TimelineEvent]:
+        base = self._repo("issues.list_issue_timeline", repository)
+        _positive(issue_number, "issue_number")
+        with self._errors():
+            items = await self._collect(
+                f"{base}/issues/{issue_number}/timeline",
+                await self._installation(repository),
+            )
+            return [
+                mapping.timeline_event(repository, issue_number, item) for item in items
+            ]
+
+    async def update_comment(
+        self, repository: RepositoryRef, comment_id: str, body: str
+    ) -> None:
+        self._repo("issues.update_comment", repository)
+        if not isinstance(comment_id, str):
+            raise TypeError("comment_id must be a string")
+        if not (comment_id.isascii() and comment_id.isdigit()):
+            raise ValueError("comment_id must be a numeric GitHub identifier")
+        with self._errors():
+            await self._client.update_comment(
+                repository.owner,
+                repository.name,
+                int(comment_id),
+                body,
+                await self._installation(repository),
+            )
+
+    async def list_labels(self, repository: RepositoryRef) -> list[Label]:
+        base = self._repo("issues.list_labels", repository)
+        with self._errors():
+            items = await self._collect(
+                f"{base}/labels", await self._installation(repository)
+            )
+            return [mapping.label(repository, item) for item in items]
+
+    async def add_label(
+        self,
+        repository: RepositoryRef,
+        issue_number: int,
+        label: str,
+        *,
+        create_if_missing: bool = False,
+    ) -> bool:
+        base = self._repo("issues.add_label", repository)
+        _positive(issue_number, "issue_number")
+        with self._errors():
+            inst = await self._installation(repository)
+            args = (repository.owner, repository.name, issue_number, label, inst)
+            if await self._client.add_label(*args):
+                return True
+            if not create_if_missing:
+                return False
+            try:
+                await self._client.post(
+                    f"{base}/labels",
+                    inst,
+                    json={"name": label, "color": _NEW_LABEL_COLOR},
+                )
+            except httpx.HTTPStatusError as exc:
+                # 422 means another caller created it first.
+                if exc.response.status_code != 422:
+                    raise
+            return await self._client.add_label(*args)
+
+    async def remove_label(
+        self, repository: RepositoryRef, issue_number: int, label: str
+    ) -> None:
+        self._repo("issues.remove_label", repository)
+        _positive(issue_number, "issue_number")
+        with self._errors():
+            await self._client.remove_label(
+                repository.owner,
+                repository.name,
+                issue_number,
+                label,
+                await self._installation(repository),
+            )
+
+    async def add_assignees(
+        self, repository: RepositoryRef, issue_number: int, assignees: list[str]
+    ) -> None:
+        self._repo("issues.add_assignees", repository)
+        _positive(issue_number, "issue_number")
+        with self._errors():
+            await self._client.add_assignees(
+                repository.owner,
+                repository.name,
+                issue_number,
+                assignees,
+                await self._installation(repository),
+            )
+
+    async def remove_assignees(
+        self, repository: RepositoryRef, issue_number: int, assignees: list[str]
+    ) -> None:
+        self._repo("issues.remove_assignees", repository)
+        _positive(issue_number, "issue_number")
+        with self._errors():
+            await self._client.remove_assignees(
+                repository.owner,
+                repository.name,
+                issue_number,
+                assignees,
+                await self._installation(repository),
+            )
+
+    async def get_issue(self, repository: RepositoryRef, issue_number: int) -> Issue:
+        self._repo("issues.get_issue", repository)
+        _positive(issue_number, "issue_number")
+        with self._errors():
+            data = await self._client.get_issue(
+                repository.owner,
+                repository.name,
+                issue_number,
+                await self._installation(repository),
+            )
+            return mapping.issue(repository, data)
+
+    async def close_issue(self, repository: RepositoryRef, issue_number: int) -> None:
+        self._repo("issues.close_issue", repository)
+        _positive(issue_number, "issue_number")
+        with self._errors():
+            await self._client.close_issue(
+                repository.owner,
+                repository.name,
+                issue_number,
+                await self._installation(repository),
+            )
+
+    async def list_issues(
+        self,
+        repository: RepositoryRef,
+        *,
+        state: str | None = None,
+        assignee: str | None = None,
+        labels: tuple[str, ...] = (),
+        since: datetime | None = None,
+        until: datetime | None = None,
+        limit: int | None = None,
+    ) -> list[Issue]:
+        """List issues, excluding pull requests.
+
+        ``since`` and ``until`` bound the last update time, inclusively.
+        """
+        base = self._repo("issues.list_issues", repository)
+        for name, value in (("since", since), ("until", until)):
+            if value is not None and value.utcoffset() is None:
+                raise ValueError(f"{name} must be timezone-aware")
+        if limit is not None:
+            _positive(limit, "limit")
+        if isinstance(labels, str) or any("," in label for label in labels):
+            raise ValueError("labels must be a sequence of names without commas")
+
+        params: dict[str, Any] = {}
+        if state is not None:
+            params["state"] = state
+        if assignee is not None:
+            params["assignee"] = assignee
+        if labels:
+            params["labels"] = ",".join(labels)
+        if since is not None:
+            params["since"] = since.isoformat()
+
+        def keep(item: dict[str, Any]) -> bool:
+            if "pull_request" in item:
+                return False
+            return until is None or datetime.fromisoformat(item["updated_at"]) <= until
+
+        with self._errors():
+            items = await self._collect(
+                f"{base}/issues",
+                await self._installation(repository),
+                params=params,
+                limit=limit,
+                keep=keep,
+            )
+            return [mapping.issue(repository, item) for item in items]
+
+    # PullRequestsCapability
+
+    async def get_pull_request(
+        self, repository: RepositoryRef, pull_request_number: int
+    ) -> PullRequest:
+        self._repo("pull_requests.get_pull_request", repository)
+        _positive(pull_request_number, "pull_request_number")
+        with self._errors():
+            data = await self._client.get_pull_request(
+                repository.owner,
+                repository.name,
+                pull_request_number,
+                await self._installation(repository),
+            )
+            return mapping.pull_request(repository, data)
+
+    async def list_open_pull_requests(
+        self, repository: RepositoryRef, *, base: str | None = None
+    ) -> list[PullRequest]:
+        root = self._repo("pull_requests.list_open_pull_requests", repository)
+        params = {"state": "open"}
+        if base is not None:
+            params["base"] = base
+        with self._errors():
+            items = await self._collect(
+                f"{root}/pulls",
+                await self._installation(repository),
+                params=params,
+            )
+            return [mapping.pull_request(repository, item) for item in items]
+
+    async def list_pr_files(
+        self, repository: RepositoryRef, pull_request_number: int
+    ) -> list[PullRequestFile]:
+        """List changed files. GitHub itself returns at most 3000."""
+        base = self._repo("pull_requests.list_pr_files", repository)
+        _positive(pull_request_number, "pull_request_number")
+        with self._errors():
+            items = await self._collect(
+                f"{base}/pulls/{pull_request_number}/files",
+                await self._installation(repository),
+            )
+            return [
+                mapping.pull_request_file(repository, pull_request_number, item)
+                for item in items
+            ]
+
+    async def list_pr_commits(
+        self, repository: RepositoryRef, pull_request_number: int
+    ) -> list[Commit]:
+        """List commits. GitHub itself returns at most 250."""
+        base = self._repo("pull_requests.list_pr_commits", repository)
+        _positive(pull_request_number, "pull_request_number")
+        with self._errors():
+            items = await self._collect(
+                f"{base}/pulls/{pull_request_number}/commits",
+                await self._installation(repository),
+            )
+            return [mapping.commit(repository, item) for item in items]
+
+    async def list_pull_requests_for_commit(
+        self, repository: RepositoryRef, revision: str
+    ) -> list[PullRequest]:
+        self._repo("pull_requests.list_pull_requests_for_commit", repository)
+        encoded = _path(revision, "revision")
+        with self._errors():
+            items = await self._client.list_pull_requests_for_commit(
+                repository.owner,
+                repository.name,
+                encoded,
+                await self._installation(repository),
+            )
+            return [mapping.pull_request(repository, item) for item in items]
+
+    # ReviewsCapability
+
+    async def request_reviewers(
+        self,
+        repository: RepositoryRef,
+        pull_request_number: int,
+        reviewers: list[str],
+    ) -> None:
+        self._repo("reviews.request_reviewers", repository)
+        _positive(pull_request_number, "pull_request_number")
+        if not reviewers:
+            return
+        with self._errors():
+            await self._client.request_reviewers(
+                repository.owner,
+                repository.name,
+                pull_request_number,
+                reviewers,
+                await self._installation(repository),
+            )
+
+    async def list_pr_reviews(
+        self,
+        repository: RepositoryRef,
+        pull_request_number: int,
+        *,
+        max_pages: int = MAX_PAGES,
+    ) -> list[Review]:
+        base = self._repo("reviews.list_pr_reviews", repository)
+        _positive(pull_request_number, "pull_request_number")
+        _positive(max_pages, "max_pages")
+        with self._errors():
+            items = await self._client.paginate(
+                f"{base}/pulls/{pull_request_number}/reviews",
+                await self._installation(repository),
+                max_pages=max_pages,
+                require_complete=True,
+            )
+            return [
+                mapping.review(repository, pull_request_number, item) for item in items
+            ]
+
+    async def create_pr_review_comment(
+        self,
+        repository: RepositoryRef,
+        pull_request_number: int,
+        body: str,
+        path: str,
+        line: int,
+        revision: str,
+    ) -> None:
+        """Create an inline comment. Unlike the legacy client, failures raise."""
+        base = self._repo("reviews.create_pr_review_comment", repository)
+        _positive(pull_request_number, "pull_request_number")
+        _positive(line, "line")
+        with self._errors():
+            await self._client.post(
+                f"{base}/pulls/{pull_request_number}/comments",
+                await self._installation(repository),
+                json={
+                    "body": body,
+                    "path": path,
+                    "line": line,
+                    "side": "RIGHT",
+                    "commit_id": revision,
+                },
+            )
+
+    # CommitsContributorsCapability
+
+    async def list_commits(
+        self,
+        repository: RepositoryRef,
+        *,
+        path: str | None = None,
+        limit: int = 30,
+    ) -> list[Commit]:
+        base = self._repo("commits.list_commits", repository)
+        _positive(limit, "limit")
+        params = {"path": path} if path else None
+        with self._errors():
+            items = await self._collect(
+                f"{base}/commits",
+                await self._installation(repository),
+                params=params,
+                limit=limit,
+            )
+            return [mapping.commit(repository, item) for item in items]
+
+    async def get_user(self, login: str) -> Contributor:
+        self._require("contributors.get_user")
+        _segment(login, "login")
+        with self._errors():
+            data = await self._client.get_user(login, await self._installation(None))
+            user = mapping.contributor(data)
+            if user is None:
+                raise ValueError("empty user payload")
+            return user
+
+    async def get_collaborator_permission(
+        self, repository: RepositoryRef, login: str
+    ) -> RepositoryPermission:
+        base = self._repo(
+            "repository_permissions.get_collaborator_permission", repository
+        )
+        _segment(login, "login")
+        with self._errors():
+            data = await self._client.get(
+                f"{base}/collaborators/{login}/permission",
+                await self._installation(repository),
+            )
+            return RepositoryPermission(
+                repository=repository,
+                contributor=mapping.contributor(data.get("user"))
+                or Contributor(username=login),
+                permission=data["permission"],
+                role=data.get("role_name"),
+            )
+
+    async def get_collaborator_role(
+        self, repository: RepositoryRef, login: str
+    ) -> str | None:
+        self._repo("repository_permissions.get_collaborator_role", repository)
+        _segment(login, "login")
+        with self._errors():
+            return await self._client.get_collaborator_role(
+                repository.owner,
+                repository.name,
+                login,
+                await self._installation(repository),
+            )
+
+    async def list_team_members(self, team: TeamRef) -> list[Contributor]:
+        """List all members. Unlike the legacy client, failures raise."""
+        self._require("teams.list_team_members", team=team)
+        with self._errors():
+            items = await self._collect(
+                f"/orgs/{team.organization}/teams/{team.team}/members",
+                await self._installation(team),
+            )
+            return [user for item in items if (user := mapping.contributor(item))]
+
+    # ChecksCapability
+
+    async def list_check_runs(
+        self, repository: RepositoryRef, revision: str
+    ) -> list[CiCheck]:
+        self._repo("checks.list_check_runs", repository)
+        encoded = _path(revision, "revision")
+        with self._errors():
+            items = await self._client.list_check_runs(
+                repository.owner,
+                repository.name,
+                encoded,
+                await self._installation(repository),
+            )
+            return [mapping.check_run(repository, revision, item) for item in items]
+
+    async def list_check_suites(
+        self, repository: RepositoryRef, revision: str
+    ) -> list[CiCheckSuite]:
+        self._repo("checks.list_check_suites", repository)
+        encoded = _path(revision, "revision")
+        with self._errors():
+            items = await self._client.list_check_suites(
+                repository.owner,
+                repository.name,
+                encoded,
+                await self._installation(repository),
+            )
+            return [mapping.check_suite(repository, revision, item) for item in items]
+
+    async def get_combined_status(
+        self, repository: RepositoryRef, revision: str
+    ) -> CombinedCiStatus:
+        base = self._repo("checks.get_combined_status", repository)
+        url = f"{base}/commits/{_path(revision, 'revision')}/status"
+        with self._errors():
+            inst = await self._installation(repository)
+            statuses: list[dict[str, Any]] = []
+            for page in range(1, MAX_PAGES + 1):
+                data = await self._client.get(
+                    url, inst, params={"per_page": 100, "page": page}
+                )
+                batch = data["statuses"]
+                statuses.extend(batch)
+                if len(batch) < 100:
+                    break
+            else:
+                raise ValueError(f"pagination exceeded the page limit for {url}")
+            return CombinedCiStatus(
+                repository=repository,
+                revision=revision,
+                state=data["state"],
+                statuses=tuple(
+                    mapping.commit_status(repository, revision, item)
+                    for item in statuses
+                ),
+                total_count=data.get("total_count"),
+            )
+
+    # RepositoryFilesCapability
+
+    async def get_file_content(
+        self,
+        repository: RepositoryRef,
+        path: str,
+        *,
+        revision: str | None = None,
+    ) -> str | None:
+        """Return base64-encoded file content, or None if the file is absent."""
+        base = self._repo("repository_files.get_file_content", repository)
+        url = f"{base}/contents/{_path(path, 'path')}"
+        with self._errors():
+            inst = await self._installation(repository)
+            try:
+                data = await self._client.get(
+                    url, inst, params={"ref": revision} if revision else None
+                )
+            except httpx.HTTPStatusError as exc:
+                if (
+                    exc.response.status_code == 404
+                    and "/contents/" in exc.request.url.path
+                ):
+                    return None
+                raise
+            # Directories are lists; files over 1 MB have encoding "none".
+            if data.get("encoding") != "base64":
+                raise ValueError(f"{path} is not a file GitHub returns inline")
+            return data["content"]
+
+    # Provider-specific contracts. These are GitHub-only infrastructure calls
+    # and deliberately return raw payloads and raise transport errors.
+
+    async def list_installations(self) -> list[dict[str, Any]]:
+        return await self._client.list_installations()
+
+    async def list_installation_repos(
+        self, installation_id: int
+    ) -> list[dict[str, Any]]:
+        return await self._client.list_installation_repos(installation_id)
+
+    async def paginate(
+        self,
+        path: str,
+        installation_id: int,
+        *,
+        params: dict[str, Any] | None = None,
+        per_page: int = 100,
+        max_pages: int = MAX_PAGES,
+        extract: str | None = None,
+        require_complete: bool = False,
+    ) -> list[dict[str, Any]]:
+        return await self._client.paginate(
+            path,
+            installation_id,
+            params=params,
+            per_page=per_page,
+            max_pages=max_pages,
+            extract=extract,
+            require_complete=require_complete,
+        )
+
+    async def request(
+        self, method: str, path: str, installation_id: int, **kwargs: Any
+    ) -> Any:
+        return await self._client.request(method, path, installation_id, **kwargs)
+
+    async def get(self, path: str, installation_id: int, **kwargs: Any) -> Any:
+        return await self._client.get(path, installation_id, **kwargs)
+
+    async def post(self, path: str, installation_id: int, **kwargs: Any) -> Any:
+        return await self._client.post(path, installation_id, **kwargs)

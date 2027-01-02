@@ -1,4 +1,4 @@
-# app/github/client.py — Async GitHub API client
+# app/vcs/github/client.py — Async GitHub API client (provider transport)
 from __future__ import annotations
 
 import asyncio
@@ -16,6 +16,7 @@ from app.utils.logger import get_logger
 from app.utils.settings import settings
 from app.vcs.auth import AuthContext
 from app.vcs.constants import MAX_PAGES
+from app.vcs.errors import VcsAuthenticationError
 
 log = get_logger("github.client")
 
@@ -45,6 +46,25 @@ _PEM_MARKERS = [
 ]
 
 
+_CREDENTIAL_KEYS = frozenset(
+    {"github_app_id", "github_private_key", "github_installation_id"}
+)
+
+
+class GitHubPrivateKeyError(RuntimeError):
+    """The configured GitHub App private key is not a usable PEM."""
+
+
+def _positive_int_credential(value: object, name: str) -> str:
+    """Validate an integer-like credential and return it as a string."""
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise TypeError(f"{name} must be a string or integer")
+    text = str(value)
+    if not (text.isascii() and text.isdigit() and int(text) > 0):
+        raise ValueError(f"{name} must be a positive integer")
+    return text
+
+
 def _normalize_private_key(raw: str) -> str:
     """
     Normalize GITHUB_PRIVATE_KEY into a valid multi-line PEM.
@@ -63,7 +83,7 @@ def _normalize_private_key(raw: str) -> str:
         return key
 
     if "BEGIN" not in key or "END" not in key:
-        raise RuntimeError(
+        raise GitHubPrivateKeyError(
             "Invalid GITHUB_PRIVATE_KEY. Expected a PEM formatted private key."
         )
 
@@ -73,7 +93,7 @@ def _normalize_private_key(raw: str) -> str:
 
             return f"{header}\n{body}\n{footer}"
 
-    raise RuntimeError(
+    raise GitHubPrivateKeyError(
         "Unsupported GITHUB_PRIVATE_KEY format. "
         "Supported PEM types are:\n"
         "- RSA PRIVATE KEY\n"
@@ -83,13 +103,25 @@ def _normalize_private_key(raw: str) -> str:
 
 
 class GitHubClient:
-    """Async GitHub App client. Generates installation tokens on demand."""
+    """Async GitHub App client. Generates installation tokens on demand.
+
+    App credentials come from ``auth`` when it supplies them, otherwise from
+    application settings. A context must supply both App credentials or
+    neither; they are never mixed with the settings values.
+    """
+
+    forge = "github.com"
 
     def __init__(self, auth: AuthContext | None = None) -> None:
         if auth is not None and not isinstance(auth, AuthContext):
             raise TypeError("auth must be an AuthContext or None")
 
-        self._auth = auth
+        self._auth_expires_at = auth.expires_at if auth is not None else None
+        self._app_credentials: tuple[str, str] | None = None
+        self.installation_id: int | None = None
+        if auth is not None:
+            self._load_credentials(auth)
+
         self._installation_tokens: dict[int, tuple[str, float]] = {}
         # Per-installation asyncio locks to prevent thundering herd / race conditions
         self._refresh_locks: dict[int, asyncio.Lock] = {}
@@ -102,25 +134,51 @@ class GitHubClient:
             timeout=20.0,
         )
 
-    @property
-    def forge(self) -> str:
-        return "github.com"
-
     # Auth
 
-    def _make_jwt(self) -> str:
-        now = int(time.time())
-        credentials = self._auth.credentials if self._auth is not None else {}
-        app_id = credentials.get("github_app_id", settings.github_app_id)
-        private_key = credentials.get(
-            "github_private_key",
-            settings.github_private_key,
-        )
+    def _load_credentials(self, auth: AuthContext) -> None:
+        credentials = auth.credentials
+        unknown = set(credentials) - _CREDENTIAL_KEYS
+        if unknown:
+            raise ValueError(f"Unknown GitHub credential keys: {sorted(unknown)}")
 
-        if isinstance(app_id, bool) or not isinstance(app_id, (str, int)):
-            raise TypeError("github_app_id must be a string or integer")
+        if "github_installation_id" in credentials:
+            self.installation_id = int(
+                _positive_int_credential(
+                    credentials["github_installation_id"], "github_installation_id"
+                )
+            )
+
+        app_keys = {"github_app_id", "github_private_key"} & set(credentials)
+        if not app_keys:
+            return
+        if len(app_keys) != 2:
+            raise ValueError(
+                "github_app_id and github_private_key must be supplied together"
+            )
+
+        app_id = _positive_int_credential(credentials["github_app_id"], "github_app_id")
+        private_key = credentials["github_private_key"]
         if not isinstance(private_key, str):
             raise TypeError("github_private_key must be a string")
+        self._app_credentials = (app_id, _normalize_private_key(private_key))
+
+    def _require_unexpired_auth(self) -> None:
+        if (
+            self._auth_expires_at is not None
+            and time.time() >= self._auth_expires_at.timestamp()
+        ):
+            raise VcsAuthenticationError(
+                "The GitHub AuthContext has expired", forge=self.forge
+            )
+
+    def _make_jwt(self) -> str:
+        self._require_unexpired_auth()
+        now = int(time.time())
+        app_id, private_key = self._app_credentials or (
+            str(settings.github_app_id),
+            settings.github_private_key,
+        )
 
         payload = {
             "iat": now - 60,
@@ -137,6 +195,9 @@ class GitHubClient:
         )
 
     async def _installation_token(self, installation_id: int) -> str:
+        # A cached token must not outlive the context that produced it.
+        self._require_unexpired_auth()
+
         # Initial cache check outside lock
         token, expires_at = self._installation_tokens.get(installation_id, ("", 0.0))
         if token and time.time() < expires_at - 60:

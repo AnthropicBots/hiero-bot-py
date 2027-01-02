@@ -49,7 +49,7 @@ The VCS foundation is organized under `app/vcs/`.
 | `errors.py` | Typed VCS errors and capability/forge validation helpers |
 | `auth.py` | Authentication context and contributor identity boundaries |
 | `registry.py` | Provider factory registration, client creation, and lifecycle |
-| `providers/` | Provider adapter implementations |
+| `github/` | GitHub transport client, payload mapping and adapter |
 
 Provider-specific operations belong behind provider adapters. Common workflows
 should not depend on raw provider API payloads.
@@ -332,6 +332,29 @@ architecture documentation.
 Move the existing GitHub implementation behind the provider contracts.
 Preserve GitHub App authentication, OAuth, token handling, pagination,
 retries, rate limits, and existing API behavior.
+
+#### Phase 2 implementation notes
+
+- `GitHubClient` is the GitHub transport and keeps the existing behavior.
+  `app/github/client.py` re-exports it until Phase 4.
+- `GitHubAdapter` implements the capability and provider-specific protocols
+  on top of the transport and is what the registry creates. Application code
+  does not use the registry yet.
+- Protocol methods take no installation identifier. The adapter uses the
+  `github_installation_id` credential if present, and otherwise looks the
+  installation up from the repository or team. `get_user` requires the
+  credential.
+- Normalized operations raise `VcsError` subclasses. Provider-specific
+  installation, pagination and raw API methods raise transport errors.
+- OAuth sign-in and account sync (`app/auth/`) keep calling GitHub directly.
+  They authenticate users rather than the App, so moving them is deferred.
+
+Phase 3 must resolve these differences before migrating workflows:
+
+- `Contributor` has no account type; `PullRequest` has no mergeability fields.
+- `list_issues` has no sort order and excludes pull requests.
+- `list_pr_files` and `list_pr_commits` inherit GitHub's limits of 3000 files
+  and 250 commits.
 
 ### Phase 3 — Application and data migration
 
