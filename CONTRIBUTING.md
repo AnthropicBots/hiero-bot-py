@@ -40,6 +40,14 @@ When adding new functionality:
 - Update documentation if user-facing behavior changes.
 - Avoid unrelated formatting or refactoring changes in the same pull request.
 
+If your change adds, removes, or renames a field in `app/config/schema.py`, regenerate the configuration reference and commit the result:
+
+```bash
+python scripts/gen_config_reference.py
+```
+
+`tests/unit/test_config_reference.py` fails if `hiero-bot.reference.yml` or `hiero-bot.schema.json` drifts from what the schema currently produces.
+
 ## Run the Development Checks
 
 Before opening a pull request, ensure all checks pass.
