@@ -78,6 +78,10 @@ class IssuesCapability(CapabilityProvider, Protocol):
     and the owning client's forge identity to the helper.
 
     Read operations use issues.read; mutations use issues.write.
+
+    List operations, here and in the other capability protocols, return the
+    complete result or raise. Partial results are returned only when the
+    caller asks, with ``limit`` or ``require_complete=False``.
     """
 
     async def count_assigned_open_issues(
@@ -100,7 +104,7 @@ class IssuesCapability(CapabilityProvider, Protocol):
         repository: RepositoryRef,
         issue_number: int,
         *,
-        require_complete: bool = False,
+        require_complete: bool = True,
     ) -> list[IssueComment]: ...
 
     async def list_issue_timeline(
@@ -277,7 +281,13 @@ class CommitsContributorsCapability(CapabilityProvider, Protocol):
         limit: int = 30,
     ) -> list[Commit]: ...
 
-    async def get_user(self, login: str) -> Contributor: ...
+    async def get_user(self, login: str) -> Contributor:
+        """Fetch a user outside any repository.
+
+        A client that cannot authenticate a global request must not advertise
+        contributors.read.
+        """
+        ...
 
     async def get_collaborator_permission(
         self,

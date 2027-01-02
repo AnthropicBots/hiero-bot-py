@@ -561,14 +561,42 @@ class WorkflowsConfig(BaseModel):
     )
 
 
+DEFAULT_FORGE = "github.com"
+
+# Forge prefixes a config may use, mapped to the forge they name. Only forges
+# with an adapter belong here.
+CONFIG_FORGES = {"github": DEFAULT_FORGE, "github.com": DEFAULT_FORGE}
+
+
 class RepoConfig(BaseModel):
-    repo: str = Field(pattern=r"^[a-zA-Z0-9_.\-]+/[a-zA-Z0-9_.\-]+$")
+    # "owner/repository", optionally prefixed with a forge: "github:owner/repo".
+    repo: str = Field(
+        pattern=r"^(?:[a-zA-Z0-9.\-]+:)?[a-zA-Z0-9_.\-]+/[a-zA-Z0-9_.\-]+$"
+    )
     workflows: WorkflowsConfig = Field(default_factory=WorkflowsConfig)
     difficulty_labels: DifficultyLabels = Field(default_factory=DifficultyLabels)
     teams: TeamsConfig = Field(default_factory=TeamsConfig)
     branding: BrandingConfig = Field(default_factory=BrandingConfig)
     labels: LabelsConfig = Field(default_factory=LabelsConfig)
     messages: MessagesConfig = Field(default_factory=MessagesConfig)
+
+    @field_validator("repo")
+    @classmethod
+    def _require_supported_forge(cls, value: str) -> str:
+        prefix, separator, _ = value.partition(":")
+        if separator and prefix.casefold() not in CONFIG_FORGES:
+            raise ValueError(f"unsupported forge {prefix!r}")
+        return value
+
+    @property
+    def forge(self) -> str:
+        prefix, separator, _ = self.repo.partition(":")
+        return CONFIG_FORGES[prefix.casefold()] if separator else DEFAULT_FORGE
+
+    @property
+    def repo_full_name(self) -> str:
+        """``owner/repository`` without any forge prefix."""
+        return self.repo.rpartition(":")[2]
 
     @property
     def stale_label(self) -> str:

@@ -652,3 +652,72 @@ async def test_invalid_input_never_reaches_github(method, args) -> None:
 
     assert seen == []
     await adapter.close()
+
+
+async def test_get_user_uses_the_supplied_installation_without_a_lookup() -> None:
+    handler, seen = _respond({"id": 1, "login": "alice"})
+    adapter = await _adapter(handler)
+
+    assert (await adapter.get_user("alice")).username == "alice"
+    assert [request.url.path for request in seen] == ["/users/alice"]
+    await adapter.close()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"state": "success"},
+        {"state": "success", "statuses": {}},
+        {"state": "success", "statuses": ["ci"]},
+    ],
+)
+async def test_malformed_statuses_become_response_errors(payload) -> None:
+    handler, _ = _respond(payload)
+    adapter = await _adapter(handler)
+    with pytest.raises(VcsResponseError):
+        await adapter.get_combined_status(REPO, "abc")
+    await adapter.close()
+
+
+async def test_comments_are_complete_by_default(monkeypatch) -> None:
+    handler, _ = _respond([{"id": i} for i in range(100)])
+    adapter = await _adapter(handler)
+    original = adapter.client.paginate
+
+    async def two_pages(*args, **kwargs):
+        return await original(*args, **{**kwargs, "max_pages": 2})
+
+    monkeypatch.setattr(adapter.client, "paginate", two_pages)
+
+    with pytest.raises(VcsResponseError):
+        await adapter.list_issue_comments(REPO, 1)
+    partial = await adapter.list_issue_comments(REPO, 1, require_complete=False)
+    assert len(partial) == 200
+    await adapter.close()
+
+
+@pytest.mark.parametrize(
+    "method, cap, field",
+    [("list_pr_commits", 250, "commits"), ("list_pr_files", 3000, "changed_files")],
+)
+@pytest.mark.parametrize("extra", [0, 1])
+async def test_github_pull_request_caps_are_detected(method, cap, field, extra) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/pulls/1"):
+            return httpx.Response(200, json={field: cap + extra})
+        start = (int(request.url.params["page"]) - 1) * 100
+        return httpx.Response(
+            200,
+            json=[
+                {"sha": str(i), "filename": str(i)}
+                for i in range(start, min(start + 100, cap))
+            ],
+        )
+
+    adapter = await _adapter(handler)
+    if extra:
+        with pytest.raises(VcsResponseError):
+            await getattr(adapter, method)(REPO, 1)
+    else:
+        assert len(await getattr(adapter, method)(REPO, 1)) == cap
+    await adapter.close()

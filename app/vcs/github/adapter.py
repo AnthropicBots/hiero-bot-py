@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import urllib.parse
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
@@ -46,6 +46,10 @@ from app.vcs.models import (
 from app.vcs.types import RepositoryRef, TeamRef
 
 _NEW_LABEL_COLOR = "ededed"
+
+# GitHub cuts these pull request collections off without saying so.
+_MAX_PR_COMMITS = 250
+_MAX_PR_FILES = 3000
 
 _CAPABILITIES = frozenset(
     {
@@ -245,6 +249,35 @@ class GitHubAdapter:
                 self._installation_ids[key] = int(data["id"])
             return self._installation_ids[key]
 
+    async def _pages(
+        self,
+        path: str,
+        installation_id: int,
+        *,
+        params: dict[str, Any] | None = None,
+        extract: str | None = None,
+    ) -> AsyncIterator[tuple[Any, list[dict[str, Any]]]]:
+        """Yield each payload and its validated items.
+
+        Raises instead of returning a silently truncated result.
+        """
+        per_page = 100
+        for page in range(1, MAX_PAGES + 1):
+            data = await self._client.get(
+                path,
+                installation_id,
+                params={**(params or {}), "per_page": per_page, "page": page},
+            )
+            batch = data[extract] if extract else data
+            if not isinstance(batch, list) or not all(
+                isinstance(item, dict) for item in batch
+            ):
+                raise TypeError(f"expected a list of objects from {path}")
+            yield data, batch
+            if len(batch) < per_page:
+                return
+        raise ValueError(f"pagination exceeded the page limit for {path}")
+
     async def _collect(
         self,
         path: str,
@@ -254,26 +287,30 @@ class GitHubAdapter:
         limit: int | None = None,
         keep: Callable[[dict[str, Any]], bool] = lambda item: True,
     ) -> list[dict[str, Any]]:
-        """Page through a list, stopping at ``limit`` matches.
-
-        Raises instead of returning a silently truncated result.
-        """
-        per_page = 100
+        """Collect a list endpoint, stopping at ``limit`` matches."""
         items: list[dict[str, Any]] = []
-        for page in range(1, MAX_PAGES + 1):
-            batch = await self._client.get(
-                path,
-                installation_id,
-                params={**(params or {}), "per_page": per_page, "page": page},
-            )
-            if not isinstance(batch, list):
-                raise TypeError(f"expected a list from {path}")
+        async for _, batch in self._pages(path, installation_id, params=params):
             items.extend(item for item in batch if keep(item))
             if limit is not None and len(items) >= limit:
                 return items[:limit]
-            if len(batch) < per_page:
-                return items
-        raise ValueError(f"pagination exceeded the page limit for {path}")
+        return items
+
+    async def _require_whole_pull_request(
+        self,
+        repository: RepositoryRef,
+        number: int,
+        installation_id: int,
+        field: str,
+        received: int,
+    ) -> None:
+        """Compare a capped collection with the pull request's own count."""
+        data = await self._client.get_pull_request(
+            repository.owner, repository.name, number, installation_id
+        )
+        if data[field] > received:
+            raise ValueError(
+                f"GitHub returned {received} of {data[field]} {field.replace('_', ' ')}"
+            )
 
     # IssuesCapability
 
@@ -317,7 +354,7 @@ class GitHubAdapter:
         repository: RepositoryRef,
         issue_number: int,
         *,
-        require_complete: bool = False,
+        require_complete: bool = True,
     ) -> list[IssueComment]:
         self._repo("issues.list_issue_comments", repository)
         _positive(issue_number, "issue_number")
@@ -556,14 +593,18 @@ class GitHubAdapter:
     async def list_pr_files(
         self, repository: RepositoryRef, pull_request_number: int
     ) -> list[PullRequestFile]:
-        """List changed files. GitHub itself returns at most 3000."""
+        """List changed files; raises if GitHub cut the list at 3000."""
         base = self._repo("pull_requests.list_pr_files", repository)
         _positive(pull_request_number, "pull_request_number")
         with self._errors():
+            inst = await self._installation(repository)
             items = await self._collect(
-                f"{base}/pulls/{pull_request_number}/files",
-                await self._installation(repository),
+                f"{base}/pulls/{pull_request_number}/files", inst
             )
+            if len(items) >= _MAX_PR_FILES:
+                await self._require_whole_pull_request(
+                    repository, pull_request_number, inst, "changed_files", len(items)
+                )
             return [
                 mapping.pull_request_file(repository, pull_request_number, item)
                 for item in items
@@ -572,14 +613,18 @@ class GitHubAdapter:
     async def list_pr_commits(
         self, repository: RepositoryRef, pull_request_number: int
     ) -> list[Commit]:
-        """List commits. GitHub itself returns at most 250."""
+        """List commits; raises if GitHub cut the list at 250."""
         base = self._repo("pull_requests.list_pr_commits", repository)
         _positive(pull_request_number, "pull_request_number")
         with self._errors():
+            inst = await self._installation(repository)
             items = await self._collect(
-                f"{base}/pulls/{pull_request_number}/commits",
-                await self._installation(repository),
+                f"{base}/pulls/{pull_request_number}/commits", inst
             )
+            if len(items) >= _MAX_PR_COMMITS:
+                await self._require_whole_pull_request(
+                    repository, pull_request_number, inst, "commits", len(items)
+                )
             return [mapping.commit(repository, item) for item in items]
 
     async def list_pull_requests_for_commit(
@@ -783,16 +828,8 @@ class GitHubAdapter:
         with self._errors():
             inst = await self._installation(repository)
             statuses: list[dict[str, Any]] = []
-            for page in range(1, MAX_PAGES + 1):
-                data = await self._client.get(
-                    url, inst, params={"per_page": 100, "page": page}
-                )
-                batch = data["statuses"]
+            async for data, batch in self._pages(url, inst, extract="statuses"):
                 statuses.extend(batch)
-                if len(batch) < 100:
-                    break
-            else:
-                raise ValueError(f"pagination exceeded the page limit for {url}")
             return CombinedCiStatus(
                 repository=repository,
                 revision=revision,

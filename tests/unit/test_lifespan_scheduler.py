@@ -35,7 +35,7 @@ async def test_scheduler_starts_in_development_when_enabled(monkeypatch):
 
     with (
         patch.object(main_module, "init_db", new=AsyncMock()),
-        patch.object(main_module, "GitHubClient", return_value=MagicMock(close=AsyncMock())),
+        patch("app.vcs.github.adapter.GitHubClient", return_value=MagicMock(close=AsyncMock())),
         patch.object(main_module, "ConfigLoader", return_value=MagicMock()),
         patch.object(main_module, "BotScheduler", return_value=mock_scheduler),
     ):
@@ -59,7 +59,7 @@ async def test_scheduler_does_not_start_when_disabled(monkeypatch):
 
     with (
         patch.object(main_module, "init_db", new=AsyncMock()),
-        patch.object(main_module, "GitHubClient", return_value=MagicMock(close=AsyncMock())),
+        patch("app.vcs.github.adapter.GitHubClient", return_value=MagicMock(close=AsyncMock())),
         patch.object(main_module, "ConfigLoader", return_value=MagicMock()),
         patch.object(main_module, "BotScheduler", return_value=mock_scheduler),
     ):

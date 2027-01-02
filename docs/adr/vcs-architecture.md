@@ -338,8 +338,14 @@ retries, rate limits, and existing API behavior.
 - `GitHubClient` is the GitHub transport and keeps the existing behavior.
   `app/github/client.py` re-exports it until Phase 4.
 - `GitHubAdapter` implements the capability and provider-specific protocols
-  on top of the transport and is what the registry creates. Application code
-  does not use the registry yet.
+  on top of the transport and is what the registry creates. Application
+  startup creates it through the registry, which also closes it. Workflows
+  still use the adapter's transport.
+- A config's `repo` accepts an optional `github:` prefix. `ConfigLoader`
+  takes a forge when loading or invalidating, and caches each forge
+  separately.
+- List operations return complete results or raise, including at GitHub's
+  limits of 3000 files and 250 commits per pull request.
 - Protocol methods take no installation identifier. The adapter uses the
   `github_installation_id` credential if present, and otherwise looks the
   installation up from the repository or team, with the transport's retry
@@ -356,8 +362,8 @@ Phase 3 must resolve these differences before migrating workflows:
 
 - `Contributor` has no account type; `PullRequest` has no mergeability fields.
 - `list_issues` has no sort order and excludes pull requests.
-- `list_pr_files` and `list_pr_commits` inherit GitHub's limits of 3000 files
-  and 250 commits.
+- Webhook dispatch does not yet pass a forge to `ConfigLoader`; every event
+  is treated as GitHub.
 
 ### Phase 3 — Application and data migration
 
