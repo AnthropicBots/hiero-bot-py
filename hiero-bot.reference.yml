@@ -1,0 +1,578 @@
+# Hydra Maintainer configuration reference
+#
+# This is the COMPLETE reference: every configurable option, at its default
+# value. Copy only the settings you actually want to change into your own
+# .github/hiero-bot.yml — that file should stay lean; this one documents
+# what exists.
+#
+# Generated from app/config/schema.py by scripts/gen_config_reference.py.
+# Do not hand-edit this file: run the generator again after changing the
+# Pydantic models, which remain the single source of truth for every
+# default, type, and constraint below.
+
+
+# Repository identifier: "owner/repository", optionally prefixed
+# with a forge name ("github:owner/repository"). There is no
+# default — every installation must set its own. The value below is
+# an example, not a real default.
+repo: your-org/your-repo
+
+# Every bot workflow. Each one can be turned fully off with its own `enabled`.
+workflows:
+
+  # Runs when a new contributor interacts with an issue or PR for the
+  # first time: posts a welcome comment, optionally gates /assign on a
+  # signed CLA, and can auto-assign a mentor.
+  onboarding:
+    enabled: true
+
+    # When true, a heuristic login check runs on top of GitHub's own
+    # `type: Bot` flag, to catch bot accounts that present as `User`.
+    # When false, only accounts GitHub itself reports as Bot are skipped.
+    check_human_contributors: true
+
+    # Gate /assign on the contributor's login appearing in
+    # `cla_signatures_file`. Fails closed: a missing or unreadable
+    # signature file blocks assignment rather than waving it through.
+    require_signed_cla: false
+    cla_signatures_file: .github/cla-signatures.json
+
+    # Linked in the CLA-required message. Null disables the link.
+    cla_document_url: null
+
+    # Post the welcome comment only the first time a contributor is seen
+    # in this repository, not on every subsequent issue/PR.
+    welcome_first_time_only: true
+    minimum_account_age_days: 0
+    minimum_public_contributions: 0
+
+    # Maximum number of open issues one contributor may hold in this
+    # repository at once. Null means unlimited.
+    max_concurrent_assignments: null
+    auto_assign_mentor: false
+
+    # How a mentor is picked when `auto_assign_mentor` is on:
+    # round-robin, least-busy, or expertise-match.
+    mentor_assignment_strategy: round-robin
+
+    # Null uses the `messages.welcome` template below.
+    welcome_message: null
+
+    # Extra bullet points appended to the welcome comment, e.g. links to
+    # a contributing guide. Empty by default.
+    onboarding_checklist: []
+
+  # Everything that reacts to pull request events.
+  pull_request:
+    enabled: true
+
+    # Optional AI-assisted code review. `provider: auto` picks the first
+    # configured backend in the registry's order; naming one explicitly
+    # (anthropic/openai/ollama) fails loudly if that backend isn't
+    # configured, rather than silently reviewing with a different model.
+    ai_review:
+      enabled: false
+
+      # Backend-specific model identifier, used as-is by whichever `provider` is selected.
+      model: claude-sonnet-4-20250514
+      max_comments: 5
+
+      # Which categories of issue the review looks for: security, performance, style, logic, tests.
+      focus_areas: [security, logic]
+      provider: auto
+
+      # Retries apply only to transient backend errors; a missing API key is never retried.
+      max_retries: 2
+
+      # Maximum time allowed for each backend request, in seconds.
+      timeout_seconds: 60
+
+    # Pass/fail checks a PR must clear (tests present, DCO sign-off,
+    # etc.) before it's treated as mergeable-quality. Independent of PR
+    # health scoring below.
+    quality_gates:
+      require_tests: true
+
+      # Glob patterns a changed file must match to count as a test file for
+      # this gate. Null uses the same built-in multi-language default
+      # patterns as `pr_health.signals.tests` below.
+      test_file_patterns: ['**/*.test.*', '**/*.spec.*', '**/test/**/*', '**/tests/**/*', '**/__tests__/**/*', '**/test_*.py', '**/*_test.py', '**/*_test.go', '**/test_*.rb', '**/*_test.rb', '**/*_spec.rb', '**/*_test.rs', '**/*Test.java', '**/Test*.java', '**/*Tests.java', '**/*Test.swift', '**/*Tests.swift', '**/*Test.kt', '**/*Test.php', '**/*Test.cs', '**/*Tests.cs', '**/test_*.c', '**/*_test.c', '**/test_*.cc', '**/*_test.cc', '**/test_*.cpp', '**/*_test.cpp', '**/test_*.cxx', '**/*_test.cxx']
+      require_dco: true
+      require_gpg_signature: false
+
+      # Null means no limit on how many files a PR may touch.
+      max_files_changed: null
+      require_changelog_entry: false
+      require_linked_issue: false
+
+      # Regular expression the PR's source branch name must match. Null
+      # disables this check. Patterns are validated at config-load time for
+      # safety against catastrophic backtracking.
+      allowed_branch_pattern: null
+    auto_label: true
+    reviewer_recommendation: true
+
+    # Adds a label when a PR has merge conflicts and removes it once
+    # resolved. The label itself must already exist in the repo — see
+    # labels: below; it is never created automatically.
+    conflict_label:
+      enabled: false
+
+  # Contributor milestones and role-eligibility suggestions. Neither
+  # grants GitHub permissions — both are suggest-only comments; any
+  # actual promotion is the repo owner's decision.
+  progression:
+    enabled: true
+    recommend_issues_after_merge: true
+    recommendation_count: 3
+
+    # Three fixed roles — triager, admin, maintainer. The names are not
+    # configurable (they mirror GitHub's own permission vocabulary so
+    # contributors recognize them), but every threshold under each role
+    # is. A contributor is eligible for the highest role whose merged-PR,
+    # review, and active-day thresholds are all met. `min_active_days` is
+    # measured over a rolling 1-year window, recomputed each time a
+    # contributor's progression is evaluated (on their merged PRs) — the
+    # highest count observed at any such evaluation is persisted and used
+    # for every eligibility check after that. So a threshold, once met at
+    # some evaluation, stays met even if the rolling window's own count
+    # later drops from inactivity; it does not update continuously as
+    # activity happens between evaluations.
+    roles:
+      triager:
+        min_merged_prs: 50
+        min_reviews: 25
+        min_active_days: 30
+      admin:
+        min_merged_prs: 70
+        min_reviews: 50
+        min_active_days: 60
+      maintainer:
+        min_merged_prs: 100
+        min_reviews: 50
+        min_active_days: 90
+    celebrate_milestones: true
+
+    # Merge counts that fire a default congratulatory comment (uses the
+    # `messages.milestone` template below). Superseded per-threshold by
+    # `milestones` when both name the same count.
+    milestone_thresholds: [1, 5, 10, 25, 50]
+
+    # Optional custom milestones, overriding or extending
+    # `milestone_thresholds` with their own message text, e.g.:
+    #   - at: 10
+    #     message: "{author} just merged PR number {merged_prs}!"
+    # Only `{author}` and `{merged_prs}` are supported placeholders.
+    # Null (the default) uses `milestone_thresholds` with the standard
+    # message for every threshold.
+    milestones: null
+      # Example (the list itself is empty by default):
+      # - at: 10
+        # message: '{author} just merged PR number {merged_prs}!'
+
+  # Off by default: this workflow closes issues and unassigns inactive
+  # contributors, so a config that never mentions it must not switch
+  # it on. When enabled, it marks issues stale after
+  # `stale_issue_days` and closes them `close_stale_after_days` later
+  # unless they carry an `exempt_labels` entry.
+  issue_management:
+    enabled: false
+    stale_issue_days: 60
+    close_stale_after_days: 7
+    stale_label: stale
+
+    # Issues carrying any of these labels are never marked stale or closed by this workflow.
+    exempt_labels: [pinned, security, in-progress]
+    auto_unassign_inactive_days: 14
+
+    # Other bots (CI, Dependabot, etc.) don't reset the inactivity timer
+    # by default. Opt in if bot comments should count as activity.
+    count_bot_comments_as_activity: false
+
+    # When a listed label is applied to an issue, notify the named team.
+    # Empty by default — no escalation rules. Shown below is the shape of
+    # one entry if you add any (the list itself stays empty unless you
+    # add entries in your own `.github/hiero-bot.yml`).
+    label_escalation_rules: []
+      # Example (the list itself is empty by default):
+      # - label: security
+        # notify_team: security-team
+
+  # Scores each pull request on a weighted set of signals and posts a
+  # scorecard comment. A signal with `enabled: false` is dropped and
+  # the remaining enabled signals' weights are renormalized to sum
+  # to 1 — this never changes numeric weights below, only which ones
+  # count at scoring time.
+  pr_health:
+    enabled: true
+    signals:
+
+      # Did the PR touch a recognized test file? `test_file_patterns: null`
+      # uses the built-in multi-language default patterns (Python, Go,
+      # Ruby, JS/TS, etc.). If every changed file matches `skip_when_only`
+      # (docs-only PR), this signal is dropped entirely for that PR rather
+      # than scored as a failure.
+      tests:
+
+        # Relative weight in the score (default signal weights sum to 1:
+        # tests 0.30, ci_passing 0.30, dco 0.20, linked_issue 0.20). Weights
+        # of disabled or dropped signals are not redistributed at config
+        # time — see `pr_health` above for the renormalization that happens
+        # per-PR at scoring time instead.
+        weight: 0.3
+        enabled: true
+
+        # Null uses the built-in multi-language default patterns (Python, Go, Ruby, JS/TS, etc.).
+        test_file_patterns: null
+
+        # If every changed file matches one of these globs (a docs-only PR), this signal is dropped from the score entirely rather than scored as a failure.
+        skip_when_only: [docs/**, '**/*.md', '**/*.rst', '**/*.adoc']
+
+      # All CI checks for the PR's current commit must pass for this to
+      # score 1; any failure scores 0. The bot waits indefinitely for CI
+      # to conclude before posting — it never posts a partial score. If a
+      # PR has no CI checks at all, this signal is dropped and the rest
+      # score normally.
+      ci_passing:
+        weight: 0.3
+        enabled: true
+
+      # Did every commit carry a DCO sign-off line?
+      dco:
+        weight: 0.2
+        enabled: true
+
+      # Does the PR body reference a closing issue with one of: close(s),
+      # fix(es), resolve(s), optionally followed by a colon, then #<number>
+      # (e.g. "Fixes #123")? A body edit updates what's *displayed* for
+      # this signal but never changes the posted score — only a new commit
+      # re-scores a PR.
+      linked_issue:
+        weight: 0.2
+        enabled: true
+
+    # Post the scorecard comment only when the score is below this (0-100).
+    comment_below: 60
+
+    # Score at or above this applies `labels.health_healthy` instead of `labels.health_needs_work`.
+    healthy_at_or_above: 75
+
+  # Off by default. Labels each PR S/M/L/XL from its raw
+  # additions+deletions diff count (`measure: total`, the only
+  # supported value today). Adds one size label and removes the other
+  # three; applies a label only if it already exists in the repo.
+  pr_size:
+    enabled: false
+    measure: total
+
+    # Upper bound (inclusive) of changed-line count for S, M, and L;
+    # anything above `l` is XL. Must strictly increase from S to M to L.
+    buckets:
+      s: 49
+      m: 199
+      l: 499
+
+    # Glob patterns whose changed lines are excluded from the size count. Empty by default (the full raw diff counts).
+    ignore_paths: []
+
+  # Off by default. Picks reviewer(s) from `availability_file` when a
+  # PR opens.
+  reviewer_assignment:
+    enabled: false
+
+    # Path (relative to the repo root) of the YAML file listing which reviewers are currently available.
+    availability_file: .github/reviewers.yml
+    reviewers_count: 1
+
+    # How reviewer(s) are picked from the available pool: round-robin or random.
+    strategy: round-robin
+    exclude_pr_author: true
+
+    # If the availability file lists no one as available, fall back to treating every listed reviewer as available rather than assigning no one.
+    fallback_to_all_if_none_available: true
+
+    # "off" posts nothing extra; "mention" also @-mentions the assigned reviewer(s) in a comment.
+    notify_comment: 'off'
+
+# Legacy label-name block, superseded by `labels.difficulty_*`
+# below when both are set (see labels: note).
+difficulty_labels:
+  intermediate: intermediate
+
+# Legacy team-name block, superseded by `labels.mentor_team` below when both are set.
+teams:
+  mentors: mentors
+
+# Display name substituted into default message templates that don't name the bot itself.
+branding:
+  name: this project
+
+# Every GitHub label the bot applies, as placeholders with
+# brand-neutral defaults. The bot NEVER creates labels in the repo —
+# create each one you enable a workflow for in repo settings first,
+# or that workflow silently skips its labeling step and logs a
+# warning rather than crashing.
+labels:
+  health_healthy: 'health: 💚 healthy'
+  health_needs_work: 'health: 🔧 needs work'
+  quality_passed: 'quality: ✅ passed'
+  quality_failed: 'quality: ❌ needs work'
+  size_s: 'size: S'
+  size_m: 'size: M'
+  size_l: 'size: L'
+  size_xl: 'size: XL'
+  conflict: conflict
+  stale: stale
+  difficulty_beginner: beginner
+  difficulty_intermediate: intermediate
+  difficulty_advanced: advanced
+  mentor_team: mentors
+
+# Every bot-posted comment, as a sandboxed Jinja2 template
+# (`{{ placeholder }}` syntax; no function calls or attribute
+# access — a broken override falls back to the default below rather
+# than crashing the workflow). Each field's comment lists its
+# available placeholders, generated from the same
+# MESSAGE_SPECS contract the renderer enforces at runtime.
+messages:
+
+  # Allowed template variables: {checklist}, {login}, {project_name}, {welcome_message}
+  welcome: '## 👋 Welcome to {{ project_name }}, @{{ login }}!
+
+
+  Thanks for your first contribution — we''re thrilled to have you here.{% if welcome_message is defined and welcome_message %}
+
+
+  {{ welcome_message }}{% endif %}{% if checklist %}
+
+
+  **Getting Started Checklist:**
+
+  {{ checklist }}{% endif %}
+
+
+  **Quick tips:**
+
+  - 📖 Read [CONTRIBUTING.md](CONTRIBUTING.md) before you start
+
+  - 💬 Use `/assign` on any open issue to pick it up
+
+  - ❓ Use `/help` to see all available bot commands
+
+  - 🙋 Ask questions freely — no question is too basic!
+
+
+  We look forward to working with you! 🚀'
+
+  # Allowed template variables: {issue_number}, {login}
+  assign_confirmed: 'Assigned #{{ issue_number }} to @{{ login }}.'
+
+  # Allowed template variables: {issue_number}, {login}, {reason}
+  assign_denied: 'Could not assign #{{ issue_number }} to @{{ login }}: {{ reason }}'
+
+  # Allowed template variables: {issue_number}, {login}
+  unassigned: 'Removed @{{ login }} from #{{ issue_number }}.'
+
+  # Allowed template variables: {all_passed}, {checks_table}, {passed_count}, {total_count}
+  quality_report: '## 🔍 Quality Gate Report
+
+
+  {% if all_passed %}✅ All quality gates passed!{% else %}❌ Some gates need attention.{% endif %}
+
+
+  {{ checks_table }}{% if not all_passed %}
+
+
+  > Please address failing checks before requesting a review.{% endif %}'
+
+  # No template variables are supported for this message.
+  quality_linked_issue_failed: 'Add `Closes #N` to your PR description ❌'
+
+  # No template variables are supported for this message.
+  quality_tests_failed: Please add or update tests for your changes ❌
+
+  # No template variables are supported for this message.
+  quality_dco_failed: Sign your commits with `git commit -s` — see [DCO](https://developercertificate.org/) ❌
+
+  # No template variables are supported for this message.
+  quality_gpg_failed: Commits must be GPG signed — see [GitHub Docs](https://docs.github.com/en/authentication/managing-commit-signature-verification) ❌
+
+  # Allowed template variables: {changed_files}, {max_files_changed}
+  quality_max_files_failed: PR too large ({{ changed_files }} files > {{ max_files_changed }}). Please split ❌
+
+  # Allowed template variables: {allowed_branch_pattern}, {branch}
+  quality_branch_failed: Branch `{{ branch }}` must match `{{ allowed_branch_pattern }}` ❌
+
+  # No template variables are supported for this message.
+  quality_changelog_failed: Please add a CHANGELOG entry ❌
+
+  # Allowed template variables: {comment_threshold}, {healthy}, {score}
+  health_cleared: '## 💚 PR Health Score: {{ score }}/100
+
+
+  This PR has reached or exceeded the **{{ comment_threshold }}/100** comment threshold. Thanks for the improvements!'
+
+  # No template variables are supported for this message.
+  health_no_signals: '## PR Health Score: N/A
+
+
+  No health signals apply to this PR.'
+
+  # Allowed template variables: {pr_number}, {reviewers}
+  reviewer_recommended: 'Suggested reviewers for PR #{{ pr_number }}: {{ reviewers }}'
+
+  # Allowed template variables: {comment_threshold}, {emoji}, {grade}, {healthy}, {score}, {signals_table}
+  pr_health: '## {% if emoji is defined %}{{ emoji }} {% endif %}PR Health Score: {{ score }}/100
+
+
+  {% if comment_threshold is defined %}This PR''s health score is below the **{{ comment_threshold }}/100** comment threshold.
+
+
+  {% endif %}{{ signals_table }}
+
+
+  Improving these signals will help reviewers engage faster and raise your score. 💪'
+
+  # Allowed template variables: {stale_label}
+  issue_stale: '⚠️ This issue has been marked **stale** due to inactivity.
+
+
+  If it''s still relevant please comment to keep it open. Remove the `{{ stale_label }}` label to exempt it permanently.'
+
+  # Allowed template variables: {author}, {stale_label}
+  issue_closed_stale: Closing this issue after remaining inactive with the `{{ stale_label }}` label.
+
+  # Allowed template variables: {assignees}
+  issue_unassigned_inactive: ⏰ {{ assignees }} — auto-unassigned due to inactivity. Re-assign yourself with `/assign` if you're still working on this!
+
+  # Allowed template variables: {issue_number}, {label}, {team_mention}, {title}
+  issue_escalated: '🔔 {{ team_mention }} — issue #{{ issue_number }} labeled `{{ label }}` requires your attention.
+
+
+  > **{{ title }}**'
+
+  # Allowed template variables: {count}, {kind}, {login}
+  milestone: '@{{ login }} reached {{ count }} {{ kind }} in this repository!'
+
+  # Allowed template variables: {check_eligibility_available}, {login}, {merged_prs}, {reviews}, {role}
+  eligibility_notice: '🎉 @{{ login }} — based on your contributions you may now be eligible for the **{{ role }}** role!
+
+
+  Ask a maintainer to review your nomination.{% if check_eligibility_available is not defined or check_eligibility_available %}
+
+
+  Use `/check-eligibility` to see the full breakdown.{% endif %}'
+
+  # Allowed template variables: {active_days}, {current_role}, {details}, {login}, {merged_prs}, {months_active}, {partial}, {reviews}
+  progression_report: '## 📊 Progression Report for @{{ login }}
+
+
+  **Current repository role:** {{ current_role }}
+
+
+  **Your stats in this repo:**
+
+  - 📦 Merged PRs: **{{ merged_prs }}**
+
+  - 👀 Distinct PRs reviewed: **{{ reviews }}**
+
+  {% if active_days is defined %}- 📅 Active days (UTC): **{{ active_days }}**
+
+  {% endif %}- 🗓️ Months active: **{{ months_active }}**
+
+
+  **Role eligibility:**
+
+
+  {{ details }}
+
+
+  > 💡 Meeting the requirements makes you eligible for a nomination; it does not automatically grant repository permissions. Ask an authorized maintainer to review your nomination.{% if partial %}
+
+
+  > ℹ️ Your history is large, so only part of it was inspected — these counts are lower bounds.{% endif %}'
+
+  # No template variables are supported for this message.
+  help_intro: '## Maintainer Bot Help
+
+
+  Available commands:'
+
+  # Allowed template variables: {login}
+  assign_already_assigned: '@{{ login }} You''re already assigned! 🎉'
+
+  # Allowed template variables: {assignee}, {login}
+  assign_taken: '@{{ login }} This issue is already assigned to @{{ assignee }}. Try another one!'
+
+  # Allowed template variables: {contributor}, {mentor}
+  mentor_assigned: 👋 @{{ mentor }} has been assigned as mentor to support @{{ contributor }}.
+
+  # Allowed template variables: {login}
+  eligibility_unavailable: '@{{ login }} — `/check-eligibility` is temporarily unavailable because I couldn''t verify your current repository role. Please try again later.'
+
+  # Allowed template variables: {issue_list}, {login}
+  suggested_issues: '🎉 Great work @{{ login }}! Here are some suggested next issues:
+
+
+  {{ issue_list }}
+
+
+  Use `/assign` to pick one up!'
+
+  # Allowed template variables: {summary}
+  ai_review_failed: '## 🤖 AI Code Review
+
+
+  {{ summary }}
+
+
+  ---
+
+  _Automated AI review — a human maintainer will also review._'
+
+  # Allowed template variables: {emoji}, {score}, {summary}, {verdict}
+  ai_review_result: '## 🤖 AI Code Review
+
+
+  {{ emoji }} **Score: {{ score }}/100** | `{{ verdict }}`
+
+
+  {{ summary }}
+
+
+  ---
+
+  _Automated AI review — a human maintainer will also review._'
+
+  # Allowed template variables: {reviewers}
+  reviewer_assignment_notice: '{{ reviewers }} please review this PR 🙏'
+
+  # No template variables are supported for this message.
+  issue_closed_inactive: '🔒 This issue has been **automatically closed** due to continued inactivity.
+
+
+  Feel free to re-open if still relevant.'
+
+  # Allowed template variables: {login}
+  unassign_confirmed: ✅ @{{ login }} removed from this issue.
+
+  # Allowed template variables: {login}
+  assign_count_unavailable: ⚠️ @{{ login }} We couldn't verify your current issue assignments. Please try again later.
+
+  # Allowed template variables: {current}, {login}
+  assign_limit_reached: ⚠️ @{{ login }} You already have {{ current }} open issue(s) assigned in this repository. Please finish one before taking another issue.
+
+  # Allowed template variables: {age_days}, {login}, {minimum_age_days}
+  assign_account_too_new: '⚠️ @{{ login }} Your account must be at least **{{ minimum_age_days }} days old** to self-assign (current: {{ age_days }} days).'
+
+  # Allowed template variables: {login}, {minimum_public_repos}
+  assign_insufficient_public_repos: ⚠️ @{{ login }} Your account needs at least **{{ minimum_public_repos }} public repos** to qualify.
+
+  # Allowed template variables: {cla_document_url}, {cla_signatures_file}, {login}
+  assign_cla_required: '⚠️ @{{ login }} This repository requires a signed Contributor License Agreement before you can be assigned an issue.{% if cla_document_url %}
+
+
+  Sign it here: {{ cla_document_url }}{% endif %}
+
+
+  Once your signature appears in `{{ cla_signatures_file }}`, comment `/assign` again.'

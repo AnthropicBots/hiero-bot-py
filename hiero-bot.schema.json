@@ -1,0 +1,1026 @@
+{
+  "$defs": {
+    "AIReviewConfig": {
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "model": {
+          "default": "claude-sonnet-4-20250514",
+          "title": "Model",
+          "type": "string"
+        },
+        "max_comments": {
+          "default": 5,
+          "maximum": 20,
+          "minimum": 1,
+          "title": "Max Comments",
+          "type": "integer"
+        },
+        "focus_areas": {
+          "default": [
+            "security",
+            "logic"
+          ],
+          "items": {
+            "enum": [
+              "security",
+              "performance",
+              "style",
+              "logic",
+              "tests"
+            ],
+            "type": "string"
+          },
+          "title": "Focus Areas",
+          "type": "array"
+        },
+        "provider": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "anthropic",
+            "openai",
+            "ollama"
+          ],
+          "title": "Provider",
+          "type": "string"
+        },
+        "max_retries": {
+          "default": 2,
+          "maximum": 5,
+          "minimum": 0,
+          "title": "Max Retries",
+          "type": "integer"
+        },
+        "timeout_seconds": {
+          "default": 60,
+          "maximum": 600,
+          "minimum": 5,
+          "title": "Timeout Seconds",
+          "type": "integer"
+        }
+      },
+      "title": "AIReviewConfig",
+      "type": "object"
+    },
+    "BrandingConfig": {
+      "properties": {
+        "name": {
+          "default": "this project",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "title": "BrandingConfig",
+      "type": "object"
+    },
+    "ConflictLabelConfig": {
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        }
+      },
+      "title": "ConflictLabelConfig",
+      "type": "object"
+    },
+    "DifficultyLabels": {
+      "properties": {
+        "intermediate": {
+          "default": "intermediate",
+          "title": "Intermediate",
+          "type": "string"
+        }
+      },
+      "title": "DifficultyLabels",
+      "type": "object"
+    },
+    "HealthCISignalConfig": {
+      "properties": {
+        "weight": {
+          "default": 0.3,
+          "minimum": 0.0,
+          "title": "Weight",
+          "type": "number"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        }
+      },
+      "title": "HealthCISignalConfig",
+      "type": "object"
+    },
+    "HealthQualitySignalConfig": {
+      "properties": {
+        "weight": {
+          "default": 0.2,
+          "minimum": 0.0,
+          "title": "Weight",
+          "type": "number"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        }
+      },
+      "title": "HealthQualitySignalConfig",
+      "type": "object"
+    },
+    "HealthSignalsConfig": {
+      "properties": {
+        "tests": {
+          "$ref": "#/$defs/HealthTestsConfig"
+        },
+        "ci_passing": {
+          "$ref": "#/$defs/HealthCISignalConfig"
+        },
+        "dco": {
+          "$ref": "#/$defs/HealthQualitySignalConfig"
+        },
+        "linked_issue": {
+          "$ref": "#/$defs/HealthQualitySignalConfig"
+        }
+      },
+      "title": "HealthSignalsConfig",
+      "type": "object"
+    },
+    "HealthTestsConfig": {
+      "properties": {
+        "weight": {
+          "default": 0.3,
+          "minimum": 0.0,
+          "title": "Weight",
+          "type": "number"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "test_file_patterns": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Test File Patterns"
+        },
+        "skip_when_only": {
+          "default": [
+            "docs/**",
+            "**/*.md",
+            "**/*.rst",
+            "**/*.adoc"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Skip When Only",
+          "type": "array"
+        }
+      },
+      "title": "HealthTestsConfig",
+      "type": "object"
+    },
+    "IssueManagementConfig": {
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "stale_issue_days": {
+          "default": 60,
+          "exclusiveMinimum": 0,
+          "title": "Stale Issue Days",
+          "type": "integer"
+        },
+        "close_stale_after_days": {
+          "default": 7,
+          "exclusiveMinimum": 0,
+          "title": "Close Stale After Days",
+          "type": "integer"
+        },
+        "stale_label": {
+          "default": "stale",
+          "title": "Stale Label",
+          "type": "string"
+        },
+        "exempt_labels": {
+          "default": [
+            "pinned",
+            "security",
+            "in-progress"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Exempt Labels",
+          "type": "array"
+        },
+        "auto_unassign_inactive_days": {
+          "default": 14,
+          "exclusiveMinimum": 0,
+          "title": "Auto Unassign Inactive Days",
+          "type": "integer"
+        },
+        "count_bot_comments_as_activity": {
+          "default": false,
+          "title": "Count Bot Comments As Activity",
+          "type": "boolean"
+        },
+        "label_escalation_rules": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/LabelEscalationRule"
+          },
+          "title": "Label Escalation Rules",
+          "type": "array"
+        }
+      },
+      "title": "IssueManagementConfig",
+      "type": "object"
+    },
+    "LabelEscalationRule": {
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "notify_team": {
+          "title": "Notify Team",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "notify_team"
+      ],
+      "title": "LabelEscalationRule",
+      "type": "object"
+    },
+    "LabelsConfig": {
+      "properties": {
+        "health_healthy": {
+          "default": "health: \ud83d\udc9a healthy",
+          "title": "Health Healthy",
+          "type": "string"
+        },
+        "health_needs_work": {
+          "default": "health: \ud83d\udd27 needs work",
+          "title": "Health Needs Work",
+          "type": "string"
+        },
+        "quality_passed": {
+          "default": "quality: \u2705 passed",
+          "title": "Quality Passed",
+          "type": "string"
+        },
+        "quality_failed": {
+          "default": "quality: \u274c needs work",
+          "title": "Quality Failed",
+          "type": "string"
+        },
+        "size_s": {
+          "default": "size: S",
+          "title": "Size S",
+          "type": "string"
+        },
+        "size_m": {
+          "default": "size: M",
+          "title": "Size M",
+          "type": "string"
+        },
+        "size_l": {
+          "default": "size: L",
+          "title": "Size L",
+          "type": "string"
+        },
+        "size_xl": {
+          "default": "size: XL",
+          "title": "Size Xl",
+          "type": "string"
+        },
+        "conflict": {
+          "default": "conflict",
+          "title": "Conflict",
+          "type": "string"
+        },
+        "stale": {
+          "default": "stale",
+          "title": "Stale",
+          "type": "string"
+        },
+        "difficulty_beginner": {
+          "default": "beginner",
+          "title": "Difficulty Beginner",
+          "type": "string"
+        },
+        "difficulty_intermediate": {
+          "default": "intermediate",
+          "title": "Difficulty Intermediate",
+          "type": "string"
+        },
+        "difficulty_advanced": {
+          "default": "advanced",
+          "title": "Difficulty Advanced",
+          "type": "string"
+        },
+        "mentor_team": {
+          "default": "mentors",
+          "title": "Mentor Team",
+          "type": "string"
+        }
+      },
+      "title": "LabelsConfig",
+      "type": "object"
+    },
+    "MergeMilestone": {
+      "properties": {
+        "at": {
+          "exclusiveMinimum": 0,
+          "title": "At",
+          "type": "integer"
+        },
+        "message": {
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "message"
+      ],
+      "title": "MergeMilestone",
+      "type": "object"
+    },
+    "MessagesConfig": {
+      "properties": {
+        "welcome": {
+          "title": "Welcome",
+          "type": "string"
+        },
+        "assign_confirmed": {
+          "title": "Assign Confirmed",
+          "type": "string"
+        },
+        "assign_denied": {
+          "title": "Assign Denied",
+          "type": "string"
+        },
+        "unassigned": {
+          "title": "Unassigned",
+          "type": "string"
+        },
+        "quality_report": {
+          "title": "Quality Report",
+          "type": "string"
+        },
+        "quality_linked_issue_failed": {
+          "title": "Quality Linked Issue Failed",
+          "type": "string"
+        },
+        "quality_tests_failed": {
+          "title": "Quality Tests Failed",
+          "type": "string"
+        },
+        "quality_dco_failed": {
+          "title": "Quality Dco Failed",
+          "type": "string"
+        },
+        "quality_gpg_failed": {
+          "title": "Quality Gpg Failed",
+          "type": "string"
+        },
+        "quality_max_files_failed": {
+          "title": "Quality Max Files Failed",
+          "type": "string"
+        },
+        "quality_branch_failed": {
+          "title": "Quality Branch Failed",
+          "type": "string"
+        },
+        "quality_changelog_failed": {
+          "title": "Quality Changelog Failed",
+          "type": "string"
+        },
+        "health_cleared": {
+          "title": "Health Cleared",
+          "type": "string"
+        },
+        "health_no_signals": {
+          "title": "Health No Signals",
+          "type": "string"
+        },
+        "reviewer_recommended": {
+          "title": "Reviewer Recommended",
+          "type": "string"
+        },
+        "pr_health": {
+          "title": "Pr Health",
+          "type": "string"
+        },
+        "issue_stale": {
+          "title": "Issue Stale",
+          "type": "string"
+        },
+        "issue_closed_stale": {
+          "title": "Issue Closed Stale",
+          "type": "string"
+        },
+        "issue_unassigned_inactive": {
+          "title": "Issue Unassigned Inactive",
+          "type": "string"
+        },
+        "issue_escalated": {
+          "title": "Issue Escalated",
+          "type": "string"
+        },
+        "milestone": {
+          "title": "Milestone",
+          "type": "string"
+        },
+        "eligibility_notice": {
+          "title": "Eligibility Notice",
+          "type": "string"
+        },
+        "progression_report": {
+          "title": "Progression Report",
+          "type": "string"
+        },
+        "help_intro": {
+          "title": "Help Intro",
+          "type": "string"
+        },
+        "assign_already_assigned": {
+          "title": "Assign Already Assigned",
+          "type": "string"
+        },
+        "assign_taken": {
+          "title": "Assign Taken",
+          "type": "string"
+        },
+        "mentor_assigned": {
+          "title": "Mentor Assigned",
+          "type": "string"
+        },
+        "eligibility_unavailable": {
+          "title": "Eligibility Unavailable",
+          "type": "string"
+        },
+        "suggested_issues": {
+          "title": "Suggested Issues",
+          "type": "string"
+        },
+        "ai_review_failed": {
+          "title": "Ai Review Failed",
+          "type": "string"
+        },
+        "ai_review_result": {
+          "title": "Ai Review Result",
+          "type": "string"
+        },
+        "reviewer_assignment_notice": {
+          "title": "Reviewer Assignment Notice",
+          "type": "string"
+        },
+        "issue_closed_inactive": {
+          "title": "Issue Closed Inactive",
+          "type": "string"
+        },
+        "unassign_confirmed": {
+          "title": "Unassign Confirmed",
+          "type": "string"
+        },
+        "assign_count_unavailable": {
+          "title": "Assign Count Unavailable",
+          "type": "string"
+        },
+        "assign_limit_reached": {
+          "title": "Assign Limit Reached",
+          "type": "string"
+        },
+        "assign_account_too_new": {
+          "title": "Assign Account Too New",
+          "type": "string"
+        },
+        "assign_insufficient_public_repos": {
+          "title": "Assign Insufficient Public Repos",
+          "type": "string"
+        },
+        "assign_cla_required": {
+          "title": "Assign Cla Required",
+          "type": "string"
+        }
+      },
+      "title": "MessagesConfig",
+      "type": "object"
+    },
+    "OnboardingConfig": {
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "check_human_contributors": {
+          "default": true,
+          "title": "Check Human Contributors",
+          "type": "boolean"
+        },
+        "require_signed_cla": {
+          "default": false,
+          "title": "Require Signed Cla",
+          "type": "boolean"
+        },
+        "cla_signatures_file": {
+          "default": ".github/cla-signatures.json",
+          "title": "Cla Signatures File",
+          "type": "string"
+        },
+        "cla_document_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cla Document Url"
+        },
+        "welcome_first_time_only": {
+          "default": true,
+          "title": "Welcome First Time Only",
+          "type": "boolean"
+        },
+        "minimum_account_age_days": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Minimum Account Age Days",
+          "type": "integer"
+        },
+        "minimum_public_contributions": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Minimum Public Contributions",
+          "type": "integer"
+        },
+        "max_concurrent_assignments": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Concurrent Assignments"
+        },
+        "auto_assign_mentor": {
+          "default": false,
+          "title": "Auto Assign Mentor",
+          "type": "boolean"
+        },
+        "mentor_assignment_strategy": {
+          "default": "round-robin",
+          "enum": [
+            "round-robin",
+            "least-busy",
+            "expertise-match"
+          ],
+          "title": "Mentor Assignment Strategy",
+          "type": "string"
+        },
+        "welcome_message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Welcome Message"
+        },
+        "onboarding_checklist": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Onboarding Checklist",
+          "type": "array"
+        }
+      },
+      "title": "OnboardingConfig",
+      "type": "object"
+    },
+    "PRHealthConfig": {
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "signals": {
+          "$ref": "#/$defs/HealthSignalsConfig"
+        },
+        "comment_below": {
+          "default": 60,
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Comment Below",
+          "type": "integer"
+        },
+        "healthy_at_or_above": {
+          "default": 75,
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Healthy At Or Above",
+          "type": "integer"
+        }
+      },
+      "title": "PRHealthConfig",
+      "type": "object"
+    },
+    "PrSizeBuckets": {
+      "properties": {
+        "s": {
+          "default": 49,
+          "minimum": 0,
+          "title": "S",
+          "type": "integer"
+        },
+        "m": {
+          "default": 199,
+          "minimum": 0,
+          "title": "M",
+          "type": "integer"
+        },
+        "l": {
+          "default": 499,
+          "minimum": 0,
+          "title": "L",
+          "type": "integer"
+        }
+      },
+      "title": "PrSizeBuckets",
+      "type": "object"
+    },
+    "PrSizeConfig": {
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "measure": {
+          "const": "total",
+          "default": "total",
+          "title": "Measure",
+          "type": "string"
+        },
+        "buckets": {
+          "$ref": "#/$defs/PrSizeBuckets"
+        },
+        "ignore_paths": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Ignore Paths",
+          "type": "array"
+        }
+      },
+      "title": "PrSizeConfig",
+      "type": "object"
+    },
+    "ProgressionConfig": {
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "recommend_issues_after_merge": {
+          "default": true,
+          "title": "Recommend Issues After Merge",
+          "type": "boolean"
+        },
+        "recommendation_count": {
+          "default": 3,
+          "maximum": 10,
+          "minimum": 1,
+          "title": "Recommendation Count",
+          "type": "integer"
+        },
+        "roles": {
+          "$ref": "#/$defs/RoleThresholds"
+        },
+        "celebrate_milestones": {
+          "default": true,
+          "title": "Celebrate Milestones",
+          "type": "boolean"
+        },
+        "milestone_thresholds": {
+          "items": {
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "title": "Milestone Thresholds",
+          "type": "array"
+        },
+        "milestones": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/MergeMilestone"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Milestones"
+        }
+      },
+      "title": "ProgressionConfig",
+      "type": "object"
+    },
+    "PullRequestConfig": {
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "ai_review": {
+          "$ref": "#/$defs/AIReviewConfig"
+        },
+        "quality_gates": {
+          "$ref": "#/$defs/QualityGatesConfig"
+        },
+        "auto_label": {
+          "default": true,
+          "title": "Auto Label",
+          "type": "boolean"
+        },
+        "reviewer_recommendation": {
+          "default": true,
+          "title": "Reviewer Recommendation",
+          "type": "boolean"
+        },
+        "conflict_label": {
+          "$ref": "#/$defs/ConflictLabelConfig"
+        }
+      },
+      "title": "PullRequestConfig",
+      "type": "object"
+    },
+    "QualityGatesConfig": {
+      "properties": {
+        "require_tests": {
+          "default": true,
+          "title": "Require Tests",
+          "type": "boolean"
+        },
+        "test_file_patterns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Test File Patterns",
+          "type": "array"
+        },
+        "require_dco": {
+          "default": true,
+          "title": "Require Dco",
+          "type": "boolean"
+        },
+        "require_gpg_signature": {
+          "default": false,
+          "title": "Require Gpg Signature",
+          "type": "boolean"
+        },
+        "max_files_changed": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Files Changed"
+        },
+        "require_changelog_entry": {
+          "default": false,
+          "title": "Require Changelog Entry",
+          "type": "boolean"
+        },
+        "require_linked_issue": {
+          "default": false,
+          "title": "Require Linked Issue",
+          "type": "boolean"
+        },
+        "allowed_branch_pattern": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Allowed Branch Pattern"
+        }
+      },
+      "title": "QualityGatesConfig",
+      "type": "object"
+    },
+    "ReviewerAssignmentConfig": {
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "availability_file": {
+          "default": ".github/reviewers.yml",
+          "title": "Availability File",
+          "type": "string"
+        },
+        "reviewers_count": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Reviewers Count",
+          "type": "integer"
+        },
+        "strategy": {
+          "default": "round-robin",
+          "enum": [
+            "round-robin",
+            "random"
+          ],
+          "title": "Strategy",
+          "type": "string"
+        },
+        "exclude_pr_author": {
+          "default": true,
+          "title": "Exclude Pr Author",
+          "type": "boolean"
+        },
+        "fallback_to_all_if_none_available": {
+          "default": true,
+          "title": "Fallback To All If None Available",
+          "type": "boolean"
+        },
+        "notify_comment": {
+          "default": "off",
+          "enum": [
+            "off",
+            "mention"
+          ],
+          "title": "Notify Comment",
+          "type": "string"
+        }
+      },
+      "title": "ReviewerAssignmentConfig",
+      "type": "object"
+    },
+    "RoleRequirements": {
+      "properties": {
+        "min_merged_prs": {
+          "minimum": 0,
+          "title": "Min Merged Prs",
+          "type": "integer"
+        },
+        "min_reviews": {
+          "minimum": 0,
+          "title": "Min Reviews",
+          "type": "integer"
+        },
+        "min_active_days": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Min Active Days",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "min_merged_prs",
+        "min_reviews"
+      ],
+      "title": "RoleRequirements",
+      "type": "object"
+    },
+    "RoleThresholds": {
+      "properties": {
+        "triager": {
+          "$ref": "#/$defs/RoleRequirements"
+        },
+        "admin": {
+          "$ref": "#/$defs/RoleRequirements"
+        },
+        "maintainer": {
+          "$ref": "#/$defs/RoleRequirements"
+        }
+      },
+      "title": "RoleThresholds",
+      "type": "object"
+    },
+    "TeamsConfig": {
+      "properties": {
+        "mentors": {
+          "default": "mentors",
+          "title": "Mentors",
+          "type": "string"
+        }
+      },
+      "title": "TeamsConfig",
+      "type": "object"
+    },
+    "WorkflowsConfig": {
+      "properties": {
+        "onboarding": {
+          "$ref": "#/$defs/OnboardingConfig"
+        },
+        "pull_request": {
+          "$ref": "#/$defs/PullRequestConfig"
+        },
+        "progression": {
+          "$ref": "#/$defs/ProgressionConfig"
+        },
+        "issue_management": {
+          "$ref": "#/$defs/IssueManagementConfig"
+        },
+        "pr_health": {
+          "$ref": "#/$defs/PRHealthConfig"
+        },
+        "pr_size": {
+          "$ref": "#/$defs/PrSizeConfig"
+        },
+        "reviewer_assignment": {
+          "$ref": "#/$defs/ReviewerAssignmentConfig"
+        }
+      },
+      "title": "WorkflowsConfig",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "repo": {
+      "pattern": "^(?:[a-zA-Z0-9.\\-]+:)?[a-zA-Z0-9_.\\-]+/[a-zA-Z0-9_.\\-]+$",
+      "title": "Repo",
+      "type": "string"
+    },
+    "workflows": {
+      "$ref": "#/$defs/WorkflowsConfig"
+    },
+    "difficulty_labels": {
+      "$ref": "#/$defs/DifficultyLabels"
+    },
+    "teams": {
+      "$ref": "#/$defs/TeamsConfig"
+    },
+    "branding": {
+      "$ref": "#/$defs/BrandingConfig"
+    },
+    "labels": {
+      "$ref": "#/$defs/LabelsConfig"
+    },
+    "messages": {
+      "$ref": "#/$defs/MessagesConfig"
+    }
+  },
+  "required": [
+    "repo"
+  ],
+  "title": "Hydra Maintainer Repository Configuration",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/AnthropicBots/hiero-bot-py/main/hiero-bot.schema.json",
+  "description": "Configuration schema for .github/hiero-bot.yml. Generated from app/config/schema.py \u2014 see hiero-bot.reference.yml for a fully commented example."
+}

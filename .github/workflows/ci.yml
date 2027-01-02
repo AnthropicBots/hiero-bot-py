@@ -37,6 +37,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
       - run: pip install -r requirements-dev.txt
+      - name: Check generated configuration reference is up to date
+        run: python scripts/gen_config_reference.py --check
       - name: Run tests
         run: python -m pytest tests/unit/ tests/integration/ --cov=app --cov-report=xml --cov-fail-under=60 -q
         env:
@@ -59,7 +61,7 @@ jobs:
       - run: python --version
       - run: pip show ruff
       - run: ruff --version
-      - run: ruff check app/ tests/
+      - run: ruff check app/ scripts/ tests/
       - run: mypy app/ --ignore-missing-imports --no-strict-optional
 
   security:
