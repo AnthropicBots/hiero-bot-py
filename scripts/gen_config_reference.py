@@ -561,7 +561,13 @@ def _render_model(
                     list_item_model.model_validate(raw)
                     for raw in EXAMPLE_ITEMS[field_path]
                 ]
-                lines.append(f"{indent}# Example (the list itself is empty by default):")
+                # Indented to match the list marker ("- ") that would start
+                # this block if uncommented — the same indent the heading's
+                # own comment lines sit at below — rather than the shallower
+                # indent of the `field: []` line above it, so the whole
+                # example reads (and pastes) as one consistently indented
+                # unit, starting exactly where real content would begin.
+                lines.append(f"{indent}  # Example (the list itself is empty by default):")
                 for item in examples:
                     item_lines = _render_model_item(list_item_model, item, "", indent)
                     lines.extend(_comment_out(item_lines))

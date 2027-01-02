@@ -166,7 +166,7 @@ workflows:
     # Null (the default) uses `milestone_thresholds` with the standard
     # message for every threshold.
     milestones: null
-    # Example (the list itself is empty by default):
+      # Example (the list itself is empty by default):
       # - at: 10
         # message: '{author} just merged PR number {merged_prs}!'
 
@@ -194,7 +194,7 @@ workflows:
     # one entry if you add any (the list itself stays empty unless you
     # add entries in your own `.github/hiero-bot.yml`).
     label_escalation_rules: []
-    # Example (the list itself is empty by default):
+      # Example (the list itself is empty by default):
       # - label: security
         # notify_team: security-team
 

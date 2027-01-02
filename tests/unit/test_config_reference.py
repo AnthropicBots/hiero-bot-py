@@ -175,6 +175,23 @@ def test_empty_default_nested_lists_show_a_commented_example_in_committed_file()
     assert "milestones: null" in committed
     assert "# - at: 10" in committed
 
+    # PR #278 review round 3: the heading and the `- ` line must share the
+    # same indent, so the block reads as one consistent unit an uncommented
+    # copy would use verbatim — not the heading sitting one level shallower
+    # than the example it introduces.
+    expected_milestones_example = (
+        "      # Example (the list itself is empty by default):\n"
+        "      # - at: 10\n"
+        "        # message: '{author} just merged PR number {merged_prs}!'\n"
+    )
+    assert expected_milestones_example in committed
+    expected_escalation_example = (
+        "      # Example (the list itself is empty by default):\n"
+        "      # - label: security\n"
+        "        # notify_team: security-team\n"
+    )
+    assert expected_escalation_example in committed
+
 
 def test_example_items_validate_against_their_item_model():
     """Every EXAMPLE_ITEMS entry must actually be valid data for the model it
