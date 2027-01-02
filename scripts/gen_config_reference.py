@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import types
 from pathlib import Path
 from typing import get_args, get_origin
 
@@ -115,11 +116,25 @@ FIELD_DOCS: dict[str, str] = {
         "(anthropic/openai/ollama) fails loudly if that backend isn't\n"
         "configured, rather than silently reviewing with a different model."
     ),
+    "workflows.pull_request.ai_review.model": "Backend-specific model identifier, used as-is by whichever `provider` is selected.",
+    "workflows.pull_request.ai_review.focus_areas": "Which categories of issue the review looks for: security, performance, style, logic, tests.",
     "workflows.pull_request.ai_review.max_retries": "Retries apply only to transient backend errors; a missing API key is never retried.",
+    "workflows.pull_request.ai_review.timeout_seconds": "Maximum time allowed for each backend request, in seconds.",
     "workflows.pull_request.quality_gates": (
         "Pass/fail checks a PR must clear (tests present, DCO sign-off,\n"
         "etc.) before it's treated as mergeable-quality. Independent of PR\n"
         "health scoring below."
+    ),
+    "workflows.pull_request.quality_gates.test_file_patterns": (
+        "Glob patterns a changed file must match to count as a test file for\n"
+        "this gate. Null uses the same built-in multi-language default\n"
+        "patterns as `pr_health.signals.tests` below."
+    ),
+    "workflows.pull_request.quality_gates.max_files_changed": "Null means no limit on how many files a PR may touch.",
+    "workflows.pull_request.quality_gates.allowed_branch_pattern": (
+        "Regular expression the PR's source branch name must match. Null\n"
+        "disables this check. Patterns are validated at config-load time for\n"
+        "safety against catastrophic backtracking."
     ),
     "workflows.pull_request.conflict_label": (
         "Adds a label when a PR has merge conflicts and removes it once\n"
@@ -137,8 +152,10 @@ FIELD_DOCS: dict[str, str] = {
         "contributors recognize them), but every threshold under each role\n"
         "is. A contributor is eligible for the highest role whose merged-PR,\n"
         "review, and active-day thresholds are all met. `min_active_days` is\n"
-        "counted over a rolling 1-year window, but once met it stays met\n"
-        "even through later inactivity."
+        "measured over a rolling 1-year window each time it's checked, but\n"
+        "the highest count ever observed is persisted per contributor and\n"
+        "used from then on — so once a threshold is met it stays met, even\n"
+        "if the rolling window's own count later drops from inactivity."
     ),
     "workflows.progression.milestone_thresholds": (
         "Merge counts that fire a default congratulatory comment (uses the\n"
@@ -154,6 +171,8 @@ FIELD_DOCS: dict[str, str] = {
         "Null (the default) uses `milestone_thresholds` with the standard\n"
         "message for every threshold."
     ),
+    "workflows.progression.milestones.at": "Merge count this custom milestone fires at. Must be unique across the whole `milestones` list.",
+    "workflows.progression.milestones.message": "Custom message for this milestone. Only `{author}` and `{merged_prs}` are supported placeholders.",
     "workflows.issue_management": (
         "Off by default: this workflow closes issues and unassigns inactive\n"
         "contributors, so a config that never mentions it must not switch\n"
@@ -161,10 +180,19 @@ FIELD_DOCS: dict[str, str] = {
         "`stale_issue_days` and closes them `close_stale_after_days` later\n"
         "unless they carry an `exempt_labels` entry."
     ),
+    "workflows.issue_management.exempt_labels": "Issues carrying any of these labels are never marked stale or closed by this workflow.",
     "workflows.issue_management.count_bot_comments_as_activity": (
         "Other bots (CI, Dependabot, etc.) don't reset the inactivity timer\n"
         "by default. Opt in if bot comments should count as activity."
     ),
+    "workflows.issue_management.label_escalation_rules": (
+        "When a listed label is applied to an issue, notify the named team.\n"
+        "Empty by default — no escalation rules. Shown below is the shape of\n"
+        "one entry if you add any (the list itself stays empty unless you\n"
+        "add entries in your own `.github/hiero-bot.yml`)."
+    ),
+    "workflows.issue_management.label_escalation_rules.label": "The GitHub label that triggers this escalation rule.",
+    "workflows.issue_management.label_escalation_rules.notify_team": "Team to notify (mentioned in a comment) when `label` is applied.",
     "workflows.pr_health": (
         "Scores each pull request on a weighted set of signals and posts a\n"
         "scorecard comment. A signal with `enabled: false` is dropped and\n"
@@ -172,6 +200,15 @@ FIELD_DOCS: dict[str, str] = {
         "to 1 — this never changes numeric weights below, only which ones\n"
         "count at scoring time."
     ),
+    "workflows.pr_health.signals.tests.weight": (
+        "Relative weight in the score (default signal weights sum to 1:\n"
+        "tests 0.30, ci_passing 0.30, dco 0.20, linked_issue 0.20). Weights\n"
+        "of disabled or dropped signals are not redistributed at config\n"
+        "time — see `pr_health` above for the renormalization that happens\n"
+        "per-PR at scoring time instead."
+    ),
+    "workflows.pr_health.signals.tests.test_file_patterns": "Null uses the built-in multi-language default patterns (Python, Go, Ruby, JS/TS, etc.).",
+    "workflows.pr_health.signals.tests.skip_when_only": "If every changed file matches one of these globs (a docs-only PR), this signal is dropped from the score entirely rather than scored as a failure.",
     "workflows.pr_health.signals.tests": (
         "Did the PR touch a recognized test file? `test_file_patterns: null`\n"
         "uses the built-in multi-language default patterns (Python, Go,\n"
@@ -202,11 +239,18 @@ FIELD_DOCS: dict[str, str] = {
         "supported value today). Adds one size label and removes the other\n"
         "three; applies a label only if it already exists in the repo."
     ),
+    "workflows.pr_size.buckets": (
+        "Upper bound (inclusive) of changed-line count for S, M, and L;\n"
+        "anything above `l` is XL. Must strictly increase from S to M to L."
+    ),
     "workflows.pr_size.ignore_paths": "Glob patterns whose changed lines are excluded from the size count. Empty by default (the full raw diff counts).",
     "workflows.reviewer_assignment": (
         "Off by default. Picks reviewer(s) from `availability_file` when a\n"
         "PR opens."
     ),
+    "workflows.reviewer_assignment.availability_file": "Path (relative to the repo root) of the YAML file listing which reviewers are currently available.",
+    "workflows.reviewer_assignment.strategy": "How reviewer(s) are picked from the available pool: round-robin or random.",
+    "workflows.reviewer_assignment.fallback_to_all_if_none_available": "If the availability file lists no one as available, fall back to treating every listed reviewer as available rather than assigning no one.",
     "workflows.reviewer_assignment.notify_comment": "\"off\" posts nothing extra; \"mention\" also @-mentions the assigned reviewer(s) in a comment.",
     "difficulty_labels": (
         "Legacy label-name block, superseded by `labels.difficulty_*`\n"
@@ -232,26 +276,137 @@ FIELD_DOCS: dict[str, str] = {
 }
 
 
+# Field paths deliberately left without their own comment: each is a plain
+# boolean/count/label whose name, together with its already-documented
+# parent section (see FIELD_DOCS above), fully explains it. Every other path
+# in RepoConfig must appear in FIELD_DOCS, in this set, or under the
+# `messages.` prefix (which is auto-documented from MESSAGE_SPECS) —
+# test_config_reference.py's documentation-coverage test enforces this, so a
+# newly added field forces an explicit decision rather than shipping silently
+# undocumented.
+SELF_EXPLANATORY: frozenset[str] = frozenset(
+    {
+        "workflows.onboarding.enabled",
+        "workflows.onboarding.cla_signatures_file",
+        "workflows.onboarding.minimum_account_age_days",
+        "workflows.onboarding.minimum_public_contributions",
+        "workflows.onboarding.auto_assign_mentor",
+        "workflows.pull_request.enabled",
+        "workflows.pull_request.ai_review.enabled",
+        "workflows.pull_request.ai_review.max_comments",
+        "workflows.pull_request.ai_review.provider",
+        "workflows.pull_request.quality_gates.require_tests",
+        "workflows.pull_request.quality_gates.require_dco",
+        "workflows.pull_request.quality_gates.require_gpg_signature",
+        "workflows.pull_request.quality_gates.require_changelog_entry",
+        "workflows.pull_request.quality_gates.require_linked_issue",
+        "workflows.pull_request.auto_label",
+        "workflows.pull_request.reviewer_recommendation",
+        "workflows.pull_request.conflict_label.enabled",
+        "workflows.progression.enabled",
+        "workflows.progression.recommend_issues_after_merge",
+        "workflows.progression.recommendation_count",
+        "workflows.progression.celebrate_milestones",
+        "workflows.progression.roles.triager",
+        "workflows.progression.roles.triager.min_merged_prs",
+        "workflows.progression.roles.triager.min_reviews",
+        "workflows.progression.roles.triager.min_active_days",
+        "workflows.progression.roles.admin",
+        "workflows.progression.roles.admin.min_merged_prs",
+        "workflows.progression.roles.admin.min_reviews",
+        "workflows.progression.roles.admin.min_active_days",
+        "workflows.progression.roles.maintainer",
+        "workflows.progression.roles.maintainer.min_merged_prs",
+        "workflows.progression.roles.maintainer.min_reviews",
+        "workflows.progression.roles.maintainer.min_active_days",
+        "workflows.issue_management.enabled",
+        "workflows.issue_management.stale_issue_days",
+        "workflows.issue_management.close_stale_after_days",
+        "workflows.issue_management.stale_label",
+        "workflows.issue_management.auto_unassign_inactive_days",
+        "workflows.pr_health.enabled",
+        "workflows.pr_health.signals",
+        "workflows.pr_health.signals.tests.enabled",
+        "workflows.pr_health.signals.ci_passing.enabled",
+        "workflows.pr_health.signals.ci_passing.weight",
+        "workflows.pr_health.signals.dco.enabled",
+        "workflows.pr_health.signals.dco.weight",
+        "workflows.pr_health.signals.linked_issue.enabled",
+        "workflows.pr_health.signals.linked_issue.weight",
+        "workflows.pr_size.enabled",
+        "workflows.pr_size.measure",
+        "workflows.pr_size.buckets.s",
+        "workflows.pr_size.buckets.m",
+        "workflows.pr_size.buckets.l",
+        "workflows.reviewer_assignment.enabled",
+        "workflows.reviewer_assignment.reviewers_count",
+        "workflows.reviewer_assignment.exclude_pr_author",
+        "difficulty_labels.intermediate",
+        "teams.mentors",
+        "branding.name",
+        "labels.health_healthy",
+        "labels.health_needs_work",
+        "labels.quality_passed",
+        "labels.quality_failed",
+        "labels.size_s",
+        "labels.size_m",
+        "labels.size_l",
+        "labels.size_xl",
+        "labels.conflict",
+        "labels.stale",
+        "labels.difficulty_beginner",
+        "labels.difficulty_intermediate",
+        "labels.difficulty_advanced",
+        "labels.mentor_team",
+    }
+)
+
+
 def _field_doc(path: str) -> str | None:
     return FIELD_DOCS.get(path)
 
 
 def _message_field_doc(message_key: str) -> str:
+    """Document the template *contract*, not the default template's own usage.
+
+    ``allowed_placeholders()`` is the renderer's allowlist for what an
+    override may reference — it is not a claim that the built-in default
+    below uses every one of them (some defaults use only a subset). Calling
+    these out as "allowed" rather than "available" keeps that distinction
+    honest for anyone customizing the template.
+    """
     placeholders = sorted(allowed_placeholders(message_key))
     if not placeholders:
-        return "No placeholders."
-    return "Available placeholders: " + ", ".join(f"{{{name}}}" for name in placeholders)
+        return "No template variables are supported for this message."
+    return "Allowed template variables: " + ", ".join(
+        f"{{{name}}}" for name in placeholders
+    )
 
 
-def _is_model_type(annotation: object) -> type[BaseModel] | None:
+def _unwrap_optional(annotation: object) -> object:
+    """``X | None`` -> ``X``. Leaves anything else (including real unions) alone."""
+    if get_origin(annotation) is types.UnionType:
+        args = [arg for arg in get_args(annotation) if arg is not type(None)]
+        if len(args) == 1:
+            return args[0]
+    return annotation
+
+
+def _direct_model_type(annotation: object) -> type[BaseModel] | None:
+    """The BaseModel this field *is* (through ``Optional``), not a collection of them."""
+    annotation = _unwrap_optional(annotation)
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
         return annotation
-    origin = get_origin(annotation)
-    if origin is not None:
-        for arg in get_args(annotation):
-            found = _is_model_type(arg)
-            if found is not None:
-                return found
+    return None
+
+
+def _list_item_model_type(annotation: object) -> type[BaseModel] | None:
+    """The BaseModel a ``list[...]`` (optionally ``| None``) field holds, if any."""
+    annotation = _unwrap_optional(annotation)
+    if get_origin(annotation) is list:
+        (item,) = get_args(annotation)
+        if isinstance(item, type) and issubclass(item, BaseModel):
+            return item
     return None
 
 
@@ -281,6 +436,26 @@ def _comment_lines(doc: str, indent: str) -> list[str]:
     return [f"{indent}# {line}" for line in doc.splitlines()]
 
 
+def _render_model_item(
+    model: type[BaseModel],
+    instance: BaseModel,
+    path: str,
+    indent: str,
+) -> list[str]:
+    """Render one list entry's fields as a ``- first_field: ...`` block.
+
+    ``path`` is a synthetic, non-existent dotted path (callers pass
+    ``f"{field_path}[]"``), so no ``FIELD_DOCS``/``SELF_EXPLANATORY`` entry
+    can ever match it: list-item fields are documented once, on the
+    container field itself, not per occurrence.
+    """
+    item_lines: list[str] = []
+    _render_model(model, instance, path, indent + "    ", item_lines)
+    first = next(i for i, line in enumerate(item_lines) if line.strip())
+    item_lines[first] = indent + "  - " + item_lines[first][len(indent) + 4 :]
+    return item_lines
+
+
 def _render_model(
     model: type[BaseModel],
     instance: BaseModel,
@@ -291,7 +466,8 @@ def _render_model(
     for name, field in model.model_fields.items():
         value = getattr(instance, name)
         field_path = f"{path}.{name}" if path else name
-        nested_model = _is_model_type(field.annotation)
+        direct_model = _direct_model_type(field.annotation)
+        list_item_model = _list_item_model_type(field.annotation)
 
         doc = _field_doc(field_path)
         if path == "messages":
@@ -300,11 +476,40 @@ def _render_model(
             lines.append("")
             lines.extend(_comment_lines(doc, indent))
 
-        if nested_model is not None and isinstance(value, BaseModel):
+        if direct_model is not None and isinstance(value, BaseModel):
             lines.append(f"{indent}{name}:")
-            _render_model(nested_model, value, field_path, indent + "  ", lines)
+            _render_model(direct_model, value, field_path, indent + "  ", lines)
+        elif list_item_model is not None and isinstance(value, list) and value:
+            # A non-empty list of nested models: render each entry's own
+            # fields recursively (issue #236 finding 2), instead of falling
+            # through to _dump_scalar, which can't represent BaseModel
+            # instances and would only ever be exercised once a model in
+            # app/config/schema.py ships a non-empty default for such a list.
+            lines.append(f"{indent}{name}:")
+            for item in value:
+                lines.extend(
+                    _render_model_item(list_item_model, item, f"{field_path}[]", indent)
+                )
         else:
             lines.append(f"{indent}{name}: {_dump_scalar(value)}")
+
+
+def all_field_paths(model: type[BaseModel] = RepoConfig, path: str = "") -> set[str]:
+    """Every dotted field path in the config tree, including nested models and
+    nested-model list items (each counted once, not once per list entry).
+    Used by the documentation-coverage test to make sure new fields don't
+    ship without a documentation decision.
+    """
+    paths: set[str] = set()
+    for name, field in model.model_fields.items():
+        field_path = f"{path}.{name}" if path else name
+        paths.add(field_path)
+        nested = _direct_model_type(field.annotation) or _list_item_model_type(
+            field.annotation
+        )
+        if nested is not None:
+            paths |= all_field_paths(nested, field_path)
+    return paths
 
 
 def render_yaml(config: RepoConfig) -> str:

@@ -16,14 +16,20 @@ import subprocess
 import sys
 
 import yaml
+from jsonschema.validators import Draft202012Validator
 
 from app.config.schema import RepoConfig
+from app.messaging.renderer import MESSAGE_SPECS
 from scripts.gen_config_reference import (
     EXAMPLE_REPO,
+    FIELD_DOCS,
     REFERENCE_PATH,
     SCHEMA_PATH,
+    SELF_EXPLANATORY,
+    all_field_paths,
     build_default_config,
     generate,
+    render_yaml,
 )
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
@@ -83,6 +89,104 @@ def test_schema_json_is_valid_json_and_matches_model():
     assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
     assert "title" in schema
     assert "description" in schema
+
+
+def test_schema_json_is_actually_valid_draft_2020_12():
+    """The declared dialect isn't just a string we added — the schema document
+    itself must satisfy the Draft 2020-12 meta-schema. Pydantic 2.x's
+    `model_json_schema()` targets this dialect by default (e.g. it uses
+    `$defs`, not the older `definitions` keyword), but that's verified here
+    rather than assumed."""
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    Draft202012Validator.check_schema(schema)
+
+
+def test_reference_yaml_instance_validates_against_schema():
+    """The reference YAML's data must independently satisfy the committed
+    JSON Schema, via a real validator — not just parse as a RepoConfig."""
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    data = yaml.safe_load(REFERENCE_PATH.read_text(encoding="utf-8"))
+    Draft202012Validator(schema).validate(data)
+
+
+def test_nested_model_lists_render_and_round_trip():
+    """issue #236 finding 2: a non-empty list of nested models (both defaults
+    are empty/None today, which is all the committed reference file can
+    exercise) must render as a real nested block, not fall through to the
+    scalar renderer, and must round-trip back to an identical config."""
+    cfg = RepoConfig.model_validate(
+        {
+            "repo": EXAMPLE_REPO,
+            "workflows": {
+                "issue_management": {
+                    "label_escalation_rules": [
+                        {"label": "security", "notify_team": "security-team"},
+                        {"label": "urgent", "notify_team": "on-call"},
+                    ]
+                },
+                "progression": {
+                    "milestones": [
+                        {"at": 10, "message": "{author} hit {merged_prs} merges!"}
+                    ]
+                },
+            },
+        }
+    )
+    rendered = render_yaml(cfg)
+
+    # Rendered as a real block list, not `label_escalation_rules: [...]` or
+    # `label_escalation_rules: {...}` produced by the scalar/dict dumper.
+    assert "- label: security" in rendered
+    assert "notify_team: security-team" in rendered
+    assert "- at: 10" in rendered
+
+    round_tripped = RepoConfig.model_validate(yaml.safe_load(rendered))
+    assert round_tripped.model_dump(mode="json") == cfg.model_dump(mode="json")
+
+
+def test_every_config_field_has_a_documentation_decision():
+    """issue #236 finding 5: a new field in app/config/schema.py must force an
+    explicit documentation decision — either a real comment in FIELD_DOCS, or
+    an explicit entry in SELF_EXPLANATORY — rather than silently shipping
+    without one. `messages.*` fields are exempt: they're auto-documented from
+    MESSAGE_SPECS (see _message_field_doc), which this test also checks is
+    actually exhaustive for the message keys that exist."""
+    paths = all_field_paths()
+    message_paths = {f"messages.{key}" for key in MESSAGE_SPECS}
+
+    assert message_paths <= paths, "MESSAGE_SPECS has a key with no matching MessagesConfig field"
+
+    undocumented = [
+        path
+        for path in paths
+        if path not in FIELD_DOCS
+        and path not in SELF_EXPLANATORY
+        and path not in message_paths
+        and path != "messages"
+    ]
+    assert not undocumented, (
+        "These config fields have no documentation decision — add a comment "
+        "to FIELD_DOCS or an entry to SELF_EXPLANATORY in "
+        f"scripts/gen_config_reference.py: {undocumented}"
+    )
+
+    # The reverse direction: no stale entries naming fields that no longer exist.
+    stale_docs = (set(FIELD_DOCS) | SELF_EXPLANATORY) - paths
+    assert not stale_docs, f"FIELD_DOCS/SELF_EXPLANATORY reference removed fields: {stale_docs}"
+
+
+def test_message_placeholder_docs_describe_the_contract_not_the_default():
+    """issue #236 finding 4: the generated comment must say what's *allowed*,
+    not imply every default template uses all of it — and must never name a
+    placeholder the renderer doesn't actually allow for that key."""
+    from scripts.gen_config_reference import _message_field_doc
+
+    for key, spec in MESSAGE_SPECS.items():
+        doc = _message_field_doc(key)
+        assert "Allowed template variables" in doc or "No template variables" in doc
+        assert "Available placeholders" not in doc
+        for placeholder in spec.placeholders:
+            assert f"{{{placeholder}}}" in doc
 
 
 def test_generator_check_mode_passes_on_committed_files():
