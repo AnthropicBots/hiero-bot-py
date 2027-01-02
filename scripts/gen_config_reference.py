@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Generate ``hiero-bot.reference.yml`` and ``hiero-bot.schema.json`` from
 ``app/config/schema.py``.
 
@@ -44,8 +43,12 @@ SCHEMA_PATH = REPO_ROOT / "hiero-bot.schema.json"
 # real default, in both the generated YAML and this script's own docstring.
 EXAMPLE_REPO = "your-org/your-repo"
 
+# A raw-content URL, not the GitHub HTML blob-viewer page: editors and
+# schema-aware tools that dereference $id expect it to resolve directly to
+# the JSON document itself.
 SCHEMA_ID = (
-    "https://github.com/AnthropicBots/hiero-bot-py/blob/main/hiero-bot.schema.json"
+    "https://raw.githubusercontent.com/AnthropicBots/hiero-bot-py/main/"
+    "hiero-bot.schema.json"
 )
 
 
@@ -444,14 +447,25 @@ def _render_model_item(
 ) -> list[str]:
     """Render one list entry's fields as a ``- first_field: ...`` block.
 
-    ``path`` is a synthetic, non-existent dotted path (callers pass
-    ``f"{field_path}[]"``), so no ``FIELD_DOCS``/``SELF_EXPLANATORY`` entry
-    can ever match it: list-item fields are documented once, on the
-    container field itself, not per occurrence.
+    ``path`` is the list field's own canonical dotted path (e.g.
+    ``workflows.issue_management.label_escalation_rules``) — the same path
+    ``all_field_paths()`` reports for its item fields — so a ``FIELD_DOCS``
+    entry like ``"...label_escalation_rules.label"`` actually attaches to
+    each rendered entry, instead of being silently skipped because the
+    lookup key never matched anything.
     """
     item_lines: list[str] = []
     _render_model(model, instance, path, indent + "    ", item_lines)
-    first = next(i for i, line in enumerate(item_lines) if line.strip())
+    # Skip blank separator lines *and* any doc comment the first field may
+    # now carry (field_path is canonical, so FIELD_DOCS entries for item
+    # fields do attach) to find the actual first `key: value` line to
+    # prefix with the list marker; comments stay above it, at their
+    # already-rendered indent.
+    first = next(
+        i
+        for i, line in enumerate(item_lines)
+        if line.strip() and not line.strip().startswith("#")
+    )
     item_lines[first] = indent + "  - " + item_lines[first][len(indent) + 4 :]
     return item_lines
 
@@ -488,7 +502,7 @@ def _render_model(
             lines.append(f"{indent}{name}:")
             for item in value:
                 lines.extend(
-                    _render_model_item(list_item_model, item, f"{field_path}[]", indent)
+                    _render_model_item(list_item_model, item, field_path, indent)
                 )
         else:
             lines.append(f"{indent}{name}: {_dump_scalar(value)}")
