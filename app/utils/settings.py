@@ -55,6 +55,15 @@ class Settings(BaseSettings):
     stripe_secret_key: str | None = None
     stripe_webhook_secret: str | None = None
 
+    # Premium feature gating (issue #249). Operator-only — never set from a
+    # repository's .github/hiero-bot.yml. Off by default: every feature is
+    # free regardless of the tier map below, until an operator deliberately
+    # opts in to monetizing this deployment.
+    billing_enabled: bool = False
+    # Path to the operator's free/premium feature map (see app/billing/tiers.py).
+    # A missing file is not an error: every feature defaults to free.
+    billing_tier_map_file: str = "billing-tiers.yml"
+
     # Rate limiting (per process, per caller). The webhook budget is generous
     # because a busy org can legitimately burst deliveries; the API budget is
     # tighter because it is the surface a stranger can reach.

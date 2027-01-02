@@ -1,13 +1,50 @@
-"""AI code review must be skipped for free accounts."""
+"""AI code review must be skipped for free accounts.
+
+issue #249 generalized the old always-on is_premium() check behind
+can_use(), gated by a BILLING_ENABLED master switch that defaults off
+(everything free). These tests are specifically about the free/premium
+distinction, so they opt this deployment into billing via the autouse
+fixture below and tag pull_request.ai_review/reviewer_recommendation as
+premium in the tier map — reproducing the pre-#249 always-gated behavior
+for the duration of this module, without changing the new default
+elsewhere.
+"""
 
 import types
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import yaml
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.billing.tiers import clear_tier_map_cache
 from app.config.schema import MessagesConfig
 from app.workflows.pullrequest import PullRequestWorkflow
+
+
+@pytest.fixture(autouse=True)
+def _billing_enabled_with_pull_request_premium(monkeypatch, tmp_path):
+    tier_file = tmp_path / "billing-tiers.yml"
+    tier_file.write_text(
+        yaml.safe_dump(
+            {
+                "features": {
+                    "pull_request": {
+                        "tier": "free",
+                        "subfeatures": {
+                            "ai_review": {"tier": "premium"},
+                            "reviewer_recommendation": {"tier": "premium"},
+                        },
+                    }
+                }
+            }
+        )
+    )
+    monkeypatch.setattr("app.billing.gating.settings.billing_enabled", True)
+    monkeypatch.setattr("app.billing.tiers.settings.billing_tier_map_file", str(tier_file))
+    clear_tier_map_cache()
+    yield
+    clear_tier_map_cache()
 
 
 def _make_ctx(plan_tier: str) -> dict:

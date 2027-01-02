@@ -6,13 +6,31 @@ from contextlib import asynccontextmanager
 from unittest.mock import MagicMock, patch
 
 import httpx
+import pytest
+import yaml
 
+from app.billing.tiers import clear_tier_map_cache
 from app.config.schema import RepoConfig
 from app.github import webhooks
 from app.github.webhooks import WebhookRouter
 from app.workflows.prhealth import PRHealthWorkflow
 from app.workflows.pullrequest import PullRequestWorkflow
 from app.workflows.reviewerassignment import ReviewerAssignmentWorkflow
+
+
+@pytest.fixture(autouse=True)
+def _billing_enabled_with_reviewer_assignment_premium(monkeypatch, tmp_path):
+    """This module's test_free_account_still_gets_health_scoring asserts the
+    free/premium boundary for reviewer_assignment (issue #249: can_use()'s
+    master switch defaults off = everything free, so that boundary only
+    exists once an operator opts in)."""
+    tier_file = tmp_path / "billing-tiers.yml"
+    tier_file.write_text(yaml.safe_dump({"features": {"reviewer_assignment": {"tier": "premium"}}}))
+    monkeypatch.setattr("app.billing.gating.settings.billing_enabled", True)
+    monkeypatch.setattr("app.billing.tiers.settings.billing_tier_map_file", str(tier_file))
+    clear_tier_map_cache()
+    yield
+    clear_tier_map_cache()
 
 PAYLOAD = {
     "action": "opened",

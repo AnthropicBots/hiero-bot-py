@@ -10,10 +10,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
+import yaml
 from fastapi import HTTPException
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.billing.tiers import clear_tier_map_cache
 from app.config.schema import RepoConfig
 from app.db.models import (
     Account,
@@ -29,6 +31,25 @@ from app.utils.settings import settings
 from app.workflows import contribution_backfill
 from app.workflows.counters import contribution_counts, record_merge
 from app.workflows.milestone_notices import retry_milestone_notices
+
+
+@pytest.fixture(autouse=True)
+def _billing_enabled_with_check_eligibility_premium(monkeypatch, tmp_path):
+    """This module's /check-eligibility and /help tests assert the
+    free/premium boundary for progression.check_eligibility (issue #249:
+    can_use()'s master switch defaults off = everything free, so that
+    boundary only exists once an operator opts in)."""
+    tier_file = tmp_path / "billing-tiers.yml"
+    tier_file.write_text(
+        yaml.safe_dump(
+            {"features": {"progression": {"tier": "free", "subfeatures": {"check_eligibility": {"tier": "premium"}}}}}
+        )
+    )
+    monkeypatch.setattr("app.billing.gating.settings.billing_enabled", True)
+    monkeypatch.setattr("app.billing.tiers.settings.billing_tier_map_file", str(tier_file))
+    clear_tier_map_cache()
+    yield
+    clear_tier_map_cache()
 
 
 def make_request(headers: dict, json_body: dict, body: bytes = b""):
