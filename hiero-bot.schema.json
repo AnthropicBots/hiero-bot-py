@@ -1,8 +1,4 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/AnthropicBots/hiero-bot-py/main/hiero-bot.schema.json",
-  "title": "RepoConfig",
-  "description": "Configuration schema for .github/hiero-bot.yml. Generated from app/config/schema.py \u2014 see hiero-bot.reference.yml for a fully commented example.",
   "$defs": {
     "AIReviewConfig": {
       "properties": {
@@ -1022,5 +1018,9 @@
   "required": [
     "repo"
   ],
-  "type": "object"
+  "title": "Hydra Maintainer Repository Configuration",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/AnthropicBots/hiero-bot-py/main/hiero-bot.schema.json",
+  "description": "Configuration schema for .github/hiero-bot.yml. Generated from app/config/schema.py \u2014 see hiero-bot.reference.yml for a fully commented example."
 }

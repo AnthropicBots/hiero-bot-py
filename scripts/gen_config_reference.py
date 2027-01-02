@@ -368,6 +368,25 @@ SELF_EXPLANATORY: frozenset[str] = frozenset(
 )
 
 
+# Worked examples for fields whose default is an empty list (or None), shown
+# as *commented-out* YAML beneath the real `field: []` / `field: null` line.
+# The default itself stays empty/None — this never changes default
+# equivalence — but a reader otherwise never sees the item shape these
+# fields' own FIELD_DOCS entries describe in prose (issue #236 PR #278
+# review finding 1: the reference claimed to show a shape it never actually
+# rendered). Each example is validated against its item model at generation
+# time (see `generate()`/`render_yaml()`), so a typo or a renamed field here
+# fails the generator outright rather than shipping a silently-wrong example.
+EXAMPLE_ITEMS: dict[str, list[dict[str, object]]] = {
+    "workflows.issue_management.label_escalation_rules": [
+        {"label": "security", "notify_team": "security-team"},
+    ],
+    "workflows.progression.milestones": [
+        {"at": 10, "message": "{author} just merged PR number {merged_prs}!"},
+    ],
+}
+
+
 def _field_doc(path: str) -> str | None:
     return FIELD_DOCS.get(path)
 
@@ -440,6 +459,20 @@ def _dump_scalar(value: object) -> str:
 
 def _comment_lines(doc: str, indent: str) -> list[str]:
     return [f"{indent}# {line}" for line in doc.splitlines()]
+
+
+def _comment_out(lines: list[str]) -> list[str]:
+    """Turn already-rendered YAML lines into comments, preserving indentation
+    (a blank separator line stays blank rather than becoming a bare ``#``)."""
+    out = []
+    for line in lines:
+        if not line.strip():
+            out.append(line)
+            continue
+        stripped = line.lstrip(" ")
+        prefix = line[: len(line) - len(stripped)]
+        out.append(f"{prefix}# {stripped}")
+    return out
 
 
 def _render_model_item(
@@ -519,6 +552,19 @@ def _render_model(
                 )
         else:
             lines.append(f"{indent}{name}: {_dump_scalar(value)}")
+            if list_item_model is not None and field_path in EXAMPLE_ITEMS:
+                # The default is empty/None, so the line above never shows
+                # what an entry looks like. Render one as a commented-out
+                # example instead — validated against the item model right
+                # here, so a typo in EXAMPLE_ITEMS fails the generator.
+                examples = [
+                    list_item_model.model_validate(raw)
+                    for raw in EXAMPLE_ITEMS[field_path]
+                ]
+                lines.append(f"{indent}# Example (the list itself is empty by default):")
+                for item in examples:
+                    item_lines = _render_model_item(list_item_model, item, "", indent)
+                    lines.extend(_comment_out(item_lines))
 
 
 def all_field_paths(model: type[BaseModel] = RepoConfig, path: str = "") -> set[str]:
@@ -559,8 +605,12 @@ def render_yaml(config: RepoConfig) -> str:
 
 
 def render_schema() -> str:
-    schema = RepoConfig.model_json_schema()
+    # Pydantic's own schema is spread FIRST, so the overrides below (title,
+    # description, $schema, $id) win: the reverse order silently let
+    # `**schema`'s own "title": "RepoConfig" clobber the product-facing
+    # title, which is exactly the bug this ordering fixes.
     schema = {
+        **RepoConfig.model_json_schema(),
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": SCHEMA_ID,
         "title": "Hydra Maintainer Repository Configuration",
@@ -569,7 +619,6 @@ def render_schema() -> str:
             "Generated from app/config/schema.py — see "
             "hiero-bot.reference.yml for a fully commented example."
         ),
-        **schema,
     }
     return json.dumps(schema, indent=2, sort_keys=False) + "\n"
 

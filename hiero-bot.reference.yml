@@ -166,6 +166,9 @@ workflows:
     # Null (the default) uses `milestone_thresholds` with the standard
     # message for every threshold.
     milestones: null
+    # Example (the list itself is empty by default):
+      # - at: 10
+        # message: '{author} just merged PR number {merged_prs}!'
 
   # Off by default: this workflow closes issues and unassigns inactive
   # contributors, so a config that never mentions it must not switch
@@ -191,6 +194,9 @@ workflows:
     # one entry if you add any (the list itself stays empty unless you
     # add entries in your own `.github/hiero-bot.yml`).
     label_escalation_rules: []
+    # Example (the list itself is empty by default):
+      # - label: security
+        # notify_team: security-team
 
   # Scores each pull request on a weighted set of signals and posts a
   # scorecard comment. A signal with `enabled: false` is dropped and

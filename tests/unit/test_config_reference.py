@@ -21,11 +21,14 @@ from jsonschema.validators import Draft202012Validator
 from app.config.schema import RepoConfig
 from app.messaging.renderer import MESSAGE_SPECS
 from scripts.gen_config_reference import (
+    EXAMPLE_ITEMS,
     EXAMPLE_REPO,
     FIELD_DOCS,
     REFERENCE_PATH,
     SCHEMA_PATH,
     SELF_EXPLANATORY,
+    _direct_model_type,
+    _list_item_model_type,
     all_field_paths,
     build_default_config,
     generate,
@@ -81,14 +84,27 @@ def test_reference_yaml_is_default_equivalent():
 
 def test_schema_json_is_valid_json_and_matches_model():
     """The committed schema is well-formed JSON and matches the model's own
-    generated JSON Schema (modulo the added $schema/$id/title/description)."""
+    generated JSON Schema (modulo the deliberately overridden $schema/$id/
+    title/description)."""
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     model_schema = RepoConfig.model_json_schema()
     for key, value in model_schema.items():
+        if key == "title":
+            continue  # intentionally overridden below, not copied from the model
         assert schema[key] == value
     assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
-    assert "title" in schema
     assert "description" in schema
+
+
+def test_schema_title_is_the_product_title_not_pydantics_class_name():
+    """PR #278 review finding 2: `render_schema()` used to spread
+    `RepoConfig.model_json_schema()` *last*, so its own `"title":
+    "RepoConfig"` silently clobbered the product-facing title set just above
+    it. This pins the actual intended value so that regression can't recur
+    unnoticed."""
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    assert schema["title"] == "Hydra Maintainer Repository Configuration"
+    assert RepoConfig.model_json_schema()["title"] == "RepoConfig"  # sanity: still distinct
 
 
 def test_schema_json_is_actually_valid_draft_2020_12():
@@ -142,6 +158,50 @@ def test_nested_model_lists_render_and_round_trip():
 
     round_tripped = RepoConfig.model_validate(yaml.safe_load(rendered))
     assert round_tripped.model_dump(mode="json") == cfg.model_dump(mode="json")
+
+
+def test_empty_default_nested_lists_show_a_commented_example_in_committed_file():
+    """PR #278 review finding 1: the committed reference documented the shape
+    of a `label_escalation_rules` entry in prose, but since the default list
+    is empty, the generator never actually rendered one — so a reader saw
+    `label_escalation_rules: []` and nothing else. Assert the real committed
+    file, not just a freshly-rendered one, so this can't silently regress."""
+    committed = REFERENCE_PATH.read_text(encoding="utf-8")
+    assert "label_escalation_rules: []" in committed
+    assert "# Example (the list itself is empty by default):" in committed
+    assert "# - label: security" in committed
+    assert "# notify_team: security-team" in committed
+
+    assert "milestones: null" in committed
+    assert "# - at: 10" in committed
+
+
+def test_example_items_validate_against_their_item_model():
+    """Every EXAMPLE_ITEMS entry must actually be valid data for the model it
+    claims to exemplify, and every path it's keyed on must be a real,
+    currently-existing config field. render_yaml() already enforces the
+    validation half at generation time (via model_validate), but a dedicated
+    test makes the failure mode obvious rather than surfacing as an
+    unrelated generator crash, and also catches a field later renamed or
+    removed out from under a stale EXAMPLE_ITEMS entry."""
+    paths = all_field_paths()
+    assert set(EXAMPLE_ITEMS) <= paths
+
+    def find_list_item_model(path: str) -> type:
+        model, parts = RepoConfig, path.split(".")
+        for part in parts[:-1]:
+            model = _direct_model_type(model.model_fields[part].annotation) or (
+                model.model_fields[part].annotation
+            )
+        field = model.model_fields[parts[-1]]
+        item_model = _list_item_model_type(field.annotation)
+        assert item_model is not None, f"{path} isn't a list-of-model field"
+        return item_model
+
+    for path, examples in EXAMPLE_ITEMS.items():
+        item_model = find_list_item_model(path)
+        for raw in examples:
+            item_model.model_validate(raw)
 
 
 def test_first_list_item_field_comment_is_adjacent_to_its_field():
