@@ -16,7 +16,7 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.billing.gating import is_premium
+from app.billing.gating import can_use
 from app.config.loader import ConfigInvalid, ConfigLoader
 from app.db.models import Account, AccountRepo
 from app.github.client import GitHubClient
@@ -175,7 +175,7 @@ def build_help_message(ctx: dict, intro_template: str | None = None) -> str:
     - Use the help_intro template for the surrounding text.
     """
     account = ctx.get("account")
-    premium = is_premium(account)
+    premium = can_use("progression", "check_eligibility", account)
     cfg = ctx.get("config")
 
     commands: list[tuple[str, str]] = []
@@ -644,7 +644,7 @@ class WebhookRouter:
             return
 
         account = ctx.get("account")
-        premium = account is not None and is_premium(account)
+        premium = can_use("reviewer_assignment", None, account)
 
         # Each step is isolated: one failing (e.g. GitHub rejecting a reviewer
         # request with 422) must not silently skip the steps after it. Any
@@ -819,9 +819,9 @@ class WebhookRouter:
 
         elif command == "/check-eligibility":
             account = ctx.get("account")
-            if not is_premium(account):
+            if not can_use("progression", "check_eligibility", account):
                 log.info(
-                    "Silently ignoring /check-eligibility for %s/%s — account is not premium",
+                    "Silently ignoring /check-eligibility for %s/%s — account is not entitled",
                     ctx.get("owner"),
                     ctx.get("repo"),
                 )

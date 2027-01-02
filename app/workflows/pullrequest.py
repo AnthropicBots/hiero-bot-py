@@ -9,7 +9,7 @@ import httpx
 from sqlalchemy import select
 
 from app.ai.reviewer import AIReviewer
-from app.billing.gating import is_premium
+from app.billing.gating import can_use
 from app.db.models import ReviewerRecommendation
 from app.github.client import GitHubClient
 from app.messaging.renderer import (
@@ -146,7 +146,11 @@ class PullRequestWorkflow:
             )
 
         # AI review (Premium only)
-        if action in ("opened", "reopened") and cfg.ai_review.enabled and is_premium(ctx.get("account")):
+        if (
+            action in ("opened", "reopened")
+            and cfg.ai_review.enabled
+            and can_use("pull_request", "ai_review", ctx.get("account"))
+        ):
             try:
                 await self._run_ai_review(ctx, pr)
             finally:
@@ -155,7 +159,11 @@ class PullRequestWorkflow:
                 await self._ai.close()
 
         # Reviewer recommendation (Premium only)
-        if action in ("opened", "reopened") and cfg.reviewer_recommendation and is_premium(ctx.get("account")):
+        if (
+            action in ("opened", "reopened")
+            and cfg.reviewer_recommendation
+            and can_use("pull_request", "reviewer_recommendation", ctx.get("account"))
+        ):
             await self._recommend_reviewers(ctx, pr)
 
         await db.commit()

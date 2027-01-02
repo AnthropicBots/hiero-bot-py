@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.billing.gating import is_premium
+from app.billing.gating import can_use
 from app.db.models import ContributorProgression, ProgressionNotification
 from app.github.client import GitHubClient
 from app.messaging.renderer import render
@@ -121,7 +121,9 @@ class ProgressionWorkflow:
                     eligible_for,
                     merged_prs=effective_stats["merged_prs"],
                     reviews=effective_stats["reviews_given"],
-                    check_eligibility_available=is_premium(ctx.get("account")),
+                    check_eligibility_available=can_use(
+                        "progression", "check_eligibility", ctx.get("account")
+                    ),
                     overrides=ctx["config"].messages,
                 )
 
@@ -195,8 +197,8 @@ class ProgressionWorkflow:
 
     async def check_and_report(self, ctx: dict, payload: dict) -> None:
         account = ctx.get("account")
-        if not is_premium(account):
-            log.info("Silently ignoring /check-eligibility: account is not premium")
+        if not can_use("progression", "check_eligibility", account):
+            log.info("Silently ignoring /check-eligibility: account is not entitled")
             return
 
         cfg = ctx["config"].workflows.progression

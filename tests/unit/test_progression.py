@@ -3,8 +3,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+import yaml
 from sqlalchemy import select
 
+from app.billing.tiers import clear_tier_map_cache
 from app.config.schema import ProgressionConfig, RoleRequirements, RoleThresholds
 from app.db.models import (
     Account,
@@ -17,6 +19,24 @@ from app.workflows.progression import (
     ROLE_ORDER,
     ProgressionWorkflow,
 )
+
+
+@pytest.fixture(autouse=True)
+def _billing_enabled_with_check_eligibility_premium(monkeypatch, tmp_path):
+    """This module tests the free/premium boundary for /check-eligibility
+    (issue #249: can_use()'s master switch defaults off = everything free,
+    so that boundary only exists once an operator opts in)."""
+    tier_file = tmp_path / "billing-tiers.yml"
+    tier_file.write_text(
+        yaml.safe_dump(
+            {"features": {"progression": {"tier": "free", "subfeatures": {"check_eligibility": {"tier": "premium"}}}}}
+        )
+    )
+    monkeypatch.setattr("app.billing.gating.settings.billing_enabled", True)
+    monkeypatch.setattr("app.billing.tiers.settings.billing_tier_map_file", str(tier_file))
+    clear_tier_map_cache()
+    yield
+    clear_tier_map_cache()
 
 
 def merged_pr_payload(login="alice", pr_number=5, user_id=101):
