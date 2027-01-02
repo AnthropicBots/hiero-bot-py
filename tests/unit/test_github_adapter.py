@@ -721,3 +721,89 @@ async def test_github_pull_request_caps_are_detected(method, cap, field, extra) 
     else:
         assert len(await getattr(adapter, method)(REPO, 1)) == cap
     await adapter.close()
+
+
+async def test_large_file_is_read_through_the_blob_api() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "/git/blobs/" in request.url.path:
+            return httpx.Response(200, json={"encoding": "base64", "content": "eA=="})
+        return httpx.Response(
+            200,
+            json={"type": "file", "encoding": "none", "content": "", "sha": "abc"},
+        )
+
+    adapter = await _adapter(handler)
+    assert await adapter.get_file_content(REPO, "big.bin") == "eA=="
+    await adapter.close()
+
+
+async def test_directory_is_not_reported_as_a_file() -> None:
+    handler, _ = _respond([{"type": "file"}])
+    adapter = await _adapter(handler)
+    with pytest.raises(VcsResponseError):
+        await adapter.get_file_content(REPO, "src")
+    await adapter.close()
+
+
+def _installation_handler(current: list[int], calls: list[str]):
+    """Serve a repository whose live installation is ``current[0]``."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        calls.append(path)
+        if path.endswith("/installation"):
+            return httpx.Response(200, json={"id": current[0]})
+        if request.headers["Authorization"] != f"Bearer token-{current[0]}":
+            return httpx.Response(404, json={})
+        if "/contents/" in path:
+            return httpx.Response(200, json={"encoding": "base64", "content": "eA=="})
+        return httpx.Response(200, json=_issue())
+
+    return handler
+
+
+async def _reinstallable(current: list[int], calls: list[str]) -> GitHubAdapter:
+    adapter = await _adapter(
+        _installation_handler(current, calls), installation_id=None
+    )
+    for installation in (7, 8):
+        adapter.client._installation_tokens[installation] = (
+            f"token-{installation}",
+            9e12,
+        )
+    return adapter
+
+
+async def test_refused_request_drops_the_cached_installation() -> None:
+    current, calls = [7], []
+    adapter = await _reinstallable(current, calls)
+    await adapter.get_issue(REPO, 1)
+    current[0] = 8
+
+    with pytest.raises(VcsNotFoundError):
+        await adapter.get_issue(REPO, 1)
+    assert (await adapter.get_issue(REPO, 1)).number == 1
+    await adapter.close()
+
+
+async def test_stale_installation_does_not_make_a_file_look_absent() -> None:
+    current, calls = [7], []
+    adapter = await _reinstallable(current, calls)
+    await adapter.get_file_content(REPO, "a.py")
+    current[0] = 8
+
+    assert await adapter.get_file_content(REPO, "a.py") == "eA=="
+    await adapter.close()
+
+
+async def test_cached_installation_expires(monkeypatch) -> None:
+    clock = [0.0]
+    monkeypatch.setattr("app.vcs.github.adapter.time.monotonic", lambda: clock[0])
+    current, calls = [7], []
+    adapter = await _reinstallable(current, calls)
+    await adapter.get_issue(REPO, 1)
+    clock[0] = 301.0
+    await adapter.get_issue(REPO, 1)
+
+    assert calls.count("/repos/hiero/sdk/installation") == 2
+    await adapter.close()

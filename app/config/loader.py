@@ -82,6 +82,12 @@ class _InFlight:
 
 
 class ConfigLoader:
+    """Load and cache repository configs.
+
+    The application currently loads GitHub configs only; ``providers`` and
+    ``forge`` are the extension point for the next adapter.
+    """
+
     def __init__(
         self,
         github_client: GitHubClient,

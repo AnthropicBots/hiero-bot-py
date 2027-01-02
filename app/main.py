@@ -59,21 +59,24 @@ async def lifespan(app: FastAPI):
     # until they move to the normalized interface.
     registry = VCSClientRegistry()
     register_github_client(registry)
-    adapter = registry.create_client("github.com", AuthContext())
-    assert isinstance(adapter, GitHubAdapter)
-    _gh = adapter.client
-    _config_loader = ConfigLoader(_gh)
-    _scheduler = BotScheduler(_gh, _config_loader)
+    scheduler: BotScheduler | None = None
+    try:
+        adapter = registry.create_client("github.com", AuthContext())
+        assert isinstance(adapter, GitHubAdapter)
+        _gh = adapter.client
+        _config_loader = ConfigLoader(_gh)
+        _scheduler = scheduler = BotScheduler(_gh, _config_loader)
 
-    if settings.enable_scheduler:
-        _scheduler.start()
+        if settings.enable_scheduler:
+            scheduler.start()
 
-    log.info("Bot ready on port %d", settings.port)
-    yield
-
-    if _scheduler:
-        _scheduler.shutdown()
-    await registry.dispose()
+        log.info("Bot ready on port %d", settings.port)
+        yield
+    finally:
+        # Also runs when startup fails part-way.
+        if scheduler:
+            scheduler.shutdown()
+        await registry.dispose()
     log.info("Bot shut down cleanly")
 
 

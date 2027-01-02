@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import urllib.parse
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
@@ -46,6 +47,9 @@ from app.vcs.models import (
 from app.vcs.types import RepositoryRef, TeamRef
 
 _NEW_LABEL_COLOR = "ededed"
+
+# How long a looked-up installation is trusted before asking GitHub again.
+_INSTALLATION_TTL_SECONDS = 300.0
 
 # GitHub cuts these pull request collections off without saying so.
 _MAX_PR_COMMITS = 250
@@ -146,7 +150,7 @@ class GitHubAdapter:
 
     The installation is taken from the ``github_installation_id`` credential
     when present. Otherwise it is looked up from the repository or team and
-    cached. ``get_user`` has no scope to look up, so ``contributors.read`` is
+    cached for five minutes, or until GitHub refuses a request. ``get_user`` has no scope to look up, so ``contributors.read`` is
     advertised only when the credential is present.
     """
 
@@ -161,7 +165,8 @@ class GitHubAdapter:
         if auth is not None and client is not None:
             raise ValueError("provide auth or client, not both")
         self._client = client if client is not None else GitHubClient(auth)
-        self._installation_ids: dict[str, int] = {}
+        # Looked-up installations only: scope path -> (id, expiry).
+        self._installation_ids: dict[str, tuple[int, float]] = {}
         self._installation_locks: dict[str, asyncio.Lock] = {}
 
     @property
@@ -209,11 +214,15 @@ class GitHubAdapter:
         except VcsError:
             raise
         except httpx.HTTPStatusError as exc:
-            if exc.response.status_code == 404 and exc.request.url.path.endswith(
-                "/access_tokens"
+            error = _status_error(exc, self.forge)
+            # A refusal can mean the app was reinstalled or the repository
+            # moved, so look installations up again next time.
+            if isinstance(
+                error,
+                (VcsAuthenticationError, VcsPermissionError, VcsNotFoundError),
             ):
                 self._installation_ids.clear()
-            raise _status_error(exc, self.forge) from exc
+            raise error from exc
         except httpx.RequestError as exc:
             raise VcsTransportError(
                 "GitHub could not be reached", forge=self.forge
@@ -228,26 +237,40 @@ class GitHubAdapter:
                 forge=self.forge,
             ) from exc
 
+    def _installation_path(self, scope: RepositoryRef | TeamRef | None) -> str:
+        if isinstance(scope, RepositoryRef):
+            return f"/repos/{scope.owner}/{scope.name}/installation"
+        if isinstance(scope, TeamRef):
+            return f"/orgs/{scope.organization}/installation"
+        raise VcsAuthenticationError(
+            "This operation requires the github_installation_id credential",
+            forge=self.forge,
+        )
+
     async def _installation(self, scope: RepositoryRef | TeamRef | None) -> int:
         if self._client.installation_id is not None:
             return self._client.installation_id
-        if isinstance(scope, RepositoryRef):
-            path = f"/repos/{scope.owner}/{scope.name}/installation"
-        elif isinstance(scope, TeamRef):
-            path = f"/orgs/{scope.organization}/installation"
-        else:
-            raise VcsAuthenticationError(
-                "This operation requires the github_installation_id credential",
-                forge=self.forge,
-            )
-
+        path = self._installation_path(scope)
         key = path.casefold()
         # One lookup per scope, however many callers arrive together.
         async with self._installation_locks.setdefault(key, asyncio.Lock()):
-            if key not in self._installation_ids:
-                data = await self._client.request_as_app("GET", path)
-                self._installation_ids[key] = int(data["id"])
-            return self._installation_ids[key]
+            cached = self._installation_ids.get(key)
+            if cached and time.monotonic() < cached[1]:
+                return cached[0]
+            data = await self._client.request_as_app("GET", path)
+            installation_id = int(data["id"])
+            self._installation_ids[key] = (
+                installation_id,
+                time.monotonic() + _INSTALLATION_TTL_SECONDS,
+            )
+            return installation_id
+
+    async def _refreshed_installation(self, scope: RepositoryRef, used: int) -> int:
+        """Look the installation up again after a result that may be stale."""
+        if self._client.installation_id is not None:
+            return used
+        self._installation_ids.pop(self._installation_path(scope).casefold(), None)
+        return await self._installation(scope)
 
     async def _pages(
         self,
@@ -853,12 +876,11 @@ class GitHubAdapter:
         """Return base64-encoded file content, or None if the file is absent."""
         base = self._repo("repository_files.get_file_content", repository)
         url = f"{base}/contents/{_path(path, 'path')}"
-        with self._errors():
-            inst = await self._installation(repository)
+        params = {"ref": revision} if revision else None
+
+        async def fetch(installation_id: int) -> dict[str, Any] | None:
             try:
-                data = await self._client.get(
-                    url, inst, params={"ref": revision} if revision else None
-                )
+                return await self._client.get(url, installation_id, params=params)
             except httpx.HTTPStatusError as exc:
                 if (
                     exc.response.status_code == 404
@@ -866,9 +888,26 @@ class GitHubAdapter:
                 ):
                     return None
                 raise
-            # Directories are lists; files over 1 MB have encoding "none".
+
+        with self._errors():
+            inst = await self._installation(repository)
+            data = await fetch(inst)
+            if data is None:
+                # A stale installation also answers 404. Confirm before
+                # reporting the file as absent.
+                current = await self._refreshed_installation(repository, inst)
+                if current != inst:
+                    inst = current
+                    data = await fetch(inst)
+                if data is None:
+                    return None
+            # Over 1 MB the contents API sends no content; the blob API does.
+            if data.get("encoding") == "none" and data.get("type") == "file":
+                sha = _segment(data["sha"], "sha")
+                data = await self._client.get(f"{base}/git/blobs/{sha}", inst)
+            # Directories are lists, which have no encoding.
             if data.get("encoding") != "base64":
-                raise ValueError(f"{path} is not a file GitHub returns inline")
+                raise ValueError(f"{path} is not a readable file")
             return data["content"]
 
     # Provider-specific contracts. These are GitHub-only infrastructure calls

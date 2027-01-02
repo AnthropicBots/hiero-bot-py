@@ -344,6 +344,12 @@ retries, rate limits, and existing API behavior.
 - A config's `repo` accepts an optional `github:` prefix. `ConfigLoader`
   takes a forge when loading or invalidating, and caches each forge
   separately.
+- The running application is GitHub only. Webhooks, the scheduler and PR
+  health load configuration with the default forge. A load's forge comes from
+  where the event came from, not from the config file, which is read from that
+  forge. Adding a second adapter includes passing it through those callers.
+- A looked-up installation is cached for five minutes and dropped when GitHub
+  refuses a request. Files over 1 MB are read through the Git blob API.
 - List operations return complete results or raise, including at GitHub's
   limits of 3000 files and 250 commits per pull request.
 - Protocol methods take no installation identifier. The adapter uses the
@@ -362,8 +368,7 @@ Phase 3 must resolve these differences before migrating workflows:
 
 - `Contributor` has no account type; `PullRequest` has no mergeability fields.
 - `list_issues` has no sort order and excludes pull requests.
-- Webhook dispatch does not yet pass a forge to `ConfigLoader`; every event
-  is treated as GitHub.
+- Webhook dispatch does not yet identify the sending forge.
 
 ### Phase 3 — Application and data migration
 
