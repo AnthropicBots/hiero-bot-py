@@ -94,7 +94,7 @@ Repository-specific settings are defined in `.github/hiero-bot.yml`.
 
 Start with the [configuration template](templates/hiero-bot.yml). The bot remains inactive for a repository until its configuration file is present.
 
-PR health scores use relative weights for tests, passing CI, DCO sign-off, and a linked issue. Disabled signals are hidden and omitted from scoring. A docs-only PR shows tests as N/A, and unavailable CI evidence is also omitted. A PR with no applicable positive weights receives no score. CI event collection and waiting are handled separately in [#239](https://github.com/AnthropicBots/hiero-bot-py/issues/239).
+PR health scores use relative weights for tests, passing CI, DCO sign-off, and a linked issue. Disabled signals are hidden and omitted from scoring. A docs-only PR shows tests as N/A, and unavailable CI evidence is also omitted. A PR with no applicable positive weights receives no score. Editing the title or description does not trigger a new score; a linked issue added later counts the next time the PR is scored, usually on the next commit. CI event collection and waiting are handled separately in [#239](https://github.com/AnthropicBots/hiero-bot-py/issues/239).
 
 Existing configurations can still use `score_weights` with `has_tests`, `dco_signed`, and `has_linked_issue`. The retired description, review, and diff-size weights are ignored. The canonical `signals` block takes precedence when both forms are present. `comment_threshold` and `label_healthy_above` remain aliases for `comment_below` and `healthy_at_or_above`.
 

@@ -1610,6 +1610,62 @@ async def test_dispatch_pull_request_synchronize_skips_reviewer_assignment(ctx):
         mock_health.return_value.score_pr.assert_awaited_once()
 
 
+@pytest.mark.parametrize("waits_for_ci", [True, False])
+@pytest.mark.parametrize("changed", [("body",), ("title",), ("title", "body")])
+@pytest.mark.asyncio
+async def test_dispatch_pull_request_edited_does_not_rescore(ctx, changed, waits_for_ci):
+    """Issue #275: health is scored on new commits, never on description edits."""
+    ctx["config"].workflows.pr_health.signals.ci_passing.enabled = waits_for_ci
+    router, _gh, _ = make_router()
+    pr = {
+        "state": "open",
+        "number": 1,
+        "draft": False,
+        "title": "New title",
+        "body": "Fixes #123",
+        "head": {"sha": "a" * 40},
+    }
+
+    with (
+        patch("app.github.webhooks.PullRequestWorkflow") as mock_pr,
+        patch("app.github.webhooks.PRHealthWorkflow") as mock_health,
+        patch("app.github.webhooks.queue_health_check", AsyncMock()) as mock_queue,
+    ):
+        mock_pr.return_value.handle_pr_opened = AsyncMock()
+        mock_health.return_value.score_pr = AsyncMock()
+        score_pr = mock_health.return_value.score_pr
+
+        await router._dispatch(
+            "pull_request",
+            {
+                "action": "edited",
+                "pull_request": pr,
+                "changes": {field: {"from": "Old"} for field in changed},
+            },
+            ctx,
+        )
+
+        score_pr.assert_not_awaited()
+        mock_queue.assert_not_awaited()
+        mock_pr.return_value.handle_pr_opened.assert_not_awaited()
+
+        # The next commit scores the PR again, with the edited description.
+        await router._dispatch(
+            "pull_request",
+            {"action": "synchronize", "pull_request": {**pr, "head": {"sha": "b" * 40}}},
+            ctx,
+        )
+
+        if waits_for_ci:
+            mock_queue.assert_awaited_once()
+            assert mock_queue.await_args.args[1]["body"] == "Fixes #123"
+            score_pr.assert_not_awaited()
+        else:
+            score_pr.assert_awaited_once()
+            assert score_pr.await_args.args[1]["pull_request"]["body"] == "Fixes #123"
+            mock_queue.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_failed_pr_substep_still_runs_remaining_steps_and_is_retried(ctx):
     """A failing PR substep must not skip later steps in the same delivery.

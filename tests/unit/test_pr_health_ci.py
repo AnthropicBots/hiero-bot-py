@@ -540,57 +540,24 @@ async def test_head_change_during_scoring_prevents_effects(ctx, db, mock_gh):
     assert (await db.scalars(select(PRHealthScore))).all() == []
 
 
+@pytest.mark.parametrize("field", ["title", "body"])
 @pytest.mark.asyncio
-async def test_title_edit_does_not_queue_health_scoring(ctx, db, mock_gh):
-    original = {**make_pr(), "title": "Old title"}
-    edited = {**original, "title": "Updated title"}
-
-    loader = make_config_loader(ctx)
-    router = WebhookRouter(mock_gh, loader)
-
-    await router._dispatch(
-        "pull_request",
-        {
-            "action": "edited",
-            "pull_request": edited,
-            "changes": {"title": {"from": "Old title"}},
-        },
-        ctx,
-    )
-
-    assert (await db.scalars(select(PendingPRHealthCheck))).all() == []
-    assert (await db.scalars(select(PRHealthScore))).all() == []
-    mock_gh.get_pull_request.assert_not_awaited()
-    mock_gh.add_label.assert_not_awaited()
-    mock_gh.post_comment.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_body_edit_queues_health_scoring(ctx, db, mock_gh):
-    original = make_pr()
-    edited = {**original, "body": "Updated description."}
-
+async def test_edit_leaves_a_pending_ci_wait_untouched(ctx, db, mock_gh, field):
+    await ci.queue_health_check(ctx, make_pr())
+    columns = PendingPRHealthCheck.__table__
+    before = (await db.execute(select(columns))).mappings().all()
+    edited = {**make_pr(), field: "Updated, fixes #10"}
     mock_gh.get_pull_request = AsyncMock(return_value=edited)
 
-    router = WebhookRouter(mock_gh, make_config_loader(ctx))
-
-    await router._dispatch(
+    await WebhookRouter(mock_gh, make_config_loader(ctx))._dispatch(
         "pull_request",
-        {
-            "action": "edited",
-            "pull_request": edited,
-            "changes": {"body": {"from": "Fixes #10"}},
-        },
+        {"action": "edited", "pull_request": edited, "changes": {field: {"from": "Old"}}},
         ctx,
     )
 
-    pending = (await db.scalars(select(PendingPRHealthCheck))).one()
-
-    assert pending.pr_number == 12
-    assert pending.head_sha == HEAD
-    assert (await db.scalars(select(PRHealthScore))).all() == []
-    mock_gh.get_pull_request.assert_awaited_once()
-    mock_gh.add_label.assert_not_awaited()
+    assert len(before) == 1
+    assert (await db.execute(select(columns))).mappings().all() == before
+    mock_gh.get_pull_request.assert_not_awaited()
 
 
 @pytest.mark.asyncio
